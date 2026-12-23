@@ -1,0 +1,81 @@
+# PulseRill behind Caddy. See deploy/README.md for first start and operations.
+name: pulserill
+
+# Docker's default log driver keeps container logs without a limit, on the same
+# disk as the data. This keeps at most 50 MB per container.
+x-logging: &logging
+  driver: local
+  options:
+    max-size: 10m
+    max-file: "5"
+
+services:
+  pulserill:
+    image: ${PULSERILL_IMAGE:?set PULSERILL_IMAGE in .env}
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      # Caddy terminates TLS in front of this container.
+      HM_TLS_PROXY: "1"
+      # Only Caddy's fixed address may set the client IP (rate limits, login throttle).
+      HM_TRUSTED_PROXIES: 172.30.86.10
+      HM_CONSOLE_ORIGIN: https://${PULSERILL_DOMAIN:?set PULSERILL_DOMAIN in .env}
+      # Storage sizing (see deploy/README.md). 30 days is the qualified ceiling.
+      HM_STORAGE_SOFT_MB: ${PULSERILL_STORAGE_SOFT_MB:-4096}
+      HM_STORAGE_HARD_MB: ${PULSERILL_STORAGE_HARD_MB:-6144}
+      HM_MAX_APPS: ${PULSERILL_MAX_APPS:-5}
+      HM_MAX_RETENTION_DAYS: ${PULSERILL_MAX_RETENTION_DAYS:-30}
+      # Upper bound for a schema migration or integrity check at start-up.
+      HM_STORAGE_STARTUP_TIMEOUT_S: ${PULSERILL_STORAGE_STARTUP_TIMEOUT_S:-3600}
+      # Keep a copy of the database before a schema upgrade. ./pulserill.sh update
+      # turns it off for its own start only, because it has just made a backup.
+      # In .env under its own name, as the collector's disk space message says.
+      HM_PRE_MIGRATION_SNAPSHOT: ${HM_PRE_MIGRATION_SNAPSHOT:-1}
+    volumes:
+      # A local named volume only. SQLite WAL is not safe on NFS/CIFS.
+      - pulserill-data:/data
+    networks:
+      - pulserill
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    # PulseRill stops within 9 seconds.
+    stop_grace_period: 15s
+
+  caddy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      PULSERILL_DOMAIN: ${PULSERILL_DOMAIN:?set PULSERILL_DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      pulserill:
+        ipv4_address: 172.30.86.10
+    depends_on:
+      pulserill:
+        condition: service_healthy
+
+networks:
+  pulserill:
+    # Fixed so HM_TRUSTED_PROXIES can name Caddy exactly. Change both if this
+    # range is already used on the host.
+    ipam:
+      config:
+        - subnet: 172.30.86.0/24
+
+volumes:
+  pulserill-data:
+    # Restore and rollback switch to a new volume and keep the old one.
+    name: ${PULSERILL_DATA_VOLUME:-pulserill-data}
+  caddy-data:
+  caddy-config:

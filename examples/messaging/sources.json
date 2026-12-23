@@ -1,0 +1,260 @@
+[
+  {
+    "app": "hotel-demo",
+    "environment": "demo",
+    "service": "queue-worker",
+    "type": "worker",
+    "displayName": "hotel worker",
+    "metricNames": [
+      "db.operations",
+      "db.failures",
+      "db.duration",
+      "process.rss",
+      "process.heap",
+      "process.cpu_ms",
+      "process.event_loop_ms",
+      "process.uptime",
+      "sdk.dropped",
+      "sdk.flush_failed",
+      "queue.started",
+      "queue.delivered",
+      "queue.processed",
+      "queue.failed",
+      "queue.retries",
+      "queue.stalled",
+      "queue.terminal",
+      "queue.processing_duration",
+      "queue.retry_delay",
+      "queue.observed_active",
+      "queue.worker_ready",
+      "queue.worker_errors",
+      "queue.progress_events",
+      "queue.last_progress",
+      "queue.observation_dropped",
+      "queue.producer_age",
+      "queue.queue_wait",
+      "queue.clock_skew"
+    ],
+    "labels": {
+      "operation": ["db.query", "checkin"],
+      "queue": ["checkins"],
+      "engine": ["bullmq"]
+    },
+    "dependencies": [],
+    "expectedCadenceSeconds": 30,
+    "queues": [
+      {
+        "engine": "bullmq",
+        "queue": "checkins",
+        "displayName": "checkins",
+        "role": "consumer",
+        "capabilities": [],
+        "metrics": [
+          "queue.started",
+          "queue.delivered",
+          "queue.processed",
+          "queue.failed",
+          "queue.retries",
+          "queue.stalled",
+          "queue.terminal",
+          "queue.processing_duration",
+          "queue.retry_delay",
+          "queue.observed_active",
+          "queue.worker_ready",
+          "queue.worker_errors",
+          "queue.progress_events",
+          "queue.last_progress",
+          "queue.observation_dropped",
+          "queue.producer_age",
+          "queue.queue_wait",
+          "queue.clock_skew"
+        ]
+      }
+    ]
+  },
+  {
+    "app": "hotel-demo",
+    "environment": "demo",
+    "service": "http-api",
+    "type": "api",
+    "displayName": "hotel api",
+    "metricNames": [
+      "http.requests",
+      "http.errors",
+      "http.timeouts",
+      "http.duration",
+      "http.active",
+      "db.operations",
+      "db.failures",
+      "db.duration",
+      "process.rss",
+      "process.heap",
+      "process.cpu_ms",
+      "process.event_loop_ms",
+      "process.uptime",
+      "sdk.dropped",
+      "sdk.flush_failed",
+      "queue.publish_attempts",
+      "queue.published",
+      "queue.publish_failed",
+      "queue.publish_duration",
+      "queue.observation_dropped"
+    ],
+    "labels": {
+      "route": ["/checkins", "/checkins/:id", "/health", "/unmatched"],
+      "operation": ["db.query", "checkin"],
+      "queue": ["checkins"],
+      "engine": ["bullmq"]
+    },
+    "dependencies": ["queue-worker"],
+    "expectedCadenceSeconds": 30,
+    "queues": [
+      {
+        "engine": "bullmq",
+        "queue": "checkins",
+        "displayName": "checkins",
+        "role": "producer",
+        "capabilities": [],
+        "metrics": [
+          "queue.publish_attempts",
+          "queue.published",
+          "queue.publish_failed",
+          "queue.publish_duration",
+          "queue.observation_dropped"
+        ]
+      }
+    ]
+  },
+  {
+    "app": "restaurant-demo",
+    "environment": "demo",
+    "service": "queue-worker",
+    "type": "worker",
+    "displayName": "restaurant worker",
+    "metricNames": [
+      "db.operations",
+      "db.failures",
+      "db.duration",
+      "process.rss",
+      "process.heap",
+      "process.cpu_ms",
+      "process.event_loop_ms",
+      "process.uptime",
+      "sdk.dropped",
+      "sdk.flush_failed",
+      "queue.delivered",
+      "queue.redelivered",
+      "queue.processed",
+      "queue.failed",
+      "queue.processing_duration",
+      "queue.acks",
+      "queue.nacks",
+      "queue.requeues",
+      "queue.terminal",
+      "queue.producer_age",
+      "queue.queue_wait",
+      "queue.retry_delay"
+    ],
+    "labels": {
+      "operation": ["db.query"],
+      "queue": ["orders"],
+      "engine": ["rabbitmq"],
+      "vhost": ["demo"]
+    },
+    "dependencies": [],
+    "expectedCadenceSeconds": 30,
+    "queues": [
+      {
+        "engine": "rabbitmq",
+        "queue": "orders",
+        "vhost": "demo",
+        "displayName": "orders",
+        "role": "consumer",
+        "capabilities": [],
+        "metrics": [
+          "queue.delivered",
+          "queue.redelivered",
+          "queue.processed",
+          "queue.failed",
+          "queue.processing_duration",
+          "queue.acks",
+          "queue.nacks",
+          "queue.requeues",
+          "queue.terminal",
+          "queue.producer_age",
+          "queue.queue_wait",
+          "queue.retry_delay"
+        ]
+      }
+    ]
+  },
+  {
+    "app": "restaurant-demo",
+    "environment": "demo",
+    "service": "http-api",
+    "type": "api",
+    "displayName": "restaurant api",
+    "metricNames": [
+      "http.requests",
+      "http.errors",
+      "http.timeouts",
+      "http.duration",
+      "http.active",
+      "db.operations",
+      "db.failures",
+      "db.duration",
+      "process.rss",
+      "process.heap",
+      "process.cpu_ms",
+      "process.event_loop_ms",
+      "process.uptime",
+      "sdk.dropped",
+      "sdk.flush_failed",
+      "queue.publish_attempts",
+      "queue.published",
+      "queue.publish_failed",
+      "queue.publish_uncertain",
+      "queue.confirmed",
+      "queue.publish_duration",
+      "queue.confirm_duration",
+      "queue.backpressure",
+      "queue.channel_ready",
+      "queue.observation_dropped",
+      "queue.connection_ready",
+      "queue.blocked"
+    ],
+    "labels": {
+      "route": ["/orders", "/orders/:id", "/health", "/unmatched"],
+      "operation": ["db.query"],
+      "queue": ["orders"],
+      "engine": ["rabbitmq"],
+      "vhost": ["demo"]
+    },
+    "dependencies": ["queue-worker"],
+    "expectedCadenceSeconds": 30,
+    "queues": [
+      {
+        "engine": "rabbitmq",
+        "queue": "orders",
+        "vhost": "demo",
+        "displayName": "orders",
+        "role": "producer",
+        "capabilities": [],
+        "metrics": [
+          "queue.publish_attempts",
+          "queue.published",
+          "queue.publish_failed",
+          "queue.publish_uncertain",
+          "queue.confirmed",
+          "queue.publish_duration",
+          "queue.confirm_duration",
+          "queue.backpressure",
+          "queue.channel_ready",
+          "queue.observation_dropped",
+          "queue.connection_ready",
+          "queue.blocked"
+        ]
+      }
+    ]
+  }
+]

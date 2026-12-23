@@ -1,0 +1,133 @@
+/* Account & security: identity, access, sessions, operators and audit. */
+.app-shell .account-page {
+  .account-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+    gap: var(--pr-space-4);
+    align-items: start;
+  }
+  .account-profile {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 4px;
+  }
+  .account-profile > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    min-width: 0;
+  }
+  .account-profile strong {
+    font-size: 16px;
+  }
+  .account-avatar {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    background: var(--pr-accent-soft);
+    color: var(--pr-accent-text);
+    font-size: 13px;
+    font-weight: 650;
+  }
+  .account-avatar.small {
+    width: 28px;
+    height: 28px;
+    font-size: 11px;
+  }
+  .role-badge {
+    display: inline-flex;
+    align-items: center;
+    min-height: 20px;
+    padding: 0 8px;
+    border-radius: 999px;
+    background: var(--pr-sunken);
+    border: 1px solid var(--pr-border);
+    color: var(--pr-text-secondary);
+    font-size: 12px;
+    font-weight: 550;
+  }
+  .account-identity .evidence-list {
+    margin-inline: 20px;
+  }
+  .account-identity .status {
+    gap: 5px;
+  }
+  .account-actions {
+    display: flex;
+    gap: var(--pr-space-2);
+    padding-top: var(--pr-space-2);
+  }
+  .scope-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: var(--pr-space-3) !important;
+    list-style: none;
+  }
+  .scope-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--pr-border);
+    border-radius: 999px;
+    background: var(--pr-sunken);
+    color: var(--pr-text-secondary);
+  }
+  .scope-row svg {
+    color: var(--pr-muted);
+  }
+  .account-access .workspace-note {
+    margin-top: var(--pr-space-4);
+  }
+  .panel-pad {
+    padding: 0 20px;
+  }
+  .account-note {
+    margin-top: var(--pr-space-3) !important;
+  }
+  .operator-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--pr-space-3);
+    margin-bottom: var(--pr-space-3) !important;
+  }
+  .account-search {
+    width: min(320px, 100%);
+  }
+  .operator-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .operator-scopes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .operator-status {
+    display: grid;
+    justify-items: start;
+    gap: 3px;
+  }
+  .operator-status small {
+    color: var(--pr-muted);
+    font-size: 12px;
+  }
+  dialog fieldset {
+    display: grid;
+    gap: 8px;
+  }
+}
+@media (max-width: 900px) {
+  .app-shell .account-page .account-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

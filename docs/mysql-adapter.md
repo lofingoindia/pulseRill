@@ -1,0 +1,7 @@
+# MySQL adapter
+
+`mysqlAdapter(read,{serverStats:true,digests:false})` uses `SELECT 1`, a narrow `SHOW GLOBAL STATUS` filter for connections, running queries, questions, slow-query and connection-failure totals. Opt-in performance-schema digest collection reads one aggregate row, `SUM(COUNT_STAR)` and `SUM(SUM_TIMER_WAIT)` over every digest of the current schema, and exports only execution counts/time, never `DIGEST_TEXT` or SQL. Digests are lifetime statistics, not HTTP interval deltas: `digest_executions_total` and `digest_execution_ms_total` only fall when the server evicts digests (the summary table is full) or statistics are reset. Earlier SDK versions summed only the current top ten statements, so the totals dropped whenever that membership changed. Performance Schema availability and account grants control capability. Do not enable statement instrumentation, change a database configuration or grant global administration automatically.
+
+An application can additionally instrument only its owned mysql2 promise pool's query/execute and transaction connections. Duration is application/driver latency; `db.pool_wait` measures explicit connection acquisition. It never patches global prototypes. Client latency and server statement timing have different clocks and semantics.
+
+Read the [shared executor contract](adapters.md) for cancellation, provenance, read-only permissions and capability states. [Testing and performance](testing-and-performance.md) provides the executable native acceptance harness. Never install grants/extensions automatically.

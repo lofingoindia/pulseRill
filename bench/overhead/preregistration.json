@@ -1,0 +1,382 @@
+{
+  "version": 5,
+  "registeredAt": "2026-12-11",
+  "note": "T6v2 gate. Committed before the first real run. Change only in a commit that precedes the run it applies to.",
+  "changes": [
+    "v1: first pre-registration. Counted run 1 under v1: FAIL (CPU), kept as recorded.",
+    "v2: harness fixes only; thresholds, cases, statistics and decision rules are unchanged. (1) The healthy collector rejected pairs 9+ with 429 instance_limit because it counts every restart of the treatment instance; the benchmark collector now allows the maximum instance count and the new maximum trace rate (60000/min). (2) Process pairs live about 5 s, shorter than the SDK's minimum 10 s export interval, so v1 never exported inside a measured round and the collector-failure cases could not differ from healthy for metrics. v2 triggers one background export per pair at the start of the middle measured round, in both arms (a no-op without the SDK). Counted run 2 under v2: FAIL (CPU), kept as recorded.",
+    "v3: harness fix only; nothing else changes. The benchmark collector also raises its ingest point budgets to their maximum (v2 raised batches and traces but left points at their defaults). Tracing at 10 % of ~5k requests/s still exceeds the maximum per-app point budget, so tracing-healthy keeps seeing 429 ingest_quota; that is the collector's real capacity limit and is reported, not worked around.",
+    "v4: rules and statistics tightened after an independent review, before counted run 4; budgets, cases, workload and the A/A thresholds are unchanged. (1) Intervals: the two-stage bootstrap under-covered (about 88-90 % instead of 95 % in simulation when differences between process pairs dominate). v4 uses a Student t interval (g - 1 degrees of freedom) over the per-pair mean of each metric, the process pair being the independent unit; no resampling, so no seed. (2) The plan (pairs, warm-up and measured rounds, requests, cases, A/A retry) is checked against this file, not taken from the raw data; any departure is INCONCLUSIVE. (3) A run is counted only if no smoke option was given, both arms were pinned and the code is a clean commit; otherwise it is INCONCLUSIVE. (4) If the A/A retry is also invalid, the run stops there. Re-analysing runs 1-3 with the v4 interval does not change any verdict (all FAIL on CPU).",
+    "v5, before any counted v5 run. Why: counted runs 1-5 (v1-v4) all FAILed on the relative CPU budget (metrics-healthy +23.5 % to +28.7 %), and non-counted measurements showed that a relative budget is decided by the workload, not the SDK: on this in-memory workload (~205 µs CPU and 25.2 queries per request) a floor build that keeps the SDK loaded but turns its calls into no-ops already costs +3.2 % [0.7, 5.7], and the OpenTelemetry metrics SDK costs +25.2 % [23.6, 26.7] against +21.6 % [19.6, 23.6] for PulseRill. Relative CPU % is therefore reported, never gated. Changes: (a) CPU is gated as added µs per instrumented operation, <= 1.5 µs for every metrics case and <= 3.0 µs for every tracing case at sampleRate 0.1, whatever the collector's state; (b) new case pulserill-vs-otel gates PulseRill metrics against a pure OpenTelemetry metrics baseline (CPU ratio upper bound <= 1.00); (c) new real-I/O open-loop cases io-10 and io-50, gated on added p95 per route (ratio <= 1.05 or added <= 0.25 ms), each with its own A/A that must resolve 0.25 ms and be unbiased or the route is INCONCLUSIVE; their p95 is pooled per process pair and their warm-up runs closed loop; (d) new case tracing-stress at sampleRate 1.0, gated on correctness (no crash, no failed request, peak RSS difference <= 64 MiB, no silent span loss); (e) an informational noise-floor leg beside the real-I/O gate (budgets.ioLatency.calibrationRule). Disclosed: applied to the raw data of counted runs 1-5, the v5 per-operation rule FAILs all 15 metrics cases (95 % lower bounds 1.57-2.05 µs against 1.5 µs) and PASSes all 15 tracing cases (upper bounds 1.92-2.84 µs against 3.0 µs). Also disclosed: SDK-arm io-10 and io-50 data existed before the pooled p95 estimator and the form of the noise-floor rule were chosen, so it cannot be shown that those numbers played no part. A 1.0 ms real-I/O leg was tried and withdrawn; the gate is 0.25 ms. The 64 MiB peak-RSS bound was committed minutes after a smoke measured +55.0 MiB; no record of how it was derived exists.",
+    "v5 GO reading of an INCONCLUSIVE real-I/O latency gate, before any counted v5 run: adds decision.goReadingIoLatency, which says how a release decision reads a run that is INCONCLUSIVE only because real-I/O latency gates are INCONCLUSIVE (expected as registered: the A/A does not resolve 0.25 ms on every route). Nothing else changes: the run verdict, every case verdict, the 0.25 ms gate, the A/A resolvability and bias rules, budgets, cases, plans and statistics. Disclosed: its 1.0 ms bound was set after SDK-arm io-10 data existed (pooled write upper bound 0.942 ms).",
+    "v5 harness fix, before any counted v5 run; thresholds, cases, statistics and decision rules are unchanged: adds sdk.maxTracesPerSecond (Infinity) because the SDK's new per-process root cap (default 100 sampled new roots a second) would drop sampled roots in tracing-stress and cap the 0.1-rate tracing cases, so every profile that constructs the SDK keeps measuring it uncapped, as before the cap existed."
+  ],
+  "segments": 10,
+  "roundsPerSegment": 12,
+  "warmupRoundsPerSegment": 3,
+  "segmentNote": "Each case runs 10 fresh process pairs (segments), alternating which core runs the SDK. Each pair discards 3 warm-up rounds and measures 12. Each metric is averaged per pair, and the interval is over those pair means, so a bias that belongs to one process pair widens the interval. A case may override these (and requestsPerRound) with its own `plan`; `scaleOnRetry: false` keeps its pairs when the A/A retry doubles the others.",
+  "planNote": "Time budget (BENCH_DEADLINE_SECONDS 1200). The v4 in-memory part is unchanged: counted runs 1-5 took 7.3-8.0 min without the A/A retry and 16.1-16.3 min with it (every in-memory case at 2x pairs). The new cases keep their own plans on both paths (scaleOnRetry false): pulserill-vs-otel 10 pairs of 3 warm-up + 4 measured rounds (~45 s), tracing-stress 3 pairs of 1 + 6 (~20 s), aa-io-10 and io-10 10 pairs of 5 closed-loop warm-up + 4 measured rounds of 200 requests at 40-55 requests/s (~180-225 s each: the A/A calibration runs at this plan took 166-224 s), aa-io-50 and io-50 5 pairs of 3 + 4 rounds of 500 (~30 s each), plus two ~4 s rate calibrations: about 8-10 min in all, so up to about 17-18 min without the retry, close to the 1200 s deadline. With the retry about 24-26 min: the deadline then stops the run during the real-I/O cases, which makes it INCONCLUSIVE (exit 124; the cases already run stay in raw.json). The A/A was valid on the first attempt in counted runs 3-5. The pair stays the unit of every interval (t with pairs - 1 degrees of freedom). The real-I/O flush (the pair's one export) lands in the third measured round. The SDK's own periodic export runs every sdk.flushMs (60 s), longer than any process pair lives, so no other export happens inside a pair.",
+  "deadlineSeconds": 1200,
+  "deadlineNote": "The deadline scripts/bench-overhead.sh enforces (BENCH_DEADLINE_SECONDS, 1200 when unset or empty). run.mjs records the effective deadline in raw.json (environment.deadlineSeconds and the setting it came from); a run under any other deadline, or with none recorded, is not counted (INCONCLUSIVE), because the deadline decides which cases a retry-path run can finish.",
+  "requestsPerRound": 1500,
+  "concurrencyPerArm": 2,
+  "routes": [
+    "read",
+    "write",
+    "outbound"
+  ],
+  "routeMix": {
+    "read": 0.5,
+    "write": 0.4,
+    "outbound": 0.1
+  },
+  "workload": {
+    "readQueries": 10,
+    "writeQueries": 50,
+    "outboundQueries": 2,
+    "seedRows": 10000
+  },
+  "operationsNote": "Instrumented operations per request = 1 request() wrapper + the route's queries + 1 span() on the outbound route's dependency call (service.mjs), averaged with routeMix: 0.5 x 11 + 0.4 x 51 + 0.1 x 4 = 26.3. Computed by operationsPerRequest() in analysis.mjs from this file. At sampleRate 1.0 each of them records exactly one span, so it is also the number of spans each request generates.",
+  "sdk": {
+    "runtimeMetrics": true,
+    "tracingSampleRate": 0.1,
+    "flushMs": 60000,
+    "flushMsNote": "Passed to the SDK (MonitorClient flushMs, allowed 10000-60000) in every profile that constructs it. Its periodic export timer then fires 60 s after the client starts, after every process pair has ended, so the only export inside a pair is the harness's /__bench/flush (the SDK default of 15 s fired inside io-10's measured rounds, a second export per pair).",
+    "maxTracesPerSecond": "Infinity",
+    "maxTracesPerSecondNote": "Passed to the SDK (MonitorClient maxTracesPerSecond, default 100) as Infinity in every profile that constructs it, so the per-second root cap never drops a sampled root: tracing-stress (sampleRate 1 at about 1500 requests a second per arm) accounts for every span, and the 0.1-rate tracing cases (about 150 sampled roots a second) are measured uncapped.",
+    "tracingSampleRateFallback": "If the SDK rejects the wanted rate (tracingSampleRate, or a case's own sampleRate), use the highest rate it accepts and record it as effectiveSampleRate in the raw data and report."
+  },
+  "otel": {
+    "profile": "otel-metrics",
+    "packages": {
+      "@opentelemetry/sdk-metrics": "2.12.0",
+      "@opentelemetry/api": "1.9.1"
+    },
+    "exportIntervalMillis": 60000,
+    "note": "Pure OpenTelemetry metrics, the PulseRill SDK not constructed: one db.client.operation.duration histogram record per query (started before the call, recorded in its settled callbacks, error.type on failure) and one http.server.request.duration record per request (http.route, http.request.method, http.response.status_code), through a MeterProvider with a PeriodicExportingMetricReader over an in-process exporter that discards. Fairness: process pairs end before the 60 s export interval, so OTel never exports in a measured round, while PulseRill exports once per pair (the v2 flush); OTel gets no runtime metrics while PulseRill keeps them on. Both differences count against PulseRill. 2.12.0 is the sdk-metrics line compatible with the repository's other OpenTelemetry pins (3.x needs api 1.10)."
+  },
+  "io": {
+    "databaseConnections": 4,
+    "note": "Real-I/O open-loop workload (the diagnose-io.mjs --mode open design inside the duet): same routes, mix and queries as the in-memory workload, but every query first makes a real loopback TCP round trip (an 8-byte frame echoed by a database process, diagnose-io.mjs's db role) through a 4-connection FIFO pool, then runs its SQLite statement. Each arm has its own database process (on the load-generator CPUs; the one serving a core stays with that core, so it alternates between arms with the cores). Measured rounds are open loop: Poisson arrivals at a fixed rate, the same arrival times and request sequence for both arms; latency is measured from the actual send, arrivals are quantised to the event-loop timer (about 1 ms) and the send lag is recorded, and every request's latency is saved (samplesMs, per route in request order). Warm-up rounds run closed loop (concurrencyPerArm requests in flight per arm, as the in-memory cases), because JIT and heap warm-up settle per request (about 1000 requests) and open-loop warm-up at 10 % would take about 18 ms per request.",
+    "calibration": {
+      "initialCpuUsPerRequest": 1100,
+      "iterations": 4,
+      "seconds": 1,
+      "rule": "Before the first process pair at a target utilisation, the rate is calibrated on the baseline arm of that pair (the SDK is off there): start at target / 1100 µs, run open-loop arrivals for 1 s to both arms of the pair (the treatment arm gets the identical traffic so neither arm starts warmer; only the baseline arm's CPU sets the rate), set rate = target / measured CPU per request, 4 times; the last rate, rounded to a whole number per second, is recorded and kept for every pair of every case at that target (the A/A comes first and calibrates for its case). Calibration requests are never measured rounds."
+    }
+  },
+  "seed": 20261211,
+  "seedNote": "Seeds the request order of each round, the open-loop arrival times and which arm starts first; not used by the analysis.",
+  "interval": {
+    "method": "student-t over process-pair means",
+    "confidence": 0.95
+  },
+  "calibration": {
+    "maxHalfWidth": 0.02,
+    "maxBias": 0.02,
+    "retrySegmentsMultiplier": 2,
+    "rule": "A/A CPU ratio CI half-width and |geomean - 1| must both be <= 2 %. If not, A/A is re-run once with 2x segments and every treatment case then also uses 2x segments. If it is still invalid, the run stops and its verdict is INCONCLUSIVE. This calibrates the in-memory cases (`role: aa`); a case with `scaleOnRetry: false` keeps its own plan. The A/A entry's configuration is compared to its spec in this file, as every case's is."
+  },
+  "budgets": {
+    "cpuPerOperationUs": {
+      "metrics": 1.5,
+      "tracing": 3
+    },
+    "comparator": {
+      "maxCpuRatio": 1
+    },
+    "latency": {
+      "maxRatio": 1.05,
+      "maxAddedMs": 1,
+      "percentile": 0.95
+    },
+    "ioLatency": {
+      "maxRatio": 1.05,
+      "maxAddedMs": 0.25,
+      "percentile": 0.95,
+      "note": "maxAddedMs, 0.25 ms, is the gate for both real-I/O loads, io-10 and io-50 (it is not loosened to make it pass). Each route also needs this run's A/A to resolve 0.25 ms and to be unbiased (decision.ioLatency); where it does not, that route is INCONCLUSIVE, which is the honest result when the A/A cannot resolve 0.25 ms. The noise-floor leg (calibrationRule, recorded in derived: io-10 1.0 ms, io-50 none up to 2.0 ms) is informational only: it is evaluated and shown in the report beside the gate, labelled \"noise-floor leg (informational, not a gate)\", and decides nothing.",
+      "calibrationRule": {
+        "runsPerLoad": 3,
+        "aaCases": {
+          "io-10": "aa-io-10",
+          "io-50": "aa-io-50"
+        },
+        "candidatesMs": [
+          0.25,
+          0.5,
+          1,
+          2
+        ],
+        "marginFactor": 0.7,
+        "rule": "Noise-floor rule for the real-I/O absolute leg, committed before any calibration data under it and before any new SDK-on real-I/O run. Its form (the candidates, the 0.7 margin and K = 3) was chosen after SDK-arm io-10 and io-50 runs existed. The gate may change only via A/A noise evidence committed before a counted run plus an independent bias review, reporting against both gates. For each load (io-10 and io-50), at its case's registered plan (pairs, closed-loop warm-up and measured rounds, requests per round, the pooled p95 estimator, the rate calibrated in the run as io.calibration says), run K = 3 independent A/A calibration runs of its A/A case (aa-io-10, aa-io-50: run.mjs --cases <id>, baseline against baseline, the same harness, no size option; such runs are not counted and are never verdicts). In each run, per route, take the A/A's 95 % half-width of added p95: (upper - lower) / 2 of its Student t interval over pairs of pooled p95 differences. Per route, the noise floor is the largest of the K half-widths. The load's noise-floor leg is the smallest of 0.25, 0.5, 1.0 and 2.0 ms such that every route's noise floor <= 0.7 x leg (status \"leg\"); if no candidate up to 2.0 ms qualifies, status is \"none\" and the report shows the A/A noise floors. A missing or unusable half-width never qualifies. Informational only: the gate of every real-I/O load is maxAddedMs, 0.25 ms, with its own per-run A/A resolvability and bias rules (decision.ioLatency); the noise-floor leg is evaluated the same way (its own A/A resolvability and bias) and shown beside it in the report as \"noise-floor leg (informational, not a gate)\", and never decides a route, a case or the run. The ratio leg (maxRatio 1.05) is unchanged. The half-widths, noise floors and resulting leg (or none) per load are committed in budgets.ioLatency.derived. analysis.mjs deriveIoLeg is this rule as a pure function; noise-floor.mjs applies it to the K raw.json files and refuses a run that departs from the registered plan."
+      },
+      "derived": {
+        "io-10": {
+          "aa": "aa-io-10",
+          "legMs": 1,
+          "status": "leg",
+          "halfWidthsMs": {
+            "read": [
+              0.154,
+              0.225,
+              0.27
+            ],
+            "write": [
+              0.288,
+              0.359,
+              0.457
+            ],
+            "outbound": [
+              0.361,
+              0.45,
+              0.276
+            ]
+          },
+          "noiseFloorMs": {
+            "read": 0.27,
+            "write": 0.457,
+            "outbound": 0.45
+          },
+          "ratesPerSecond": [
+            46,
+            48,
+            40
+          ]
+        },
+        "io-50": {
+          "aa": "aa-io-50",
+          "legMs": null,
+          "status": "none",
+          "halfWidthsMs": {
+            "read": [
+              0.467,
+              0.66,
+              0.751
+            ],
+            "write": [
+              2.29,
+              3.335,
+              2.136
+            ],
+            "outbound": [
+              0.513,
+              0.464,
+              0.822
+            ]
+          },
+          "noiseFloorMs": {
+            "read": 0.751,
+            "write": 3.335,
+            "outbound": 0.822
+          },
+          "ratesPerSecond": [
+            404,
+            405,
+            463
+          ]
+        },
+        "note": "calibrationRule applied to K = 3 A/A calibration runs per load, all at the registered plan, at the commit that added the rule (clean tree, arms pinned, not counted: --cases and BENCH_SKIP_BUILD=1 after npm run build && npm run build:sdk), 2026-12-11 10:25-10:37 UTC, run one after another with no other benchmark on the host. halfWidthsMs lists each route's 95 % half-width of added p95 in runs 1-3 (ms, rounded to 0.001; noise-floor.mjs prints them unrounded), noiseFloorMs the largest. io-10: no route qualifies at 0.25 ms (0.7 x 0.25 = 0.175) or 0.5 ms (0.35: write 0.457 and outbound 0.450 exceed it); all qualify at 1.0 ms (0.7), so io-10's noise-floor leg is 1.0 ms. io-50: write's noise floor 3.335 ms exceeds 0.7 x 2.0 = 1.4 ms, so no candidate qualifies (status none; read 0.751 and outbound 0.822 would qualify only at 2.0 ms). Every A/A interval contained 0 in all six runs. The raw data are not in the repository. No SDK-on real-I/O case was run for this. Status \"leg\" / \"none\" is what the rule gives; these legs are informational only and gate nothing: both loads are gated at maxAddedMs, 0.25 ms."
+      }
+    },
+    "stress": {
+      "maxAddedPeakRssMiB": 64
+    },
+    "rssMiB": {
+      "informational": 32
+    },
+    "note": "Per-operation budgets are added CPU µs per instrumented operation (upper 95 % bound) and belong to the profile, whatever the collector's state: metrics 1.5 µs for metrics-healthy, metrics-down and metrics-unresponsive; tracing 3.0 µs for tracing-healthy, tracing-down and tracing-unresponsive, all at sampleRate 0.1 (v4 gave tracing twice the metrics budget, 10 % against 5 %). tracing-stress (sampleRate 1.0) reports its CPU. v4's relative budgets (metrics 5 %, tracing and collector failure 10 %) are retired as gates: relative CPU % is computed and reported for every case."
+  },
+  "decision": {
+    "perOperation": "Added CPU µs per instrumented operation (per-round added CPU per request / operations per request; t interval over pair means): PASS if CI upper <= budget; FAIL if CI lower > budget; else INCONCLUSIVE. Budget by profile (budgets.cpuPerOperationUs): metrics for every metrics case, tracing for every tracing case at sampleRate 0.1, whatever the collector's state.",
+    "comparator": "CPU per request ratio PulseRill / OpenTelemetry: PASS if CI upper <= maxCpuRatio; FAIL if CI lower > maxCpuRatio; else INCONCLUSIVE.",
+    "latency": "Per route: PASS if ratio CI upper <= maxRatio or added-ms CI upper <= maxAddedMs; FAIL if ratio CI lower > maxRatio and added-ms CI lower > maxAddedMs; else INCONCLUSIVE.",
+    "ioLatency": "Cases with latency \"io\" (io-10 and io-50, both gated), per route: the latency rule with maxRatio and maxAddedMs (0.25 ms), but only if the case's A/A, on that route, (1) resolves 0.25 ms: its added-p95 CI lies within [-0.25, +0.25] ms, and (2) shows no bias: its added-p95 CI contains 0 (an A/A whose interval excludes 0 has arms that differ by more than chance, and the same difference would be read as the SDK's in the case). If either fails, that route's gate is INCONCLUSIVE, never PASS or FAIL, so the case and the run cannot PASS (decision.case, decision.run). For every real-I/O case and its A/A, a pair's p95 per arm is the percentile of all the requests that arm served on the route in the pair's measured rounds (pooled samplesMs, linear interpolation), and the pair contributes one treatment/baseline ratio and one difference; the t interval is over pairs. The pooled sample must hold exactly one finite latency per request the rounds report as served on the route (the sum of latency.count); otherwise that pair's latency is missing. A route without complete per-request latencies is INCONCLUSIVE. The noise-floor leg of budgets.ioLatency.derived (io-10 1.0 ms; io-50 none) is evaluated per route with the same rule, its A/A resolvability judged at that leg, and shown next to the gate as \"noise-floor leg (informational, not a gate)\"; it never decides anything.",
+    "stress": "FAIL on any of: an arm crashed; any failed request in either arm; in any pair, treatment peak RSS - baseline peak RSS > maxAddedPeakRssMiB; in any pair, spans generated (requests served x spans per request at sampleRate 1.0) != spans stored by the collector + spans still buffered + spans dropped for the per-trace budget + spans the collector rejected one by one for any reason except span_conflict, while the SDK reports no dropped item and no pending packet (silent loss), or fewer spans generated than so accounted. Rejected spans are read by reason from the collector (its span_rejects counts for the benchmark service, the increase over the pair); the SDK's stats().rejectedSpans is a total only and is reported beside them (never in dropped). span_conflict rejections (a span id the collector already stored: the SDK sending one span twice, or two spans with one id, an SDK bug) are not accounted for, so they cannot offset silent loss. If spans are missing but the SDK reports drops or pending packets, the accounting gate is INCONCLUSIVE: stats() counts dropped items and pending packets, not spans, so the identity cannot be proven. INCONCLUSIVE also when the effective or negotiated sample rate is not 1.0, when data is missing, when the SDK reports rejected spans but the collector's reasons are missing, or when the identity closes but the SDK's rejected total differs from the collector's. Shutdown state is reported.",
+    "stressNote": "Structural limit: at the registered size (3 pairs of 1 + 6 rounds of 1,500 requests, 276,150 spans per pair at sampleRate 1.0) the benchmark collector's quotas force SDK drops: the non-counted smokes were throttled with 429 span_quota (the span rate quota per app and environment, HM_MAX_SPANS_PER_SECOND, default 2,000 spans/s counted in 10 s windows, which collector.mjs does not raise) and, on an earlier build, 429 ingest_quota; one pair's 10,500 traces stay under the 60,000 traces/min quota on their own. So stress.spans is structurally INCONCLUSIVE at this size, and an INCONCLUSIVE caused only by those drops is not a near-pass: it proves nothing about silent span loss.",
+    "case": "Worst of its gates (FAIL > INCONCLUSIVE > PASS). Requests that fail only with the SDK on are a FAIL. A treatment arm that crashes is a FAIL.",
+    "run": "INCONCLUSIVE if the run is not counted (smoke or diagnostic options, arms not pinned, uncommitted code, or a deadline other than deadlineSeconds), if the in-memory A/A is invalid or ran with a configuration other than its registered one, or if any case departs from the plan in this file (a case cut short by a crash it FAILs on excepted); otherwise worst of all cases.",
+    "goReadingIoLatency": "How a release (GO) decision reads an INCONCLUSIVE real-I/O latency gate. The rule: \"GO accepts it only if the upper 95% bound of every io-10 route's p95 delta is below 1.0 ms and no route shows a significant regression at any bound; otherwise it's FAIL. The 0.25 ms gate stays the verdict-deciding gate and the report states INCONCLUSIVE plainly. Real-application numbers are supporting evidence only.\" Operationalised (goReadingIoLatency in analysis.mjs; the analysed run carries it as goReadingIoLatency): Scope: the rule applies only to the real-I/O latency gates (latency.read, latency.write and latency.outbound of io-10 and io-50). The run verdict, every case verdict and the 0.25 ms gate (budgets.ioLatency.maxAddedMs, decision.ioLatency) are unchanged, and the report still states INCONCLUSIVE plainly. GO reading: computed only when the run verdict is INCONCLUSIVE and every gate that is not PASS is a real-I/O latency gate that is INCONCLUSIVE (and nothing else makes the run INCONCLUSIVE: no run-level reason and no case problem other than a real-I/O gate case's route without usable latency data). It is \"GO-accept\" if both hold: (1) for every io-10 route, the 95 % upper bound of added p95 (pooled per pair, t interval over pairs, as registered in decision.ioLatency) is < 1.0 ms; (2) no route of io-10 or io-50 shows a significant regression, meaning its added-p95 95 % interval has lower bound > 0. Otherwise it is \"GO-fail\". A route with no usable added-p95 interval (missing data) cannot satisfy (1); on io-50 it is treated as not showing a regression, and the report says so. Other verdicts: any FAIL gate anywhere: \"GO-fail\" (the run is FAIL, or INCONCLUSIVE where a run-level reason also applies); any other INCONCLUSIVE gate or source (CPU, stress, A/A, a run-level reason): \"none\" (the run is simply INCONCLUSIVE); run PASS: \"GO-accept\", trivially. Wording: the reading is \"GO-accept\", \"GO-fail\" or \"none\", never PASS / FAIL, so it cannot be mistaken for the run verdict. Interpretation note: \"significant regression at any bound\" was read as the added-p95 95 % interval lying entirely above 0 (lower bound > 0), at any size. Real-application numbers are supporting evidence only and never enter this rule. The report has a section \"GO reading of real-I/O latency (pre-registered)\" with the per-route upper and lower bounds used and the reading."
+  },
+  "cases": [
+    {
+      "id": "aa",
+      "role": "aa",
+      "baseline": "disabled",
+      "workload": "memory",
+      "profile": "disabled",
+      "collector": "none",
+      "cpu": "none",
+      "latency": "none"
+    },
+    {
+      "id": "metrics-healthy",
+      "role": "gate",
+      "baseline": "disabled",
+      "workload": "memory",
+      "profile": "metrics",
+      "collector": "healthy",
+      "cpu": "per-operation",
+      "latency": "gated"
+    },
+    {
+      "id": "pulserill-vs-otel",
+      "role": "gate",
+      "baseline": "otel-metrics",
+      "workload": "memory",
+      "profile": "metrics",
+      "collector": "healthy",
+      "cpu": "comparator",
+      "latency": "reported",
+      "plan": {
+        "segments": 10,
+        "warmupRoundsPerSegment": 3,
+        "roundsPerSegment": 4,
+        "requestsPerRound": 1500,
+        "scaleOnRetry": false
+      }
+    },
+    {
+      "id": "metrics-down",
+      "role": "gate",
+      "baseline": "disabled",
+      "workload": "memory",
+      "profile": "metrics",
+      "collector": "down",
+      "cpu": "per-operation",
+      "latency": "gated"
+    },
+    {
+      "id": "metrics-unresponsive",
+      "role": "gate",
+      "baseline": "disabled",
+      "workload": "memory",
+      "profile": "metrics",
+      "collector": "unresponsive",
+      "cpu": "per-operation",
+      "latency": "gated"
+    },
+    {
+      "id": "tracing-healthy",
+      "role": "gate",
+      "baseline": "disabled",
+      "workload": "memory",
+      "profile": "tracing",
+      "collector": "healthy",
+      "cpu": "per-operation",
+      "latency": "gated"
+    },
+    {
+      "id": "tracing-down",
+      "role": "gate",
+      "baseline": "disabled",
+      "workload": "memory",
+      "profile": "tracing",
+      "collector": "down",
+      "cpu": "per-operation",
+      "latency": "gated"
+    },
+    {
+      "id": "tracing-unresponsive",
+      "role": "gate",
+      "baseline": "disabled",
+      "workload": "memory",
+      "profile": "tracing",
+      "collector": "unresponsive",
+      "cpu": "per-operation",
+      "latency": "gated"
+    },
+    {
+      "id": "aa-io-10",
+      "role": "aa-io",
+      "baseline": "disabled",
+      "workload": "io",
+      "utilisation": 0.1,
+      "profile": "disabled",
+      "collector": "none",
+      "cpu": "none",
+      "latency": "none",
+      "plan": {
+        "segments": 10,
+        "warmupRoundsPerSegment": 5,
+        "roundsPerSegment": 4,
+        "requestsPerRound": 200,
+        "scaleOnRetry": false
+      }
+    },
+    {
+      "id": "io-10",
+      "role": "gate",
+      "baseline": "disabled",
+      "workload": "io",
+      "utilisation": 0.1,
+      "profile": "metrics",
+      "collector": "healthy",
+      "cpu": "reported",
+      "latency": "io",
+      "aa": "aa-io-10",
+      "plan": {
+        "segments": 10,
+        "warmupRoundsPerSegment": 5,
+        "roundsPerSegment": 4,
+        "requestsPerRound": 200,
+        "scaleOnRetry": false
+      }
+    },
+    {
+      "id": "aa-io-50",
+      "role": "aa-io",
+      "baseline": "disabled",
+      "workload": "io",
+      "utilisation": 0.5,
+      "profile": "disabled",
+      "collector": "none",
+      "cpu": "none",
+      "latency": "none",
+      "plan": {
+        "segments": 5,
+        "warmupRoundsPerSegment": 3,
+        "roundsPerSegment": 4,
+        "requestsPerRound": 500,
+        "scaleOnRetry": false
+      }
+    },
+    {
+      "id": "io-50",
+      "role": "gate",
+      "baseline": "disabled",
+      "workload": "io",
+      "utilisation": 0.5,
+      "profile": "metrics",
+      "collector": "healthy",
+      "cpu": "reported",
+      "latency": "io",
+      "aa": "aa-io-50",
+      "plan": {
+        "segments": 5,
+        "warmupRoundsPerSegment": 3,
+        "roundsPerSegment": 4,
+        "requestsPerRound": 500,
+        "scaleOnRetry": false
+      }
+    },
+    {
+      "id": "tracing-stress",
+      "role": "gate",
+      "baseline": "disabled",
+      "workload": "memory",
+      "profile": "tracing",
+      "sampleRate": 1,
+      "collector": "healthy",
+      "cpu": "reported",
+      "latency": "reported",
+      "correctness": true,
+      "plan": {
+        "segments": 3,
+        "warmupRoundsPerSegment": 1,
+        "roundsPerSegment": 6,
+        "requestsPerRound": 1500,
+        "scaleOnRetry": false
+      }
+    }
+  ]
+}

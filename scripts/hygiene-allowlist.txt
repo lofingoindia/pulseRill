@@ -1,0 +1,5 @@
+# Paths skipped by scripts/check-hygiene.sh. One glob per line, each with a reason.
+
+# The checker and this list necessarily spell out the patterns they look for.
+scripts/check-hygiene.sh
+scripts/hygiene-allowlist.txt

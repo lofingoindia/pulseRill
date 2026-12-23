@@ -1,0 +1,23 @@
+# Caddy terminates TLS (automatic HTTPS) and is the only published service.
+# Without trusted_proxies Caddy discards client-sent X-Forwarded-* headers and
+# sets X-Forwarded-For to the real peer, which PulseRill trusts from Caddy only.
+{$PULSERILL_DOMAIN} {
+	# zstd or gzip for text, JSON, JavaScript, SVG and fonts. Server-sent events
+	# carry Cache-Control: no-transform and pass through unencoded.
+	encode zstd gzip
+	# The collector's largest accepted body (HM_MAX_TRACE_BODY_BYTES and
+	# HM_MAX_OTLP_DECODED_BYTES, at most 4 MiB each); PulseRill enforces its
+	# own, lower limits with a 413 (an OTLP Status on POST /v1/traces).
+	request_body {
+		max_size 4MiB
+	}
+	reverse_proxy pulserill:4187 {
+		# The Console streams server-sent events; never buffer responses.
+		flush_interval -1
+		# Retire idle upstream connections before PulseRill closes them (73 s),
+		# so a request is never written to a connection that is being closed.
+		transport http {
+			keepalive 30s
+		}
+	}
+}

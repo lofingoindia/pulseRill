@@ -1,0 +1,347 @@
+/* Services area: inventory, connection state, onboarding wizard and key
+   management. Loaded by the Services pages and the Add service dialog. */
+.app-shell {
+  /* ---------- Inventory toolbar ---------- */
+  .service-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--pr-space-2) var(--pr-space-3);
+  }
+  .service-toolbar .search {
+    flex: 0 1 300px;
+  }
+  .service-toolbar .custom-select {
+    min-width: 0;
+  }
+  .service-toolbar .select-trigger {
+    min-width: 130px;
+  }
+  .source-count {
+    margin-left: auto;
+    font-size: 13px;
+  }
+  .health-filter {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .health-chip {
+    --tone: var(--pr-neutral);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 30px;
+    padding: 0 10px;
+    border: 1px solid var(--pr-border);
+    border-radius: 999px;
+    background: var(--pr-surface);
+    color: var(--pr-text-secondary);
+    font-size: 12.5px;
+    font-weight: 550;
+    transition:
+      background-color 120ms var(--pr-ease),
+      border-color 120ms var(--pr-ease);
+  }
+  .health-chip .status-dot {
+    background: var(--tone);
+  }
+  .health-chip strong {
+    color: var(--pr-text);
+  }
+  .health-chip:hover {
+    border-color: var(--pr-border-strong);
+    background: var(--pr-hover);
+  }
+  .health-chip[aria-pressed="true"] {
+    border-color: var(--tone);
+    background: color-mix(in srgb, var(--tone) 12%, var(--pr-surface));
+    color: var(--pr-text);
+  }
+  .health-chip.healthy {
+    --tone: var(--pr-ok);
+  }
+  .health-chip.degraded {
+    --tone: var(--pr-warn);
+  }
+  .health-chip.down {
+    --tone: var(--pr-error);
+  }
+  .health-chip.idle {
+    --tone: var(--pr-idle);
+  }
+  .clear-filters {
+    margin: 0;
+  }
+  .service-inventory {
+    overflow: hidden;
+  }
+  .service-inventory th {
+    border-top: 0;
+  }
+  .service-inventory td:first-child {
+    min-width: 200px;
+  }
+
+  /* ---------- Connection state ---------- */
+  .source-connection {
+    --tone: var(--pr-muted);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--pr-text-secondary);
+    white-space: nowrap;
+  }
+  .source-connection > svg {
+    color: var(--tone);
+  }
+  .source-connection.receiving {
+    --tone: var(--pr-ok);
+  }
+  .source-connection.stale {
+    --tone: var(--pr-warn);
+  }
+  .source-connection.disabled {
+    --tone: var(--pr-error);
+  }
+  .dependency-list {
+    display: inline-flex;
+    flex-wrap: wrap;
+    justify-content: inherit;
+    gap: 4px;
+  }
+  .dependency-list .tag:hover {
+    border-color: var(--pr-border-strong);
+    color: var(--pr-accent-text);
+    text-decoration: none;
+  }
+
+  /* ---------- First-run ---------- */
+  .services-empty {
+    padding-bottom: var(--pr-space-6);
+  }
+  .services-empty > .empty {
+    margin: 0;
+  }
+  .source-steps {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--pr-space-3);
+    max-width: 760px;
+    margin: 0 auto !important;
+    padding: 0 var(--pr-space-6);
+    list-style: none;
+  }
+  .source-steps li {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 12px 14px;
+    border: 1px solid var(--pr-border);
+    border-radius: var(--pr-radius);
+    background: var(--pr-sunken);
+  }
+  .source-steps li > svg {
+    margin-top: 2px;
+    color: var(--pr-accent-text);
+  }
+  .source-steps li > span {
+    display: grid;
+  }
+  .source-steps small {
+    color: var(--pr-muted);
+  }
+
+  /* ---------- Add service wizard ---------- */
+  .wizard-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--pr-space-3);
+    padding-bottom: var(--pr-space-4);
+    border-bottom: 1px solid var(--pr-border);
+  }
+  .wizard-steps {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    list-style: none;
+  }
+  .wizard-steps li {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--pr-muted);
+    font-size: 13px;
+    font-weight: 550;
+  }
+  .wizard-steps li + li::before {
+    content: "";
+    width: 24px;
+    height: 1px;
+    margin-right: 2px;
+    background: var(--pr-border-strong);
+  }
+  .wizard-steps b {
+    display: inline-grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border: 1px solid var(--pr-border-strong);
+    border-radius: 50%;
+    font-size: 11.5px;
+    font-weight: 650;
+  }
+  .wizard-steps .active {
+    color: var(--pr-text);
+  }
+  .wizard-steps .active b {
+    border-color: var(--pr-accent);
+    background: var(--pr-accent);
+    color: var(--pr-on-accent);
+  }
+  .wizard-steps .done b {
+    border-color: var(--pr-accent-soft);
+    background: var(--pr-accent-soft);
+    color: var(--pr-accent-text);
+  }
+  .wizard-scope {
+    padding: 3px 8px;
+    border-radius: var(--pr-radius-sm);
+    background: var(--pr-sunken);
+    color: var(--pr-text-secondary);
+    font-family: var(--pr-font-code);
+    font-size: 12px;
+  }
+  .registered-banner {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 14px;
+    border: 1px solid color-mix(in srgb, var(--pr-ok) 25%, transparent);
+    border-radius: var(--pr-radius);
+    background: var(--pr-ok-soft);
+  }
+  .registered-banner > svg {
+    color: var(--pr-ok);
+  }
+  .registered-banner > div {
+    flex: 1;
+    min-width: 0;
+  }
+  .registered-banner p {
+    color: var(--pr-text-secondary);
+    font-size: 13px;
+  }
+  .key-prompt {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    color: var(--pr-text-secondary);
+  }
+  .key-prompt svg {
+    margin-top: 2px;
+    color: var(--pr-muted);
+  }
+  .key-generate {
+    justify-self: start;
+  }
+  .verification {
+    display: grid;
+    gap: 8px;
+    padding: 14px 16px;
+    border: 1px solid var(--pr-border);
+    border-radius: var(--pr-radius);
+    background: var(--pr-sunken);
+  }
+  .verification h3 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .verification h3 svg {
+    color: var(--pr-accent-text);
+  }
+  .verification > div {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13.5px;
+  }
+  .verification > div > svg {
+    color: var(--pr-ok);
+  }
+  .verification small {
+    color: var(--pr-muted);
+  }
+  .advanced-registration {
+    display: grid;
+    gap: var(--pr-space-3);
+  }
+  .advanced-registration[open] > :not(summary) {
+    margin-top: 0;
+  }
+  .metric-options {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    gap: 2px 14px;
+    max-height: 260px;
+    overflow-y: auto;
+    padding: 2px;
+  }
+  .metric-options .check-field {
+    padding: 3px 0;
+    font-size: 12.5px;
+  }
+  .code-input {
+    font-family: var(--pr-font-code) !important;
+    font-size: 12px !important;
+    line-height: 18px !important;
+  }
+  fieldset:disabled {
+    opacity: 0.6;
+  }
+  .contract-summary {
+    display: grid;
+    gap: var(--pr-space-3);
+    margin: 0;
+    font-size: 13px;
+  }
+  .contract-summary dt {
+    margin-bottom: 4px;
+    color: var(--pr-muted);
+  }
+  .contract-summary dd {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  .label-grid textarea {
+    min-height: 64px;
+  }
+}
+
+@media (max-width: 760px) {
+  .app-shell {
+    .service-toolbar .search {
+      flex-basis: 100%;
+    }
+    .source-count {
+      margin-left: 0;
+    }
+    .source-steps {
+      grid-template-columns: minmax(0, 1fr);
+      padding: 0 var(--pr-space-4);
+    }
+    .wizard-steps li + li::before {
+      width: 10px;
+    }
+  }
+}
+.app-shell .review-button {
+  justify-self: start;
+}

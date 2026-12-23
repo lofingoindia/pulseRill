@@ -1,0 +1,833 @@
+import Fastify, {
+  LogController,
+  type FastifyReply,
+  type FastifyRequest,
+} from "fastify";
+import { Agent, request as httpRequest, type ClientRequest } from "node:http";
+import { randomBytes } from "node:crypto";
+import { Worker } from "node:worker_threads";
+import type { EventEmitter } from "node:events";
+import { existsSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
+import { monitorEventLoopDelay } from "node:perf_hooks";
+import { configuration, type Configuration } from "./config.js";
+import type { StorageWorkerOptions } from "./storage-worker.js";
+import type { StartupWork } from "./store.js";
+import { frontLogger, listenQuietly } from "./log.js";
+import { isOtlpExport, otlpFailure } from "./otlp-wire.js";
+
+type Work = {
+  id: string;
+  request: FastifyRequest;
+  reply: FastifyReply;
+  payload: Buffer;
+  bytes: number;
+  state: "queued" | "running" | "settled";
+  detached: boolean;
+  responseStarted?: boolean;
+  /** An OTLP export (POST /v1/traces); see limits.otlp. */
+  otlp: boolean;
+  /** A console password check; see limits.auth. */
+  auth: boolean;
+  timer: ReturnType<typeof setTimeout>;
+  upstream?: ClientRequest;
+};
+/**
+ * Console routes that check or hash a password. The check runs on the
+ * libuv thread pool and can wait up to 10 s in the console's password pool,
+ * so these never hold the storage slots that ingest and reads share (#204).
+ * Their body limit is the console's own (64 KiB).
+ */
+const authRoutes = [
+  ["POST", "/console/auth/login"],
+  ["POST", "/console/auth/permanent-password"],
+  ["POST", "/console/auth/password"],
+  ["POST", "/console/auth/users"],
+  ["PATCH", "/console/auth/users/:id"],
+] as const;
+const hopHeaders = new Set([
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+]);
+
+const isStream = (request: FastifyRequest) =>
+  ["/v1/stream", "/console/stream"].includes(request.url.split("?")[0]);
+
+type StartupPhase = "initializing" | "migrating" | "checking";
+type StartupLog = (fields: object, message: string) => void;
+/** Fixed budget for ordinary storage initialisation, and the heartbeat period
+ * of longer startup work. */
+export const startupLimits = Object.freeze({
+  initMs: 10000,
+  heartbeatMs: 15000,
+});
+const seconds = (ms: number) => Math.round(ms / 100) / 10;
+
+/**
+ * Resolves with the storage worker's port once it is ready. Initialisation
+ * has a fixed budget (initMs). A schema migration, or the integrity check
+ * after an unclean shutdown, can take minutes on a large database; the worker
+ * reports each as it begins, and their time counts against their own bound
+ * instead (workMs, HM_STORAGE_STARTUP_TIMEOUT_S), so a hung worker still
+ * fails. While they run, a heartbeat is logged.
+ */
+export function awaitStorageStartup(
+  worker: EventEmitter,
+  limits: { initMs: number; workMs: number; heartbeatMs: number },
+  report: {
+    log: { info: StartupLog; error: StartupLog };
+    phase: (phase: StartupPhase) => void;
+    progress: () => Record<string, number>;
+  },
+) {
+  return new Promise<number>((accept, reject) => {
+    let work: Exclude<StartupWork, { phase: "done" }> | undefined,
+      since = Date.now(),
+      initSpent = 0,
+      workSpent = 0,
+      timer: ReturnType<typeof setTimeout> | undefined,
+      heartbeat: ReturnType<typeof setInterval> | undefined;
+    const elapsed = () => Date.now() - since;
+    const name = () =>
+      work?.phase === "migrating"
+        ? `schema migration ${work.from} -> ${work.to}`
+        : work?.phase === "copying"
+          ? `copy of the database before schema migration ${work.from} -> ${work.to}`
+        : "integrity check";
+    // A migration commits in steps (the schema 12 summary backfill in
+    // batches, #127): only the step in progress is undone.
+    const undone = () =>
+      work?.phase === "migrating"
+        ? "the step in progress was rolled back; finished steps are kept and the next start continues"
+        : "the database is unchanged";
+    const workTimeout = () => {
+      report.log.error(
+        { event: "storage_startup_work_timeout", phase: work?.phase },
+        `${name()} did not finish within HM_STORAGE_STARTUP_TIMEOUT_S (${seconds(limits.workMs)} s); it was stopped and ${undone()}. Raise the limit for a very large database on a slow disk`,
+      );
+      fail(Error("storage_startup_timeout"));
+    };
+    // Closes the accounting of the current phase and starts the next one.
+    const enter = (next: typeof work) => {
+      const spent = elapsed();
+      if (!work) initSpent += spent;
+      else {
+        workSpent += spent;
+        report.log.info(
+          {
+            event: "storage_startup_work_done",
+            phase: work.phase,
+            durationS: seconds(spent),
+          },
+          `${name()} finished in ${seconds(spent)} s`,
+        );
+      }
+      work = next;
+      since = Date.now();
+      // /readyz reports the copy as part of the migration it belongs to.
+      report.phase(
+        work?.phase === "copying" ? "migrating" : (work?.phase ?? "initializing"),
+      );
+      clearTimeout(timer);
+      clearInterval(heartbeat);
+      heartbeat = undefined;
+      if (!work) {
+        timer = setTimeout(
+          () => fail(Error("storage_startup_timeout")),
+          Math.max(0, limits.initMs - initSpent),
+        );
+        return;
+      }
+      timer = setTimeout(workTimeout, Math.max(0, limits.workMs - workSpent));
+      heartbeat = setInterval(
+        () =>
+          report.log.info(
+            {
+              event: "storage_startup_work_progress",
+              phase: work?.phase,
+              elapsedS: seconds(elapsed()),
+              ...report.progress(),
+            },
+            `${name()} still running (${seconds(elapsed())} s)`,
+          ),
+        limits.heartbeatMs,
+      );
+      report.log.info(
+        {
+          event: "storage_startup_work",
+          ...work,
+          limitS: seconds(limits.workMs - workSpent),
+          ...report.progress(),
+        },
+        work.phase === "migrating"
+          ? `migrating schema ${work.from} -> ${work.to}; this can take a few minutes on a large database`
+          : work.phase === "copying"
+            ? `copying the database before migrating schema ${work.from} -> ${work.to}; this can take a few minutes on a large database`
+          : "checking database integrity after an unclean shutdown; this can take a few minutes on a large database",
+      );
+    };
+    const message = (message: {
+      ready?: boolean;
+      port?: number;
+      startup?: StartupWork;
+    }) => {
+      if (message.startup)
+        enter(message.startup.phase === "done" ? undefined : message.startup);
+      else if (message.ready && message.port) {
+        finish();
+        accept(message.port);
+      }
+    };
+    const error = (cause?: unknown) => {
+      if (work)
+        report.log.error(
+          { event: "storage_startup_work_failed", phase: work.phase },
+          `${name()} failed after ${seconds(elapsed())} s; ${undone()}`,
+        );
+      fail(Object.assign(Error("storage_startup_failed"), { cause }));
+    };
+    const fail = (reason: Error) => {
+      finish();
+      reject(reason);
+    };
+    const finish = () => {
+      clearTimeout(timer);
+      clearInterval(heartbeat);
+      worker.off("message", message);
+      worker.off("error", error);
+      worker.off("exit", error);
+    };
+    worker.on("message", message);
+    worker.once("error", error);
+    worker.once("exit", error);
+    timer = setTimeout(
+      () => fail(Error("storage_startup_timeout")),
+      limits.initMs,
+    );
+  });
+}
+
+/**
+ * Public network loop, finite admission, and exactly one storage-owning worker.
+ * With `listen`, the public listener opens before storage is ready: /healthz
+ * answers 200 "starting" and /readyz 503 with the startup phase until it is,
+ * and every other request gets 503 storage_starting.
+ */
+export async function createStorageRuntime(
+  options: {
+    config?: Configuration;
+    timers?: boolean;
+    background?: boolean;
+    logger?: boolean;
+    mount?: StorageWorkerOptions["mount"];
+    listen?: { host: string; port: number };
+  } = {},
+) {
+  const config = options.config ?? configuration();
+  const secret = randomBytes(32).toString("hex");
+  const source = import.meta.url.endsWith(".ts");
+  const worker = new Worker(
+    new URL(
+      source ? "./storage-worker.ts" : "./storage-worker.js",
+      import.meta.url,
+    ),
+    {
+      workerData: { ...options, config, secret } satisfies StorageWorkerOptions,
+      // Not the --import and --require options of the main thread.
+      execArgv: source ? ["--import", "tsx"] : [],
+    },
+  );
+  const app = Fastify({
+    logger: options.logger ? frontLogger : false,
+    logController: new LogController({ disableRequestLogging: true }),
+    // The public listener resolves the client once; the worker trusts only this
+    // front and receives the result as its single X-Forwarded-For value.
+    trustProxy: config.trustedProxies.length
+      ? [...config.trustedProxies]
+      : false,
+    bodyLimit: config.bodyBytes,
+    requestTimeout: 10000,
+    connectionTimeout: 15000,
+    forceCloseConnections: true,
+  });
+  app.server.maxConnections = config.maxConnections;
+  // Every public answer passes here, the front's own refusals too.
+  app.addHook("onRequest", async (_request, reply) => {
+    reply.header("X-Content-Type-Options", "nosniff");
+  });
+  app.removeAllContentTypeParsers();
+  app.addContentTypeParser("*", { parseAs: "buffer" }, (_request, body, done) =>
+    done(null, body),
+  );
+  const limits = Object.freeze({
+    requests: 32,
+    bytes: 8 * 1024 ** 2,
+    active: 8,
+    // Running OTLP exports. One can take a few hundred milliseconds (chunked,
+    // see otlp.ts) and holds up to HM_MAX_OTLP_DECODED_BYTES inflated, so
+    // they never take every slot and their inflated bodies stay bounded.
+    otlp: 2,
+    queueMs: 250,
+    requestMs: 5000,
+    // Console password checks (authRoutes) in the storage owner at once.
+    // They take no storage slot and never queue here: the console's password
+    // pool queues them fairly per client network, and a check past this
+    // bound gets 503 auth_busy at once. Their deadline covers the pool's
+    // 10 s wait and one derivation, inside the 15 s connection timeout.
+    auth: 128,
+    authRequestMs: 12000,
+    // Stopping: running requests get this long to finish, then the storage
+    // owner this long to close. Together they fit the 9 s after which the
+    // process exits anyway, inside the 10 s `docker stop` waits by default.
+    drainMs: 5000,
+    closeMs: 3500,
+  });
+  const agent = new Agent({
+    keepAlive: true,
+    // Retire idle upstream sockets before the storage owner does. Its server
+    // keeps Node's 5 s keep-alive (closing after 6 s), but without a client
+    // timeout Node ignores that hint, so a request could be written to a
+    // socket at the instant the owner closes it. That reset cannot be told
+    // apart from a lost owner channel and fails the whole runtime closed.
+    timeout: 3000,
+    // A socket for every stream, running storage request and password
+    // check, so none of them waits for a socket another kind holds.
+    maxSockets: config.maxSseClients + limits.active + limits.auth,
+    maxFreeSockets: 8,
+  });
+  const delay = monitorEventLoopDelay({ resolution: 20 });
+  delay.enable();
+  let busyStart = worker.performance.eventLoopUtilization();
+  /** How busy the storage worker was since the previous call, in percent. */
+  const storageBusyPercent = () => {
+    const now = worker.performance.eventLoopUtilization();
+    const { utilization } = worker.performance.eventLoopUtilization(now, busyStart);
+    busyStart = now;
+    return utilization * 100;
+  };
+  const work = new Map<string, Work>();
+  /** Started requests, streams aside, whose caller does not have the whole answer yet. */
+  const answering = new Set<Work>();
+  const queues: Work[][] = [[], [], []];
+  const controls = new Map<
+    string,
+    {
+      resolve: (value: any) => void;
+      reject: (error: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  let nextId = 0,
+    queuedBytes = 0,
+    active = 0,
+    otlpActive = 0,
+    authActive = 0,
+    nextClass = 0;
+  let backendPort = 0,
+    stopping = false,
+    failed = false;
+  let rejected = 0,
+    unknown = 0,
+    queuePeak = 0,
+    retainedQueuePeak = 0,
+    bytePeak = 0,
+    otlpPeak = 0,
+    authPeak = 0;
+  /** A refusal by the front: OTLP exports get a google.rpc.Status. */
+  const refuse = (
+    request: FastifyRequest,
+    reply: FastifyReply,
+    statusCode: number,
+    code: string,
+  ) => {
+    reply.header("Cache-Control", "no-store");
+    if (!isOtlpExport(request.method, request.url))
+      return reply.code(statusCode).send({ error: code });
+    const failure = otlpFailure(request.headers["content-type"], statusCode, code);
+    return reply.code(statusCode).headers(failure.headers).send(failure.body);
+  };
+  // Requests the front itself refuses, such as a body over its limit.
+  app.setErrorHandler((error, request, reply) => {
+    const statusCode = (error as { statusCode?: number }).statusCode ?? 503;
+    const client = statusCode >= 400 && statusCode < 500;
+    refuse(
+      request,
+      reply,
+      client ? statusCode : 503,
+      statusCode === 413 ? "body_limit" : client ? "invalid_request" : "storage_unavailable",
+    );
+  });
+  // Fastify closes the connection after refusing an oversized body. Closing
+  // while a reverse proxy still sends that body resets its connection, and the
+  // proxy may answer its client 502, which exporters retry, instead of this
+  // 413. So read and discard the rest first, but only for five seconds and
+  // 8 MiB (twice the largest body the proxy passes on), then close.
+  app.addHook("onSend", async (request, reply) => {
+    if (reply.statusCode !== 413) return;
+    const { raw } = request;
+    if (raw.complete || raw.destroyed) return;
+    reply.removeHeader("connection");
+    const close = () => raw.socket.destroy();
+    const timer = setTimeout(close, 5000).unref();
+    let discarded = 0;
+    raw.on("data", (chunk: Buffer) => {
+      discarded += chunk.length;
+      if (discarded > 8 * 1024 ** 2) close();
+    });
+    raw.once("close", () => clearTimeout(timer));
+    raw.resume();
+  });
+  const respond = (item: Work, code: string) => {
+    if (!item.reply.sent && !item.reply.raw.destroyed)
+      refuse(item.request, item.reply, 503, code);
+    item.detached = true;
+  };
+  function settle(item: Work) {
+    if (item.state === "settled") return;
+    clearTimeout(item.timer);
+    if (item.state === "queued") {
+      // Deadlines/caller cancellation must unlink the backing entry immediately.
+      // A stalled owner can hold all active slots, so pump() may not run for an
+      // arbitrarily long time even while new requests arrive and expire.
+      for (const queue of queues) {
+        const index = queue.indexOf(item);
+        if (index >= 0) {
+          queue.splice(index, 1);
+          break;
+        }
+      }
+    }
+    if (item.state === "running" && item.auth) authActive--;
+    else if (item.state === "running") {
+      active--;
+      otlpActive -= Number(item.otlp);
+    }
+    item.state = "settled";
+    work.delete(item.id);
+    queuedBytes -= item.bytes;
+    pump();
+  }
+  /** Ends all work whose storage owner is gone or no longer waited for. */
+  function abandon() {
+    for (const item of [...work.values()]) {
+      respond(
+        item,
+        item.state === "running" && item.request.method !== "GET"
+          ? "storage_outcome_unknown"
+          : "storage_unavailable",
+      );
+      settle(item);
+    }
+    for (const value of controls.values()) {
+      clearTimeout(value.timer);
+      value.reject(Error("storage_unavailable"));
+    }
+    controls.clear();
+  }
+  function fatal(reason: string) {
+    if (failed || stopping) return;
+    failed = true;
+    abandon();
+    // Never replace a worker inside this PID: the persisted owner is this process.
+    // A supervisor must restart the whole service after a worker failure.
+    app.server.emit("storageFailure", reason);
+  }
+  worker.on("error", () => fatal("worker_error"));
+  worker.on("exit", () => {
+    if (stopping) failed = true;
+    else fatal("worker_exit");
+  });
+  worker.on("message", (message) => {
+    if (message.settled) {
+      const item = work.get(message.settled);
+      if (item) settle(item);
+    }
+    if (message.id) {
+      const pending = controls.get(message.id);
+      if (!pending) return;
+      controls.delete(message.id);
+      clearTimeout(pending.timer);
+      message.error
+        ? pending.reject(Error(message.error))
+        : pending.resolve(message.result);
+    }
+  });
+  let phase: StartupPhase = "initializing";
+  const fileBytes = (suffix: string) => {
+    const path = join(config.dataDir, "monitor.sqlite" + suffix);
+    return existsSync(path) ? statSync(path).size : 0;
+  };
+  const startup = awaitStorageStartup(
+    worker,
+    { ...startupLimits, workMs: config.storageStartupTimeoutS * 1000 },
+    {
+      log: app.log,
+      phase: (next) => (phase = next),
+      // Migration writes reach the WAL as it runs: its growth is the progress.
+      progress: () => ({ databaseBytes: fileBytes(""), walBytes: fileBytes("-wal") }),
+    },
+  );
+  // Observed below; a failure while the listener opens must not go unhandled.
+  startup.catch(() => {});
+  function pump() {
+    while (!failed && !stopping && active < limits.active) {
+      let item: Work | undefined;
+      for (let visited = 0; visited < queues.length; visited++) {
+        const queue = queues[nextClass];
+        nextClass = (nextClass + 1) % queues.length;
+        while (queue.length && queue[0].state !== "queued") queue.shift();
+        // The first queued request of the class that may start now.
+        const index = queue.findIndex(
+          (queued) =>
+            queued.state === "queued" &&
+            (!queued.otlp || otlpActive < limits.otlp),
+        );
+        if (index >= 0) {
+          item = queue.splice(index, 1)[0];
+          break;
+        }
+      }
+      if (!item) return;
+      dispatch(item);
+    }
+  }
+  function dispatch(item: Work) {
+    item.state = "running";
+    if (!isStream(item.request)) {
+      answering.add(item);
+      item.reply.raw.once("close", () => answering.delete(item));
+    }
+    if (item.auth) authPeak = Math.max(authPeak, ++authActive);
+    else {
+      active++;
+      otlpActive += Number(item.otlp);
+      otlpPeak = Math.max(otlpPeak, otlpActive);
+    }
+    const requestMs = item.auth ? limits.authRequestMs : limits.requestMs;
+    clearTimeout(item.timer);
+    item.timer = setTimeout(() => {
+      unknown += Number(
+        item.request.method !== "GET" && item.request.method !== "HEAD",
+      );
+      respond(
+        item,
+        item.request.method === "GET" || item.request.method === "HEAD"
+          ? "storage_timeout"
+          : "storage_outcome_unknown",
+      );
+      // Retain the permit and immutable request until the worker settles it.
+      // Closing the caller's response cannot cancel or roll back a SQLite call.
+    }, requestMs);
+    const headers = { ...item.request.headers };
+    for (const name of Object.keys(headers))
+      if (
+        hopHeaders.has(name) ||
+        name.startsWith("x-pulserill-") ||
+        name.startsWith("x-forwarded-")
+      )
+        delete headers[name];
+    headers["x-pulserill-transport"] = secret;
+    headers["x-pulserill-request"] = item.id;
+    headers["x-pulserill-deadline"] = String(Date.now() + requestMs);
+    headers["x-forwarded-for"] = item.request.ip;
+    headers["content-length"] = String(item.payload.byteLength);
+    const upstream = (item.upstream = httpRequest(
+      {
+        host: "127.0.0.1",
+        port: backendPort,
+        path: item.request.raw.url,
+        method: item.request.method,
+        headers,
+        agent,
+      },
+      (response) => {
+        item.responseStarted = true;
+        clearTimeout(item.timer);
+        if (item.detached || item.reply.raw.destroyed) {
+          response.resume();
+          return;
+        }
+        if (
+          response.statusCode === 200 &&
+          response.headers["content-type"]?.startsWith("text/event-stream") &&
+          isStream(item.request)
+        ) {
+          item.reply.raw.setTimeout(0);
+          response.setTimeout(0);
+          // The network owner enforces a lifetime even if the storage owner is
+          // stalled. Existing shorter Console rotation and revalidation remain.
+          const lifetime = setTimeout(
+            () => {
+              response.destroy();
+              item.reply.raw.destroy();
+            },
+            item.request.url.split("?")[0] === "/console/stream"
+              ? 295000
+              : 300000,
+          );
+          lifetime.unref();
+          response.once("close", () => clearTimeout(lifetime));
+        }
+        item.reply.code(response.statusCode ?? 502);
+        for (const [name, value] of Object.entries(response.headers))
+          if (
+            value !== undefined &&
+            !hopHeaders.has(name) &&
+            !name.startsWith("x-pulserill-")
+          )
+            item.reply.header(name, value);
+        item.reply.raw.once("close", () => response.destroy());
+        item.reply.send(response);
+      },
+    ));
+    upstream.on("error", (error: NodeJS.ErrnoException) => {
+      if (item.state === "settled" || item.responseStarted || stopping) return;
+      respond(
+        item,
+        item.request.method === "GET" || item.request.method === "HEAD"
+          ? "storage_unavailable"
+          : "storage_outcome_unknown",
+      );
+      // Losing the private owner channel before response headers leaves its
+      // execution state unknown. Fail the entire runtime closed; never enqueue
+      // replacement work or wait indefinitely for a worker exit notification.
+      // Whole-process restart resolves ownership; receipts resolve lost ACKs.
+      fatal(
+        "upstream_" +
+          (/^[A-Z_]{1,32}$/.test(error.code ?? "") ? error.code : "error"),
+      );
+    });
+    upstream.end(item.payload);
+  }
+  app.get("/healthz", async (_request, reply) =>
+    failed || stopping
+      ? reply.code(503).send({ status: "unavailable" })
+      : { status: backendPort ? "alive" : "starting" },
+  );
+  const forward = async (
+    request: FastifyRequest,
+    reply: FastifyReply,
+    auth = false,
+  ) => {
+    if (failed || stopping)
+      return refuse(request, reply, 503, "storage_unavailable");
+    if (!backendPort) {
+      reply.header("Retry-After", "5");
+      return refuse(request, reply, 503, "storage_starting");
+    }
+    const payload = Buffer.isBuffer(request.body)
+      ? request.body
+      : Buffer.alloc(0);
+    if (auth && authActive >= limits.auth) {
+      rejected++;
+      reply.header("Retry-After", "1");
+      return refuse(request, reply, 503, "auth_busy");
+    }
+    // A password check's memory is bounded by limits.auth and its 64 KiB
+    // body limit, so it takes nothing from the shared budgets below.
+    const bytes = auth
+      ? 0
+      : payload.byteLength +
+        Buffer.byteLength(JSON.stringify(request.headers)) +
+        1024;
+    if (
+      !auth &&
+      (work.size - authActive >= limits.requests ||
+        queuedBytes + bytes > limits.bytes)
+    ) {
+      rejected++;
+      if (isOtlpExport(request.method, request.url))
+        return refuse(request, reply, 503, "storage_capacity");
+      return reply
+        .code(503)
+        .header("Retry-After", "1")
+        .send({ error: "storage_capacity" });
+    }
+    const item = {
+      id: String(++nextId),
+      request,
+      reply,
+      payload,
+      bytes,
+      state: "queued",
+      detached: false,
+      otlp: isOtlpExport(request.method, request.url),
+      auth,
+    } as Work;
+    if (auth) {
+      work.set(item.id, item);
+      reply.raw.once("close", () => {
+        item.detached = true;
+      });
+      dispatch(item);
+      return reply;
+    }
+    item.timer = setTimeout(() => {
+      if (item.state !== "queued") return;
+      rejected++;
+      // An export still queued here waits behind a busy storage owner: the
+      // same answer as a full queue (503 storage_capacity, Retry-After 1),
+      // so exporters retry. Other routes keep their documented code.
+      respond(item, item.otlp ? "storage_capacity" : "storage_not_started");
+      settle(item);
+    }, limits.queueMs);
+    work.set(item.id, item);
+    queuedBytes += bytes;
+    queuePeak = Math.max(queuePeak, work.size - authActive);
+    bytePeak = Math.max(bytePeak, queuedBytes);
+    // OTLP exports are ingest: they share the ingest class with native
+    // packets instead of competing with management writes.
+    const kind =
+      request.url.startsWith("/v1/ingest/") || item.otlp
+        ? 0
+        : request.method === "GET"
+          ? 1
+          : 2;
+    queues[kind].push(item);
+    retainedQueuePeak = Math.max(
+      retainedQueuePeak,
+      queues.reduce((sum, queue) => sum + queue.length, 0),
+    );
+    reply.raw.once("close", () => {
+      item.detached = true;
+      if (item.state === "queued") settle(item);
+    });
+    pump();
+    return reply;
+  };
+  // Trace packets (protocol v2: up to 1000 spans) get their own body limit;
+  // every other route keeps the generic one.
+  app.post(
+    "/v1/ingest/traces",
+    { bodyLimit: config.traceBodyBytes },
+    forward,
+  );
+  // OTLP/HTTP trace export: the OTLP body limit (see config.otlpDecodedBytes),
+  // and its own failures (a body over the limit is refused here, before the
+  // storage owner).
+  app.post(
+    "/v1/traces",
+    { bodyLimit: config.otlpDecodedBytes },
+    forward,
+  );
+  for (const [method, url] of authRoutes)
+    app.route({
+      method,
+      url,
+      bodyLimit: 65536,
+      handler: (request, reply) => forward(request, reply, true),
+    });
+  app.all("/*", forward);
+  // Storage readiness is the worker's own answer once it serves.
+  app.get("/readyz", async (request, reply) =>
+    backendPort
+      ? forward(request, reply)
+      : reply
+          .code(503)
+          .header("Cache-Control", "no-store")
+          .send(
+            failed || stopping
+              ? { status: "unavailable" }
+              : { status: "starting", phase },
+          ),
+  );
+  const control = (action: "snapshot" | "close") =>
+    new Promise<any>((accept, reject) => {
+      if (failed || (stopping && action !== "close") || controls.size >= 4) {
+        reject(Error("storage_unavailable"));
+        return;
+      }
+      const id = "control-" + ++nextId;
+      // A deadline detaches the caller, not an executing control. Keep its
+      // permit until the worker replies so repeated timeouts cannot grow its queue.
+      const timer = setTimeout(
+        () => {
+          reject(Error("storage_control_timeout"));
+        },
+        action === "close" ? limits.closeMs : 5000,
+      );
+      controls.set(id, { resolve: accept, reject, timer });
+      worker.postMessage({ id, action });
+    });
+  let closing: Promise<void> | undefined;
+  const close = () =>
+    (closing ??= (async () => {
+      stopping = true;
+      for (const item of [...work.values()])
+        if (item.state === "queued") {
+          respond(item, "storage_not_started");
+          settle(item);
+        }
+      // Let running requests finish and their answers reach the callers: a
+      // restart must not turn a write that is being stored into an unknown
+      // outcome. Streams do not count; the storage owner ends them below.
+      const deadline = Date.now() + limits.drainMs;
+      while (!failed && (work.size || answering.size) && Date.now() < deadline)
+        await pause(10);
+      abandon();
+      // Close SSE and the store before reporting successful stop.
+      try {
+        if (!failed) await control("close");
+      } finally {
+        agent.destroy();
+        delay.disable();
+        abandon();
+        await worker.terminate();
+        await app.close();
+      }
+    })());
+  try {
+    await app.ready();
+    if (options.listen) await listenQuietly(app, options.listen);
+    backendPort = await startup;
+  } catch (error) {
+    stopping = true;
+    delay.disable();
+    agent.destroy();
+    // Terminating interrupts SQLite at its next step; a worker stuck in
+    // native code must not keep a failed startup alive.
+    await Promise.race([
+      worker.terminate(),
+      new Promise((resolve) => setTimeout(resolve, 10000).unref()),
+    ]);
+    await app.close();
+    throw error;
+  }
+  return {
+    app,
+    config,
+    limits,
+    close,
+    snapshot: async () => ({
+      ...(await control("snapshot")),
+      pid: process.pid,
+      cpu: process.cpuUsage(),
+      rss: process.memoryUsage().rss,
+      peakRssBytes: process.resourceUsage().maxRSS * 1024,
+      storageBusyPercent: storageBusyPercent(),
+      eventLoopP95Ms: delay.percentile(95) / 1e6,
+      eventLoopP99Ms: delay.percentile(99) / 1e6,
+      execution: {
+        owner: "worker",
+        active,
+        pending: work.size,
+        bytes: queuedBytes,
+        queuePeak,
+        retainedQueuePeak,
+        bytePeak,
+        otlpPeak,
+        authPeak,
+        rejected,
+        unknown,
+        failed,
+      },
+    }),
+  };
+}

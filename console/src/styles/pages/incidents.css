@@ -1,0 +1,230 @@
+/* Incidents: status tabs, scannable list, detail with timeline. */
+.app-shell .incidents-page {
+  .lifecycle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 550;
+    white-space: nowrap;
+  }
+  .lifecycle.open {
+    color: var(--pr-error);
+  }
+  .lifecycle.acknowledged {
+    color: var(--pr-info);
+  }
+  .lifecycle.resolved {
+    color: var(--pr-ok);
+  }
+  .incident-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+    color: var(--pr-text);
+  }
+  .incident-title:hover {
+    text-decoration: none;
+  }
+  .incident-title > span:last-child {
+    display: grid;
+    min-width: 0;
+  }
+  .incident-title strong {
+    font-weight: 600;
+  }
+  .incident-title:hover strong {
+    color: var(--pr-accent-text);
+    text-decoration: underline;
+  }
+  .incident-title small {
+    color: var(--pr-muted);
+    font-size: 12px;
+  }
+  .incident-list td:first-child {
+    min-width: 260px;
+  }
+  .ongoing {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    font-weight: 550;
+  }
+  .ongoing small {
+    display: inline;
+    color: var(--pr-error);
+    font-weight: 500;
+  }
+  .incidents-clear {
+    display: grid;
+    justify-items: center;
+    gap: 6px;
+    padding: 36px var(--pr-space-6) 40px;
+    text-align: center;
+    color: var(--pr-muted);
+  }
+  .incidents-clear > span {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    margin-bottom: 4px;
+    border-radius: 50%;
+    background: var(--pr-ok-soft);
+    color: var(--pr-ok);
+  }
+  .incidents-clear p {
+    max-width: 52ch;
+    font-size: 13.5px;
+  }
+  .incidents-clear .button {
+    margin-top: 8px;
+  }
+
+  /* Detail */
+  .incident-summary {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    border: 1px solid var(--pr-border);
+    border-left: 3px solid var(--tone, var(--pr-border));
+    border-radius: var(--pr-radius-lg);
+    background: var(--pr-surface);
+    box-shadow: var(--pr-shadow-sm);
+  }
+  .incident-summary.open {
+    --tone: var(--pr-error);
+  }
+  .incident-summary.acknowledged {
+    --tone: var(--pr-info);
+  }
+  .incident-summary.resolved {
+    --tone: var(--pr-ok);
+  }
+  .incident-summary > div {
+    display: grid;
+    align-content: start;
+    justify-items: start;
+    gap: 6px;
+    min-width: 0;
+    padding: 14px 18px;
+    box-shadow: -1px 0 0 var(--pr-border);
+  }
+  .incident-summary > div:first-child {
+    box-shadow: none;
+  }
+  .incident-summary > div > span:first-child {
+    color: var(--pr-muted);
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+  .incident-summary strong {
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .incident-summary a {
+    max-width: 100%;
+    overflow: hidden;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .incident-detail-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+    gap: var(--pr-space-4);
+    align-items: start;
+  }
+  .incident-side {
+    display: grid;
+    gap: var(--pr-space-4);
+    min-width: 0;
+  }
+  .incident-side .panel > dl.evidence-list {
+    padding-bottom: 10px;
+  }
+  .timeline {
+    position: relative;
+    display: grid;
+    gap: 0;
+    list-style: none;
+  }
+  .timeline > li {
+    --tone: var(--pr-neutral);
+    position: relative;
+    display: grid;
+    grid-template-columns: 22px minmax(0, 1fr);
+    gap: 10px;
+    padding-bottom: 18px;
+  }
+  .timeline > li:last-child {
+    padding-bottom: 2px;
+  }
+  .timeline > li::before {
+    content: "";
+    position: absolute;
+    top: 16px;
+    bottom: -2px;
+    left: 5px;
+    width: 2px;
+    background: var(--pr-border);
+  }
+  .timeline > li:last-child::before {
+    display: none;
+  }
+  .timeline > li.down {
+    --tone: var(--pr-error);
+  }
+  .timeline > li.healthy {
+    --tone: var(--pr-ok);
+  }
+  .timeline > li.info {
+    --tone: var(--pr-info);
+  }
+  .timeline > li.neutral {
+    --tone: var(--pr-warn);
+  }
+  .timeline-dot {
+    position: relative;
+    z-index: 1;
+    width: 12px;
+    height: 12px;
+    margin-top: 4px;
+    border: 2px solid var(--pr-surface);
+    border-radius: 50%;
+    background: var(--tone);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--tone) 30%, transparent);
+  }
+  .timeline strong {
+    display: block;
+    font-weight: 600;
+  }
+  .timeline p {
+    color: var(--pr-text-secondary);
+    font-size: 13.5px;
+  }
+  .timeline small {
+    color: var(--pr-muted);
+  }
+  .ack-dialog p strong {
+    font-weight: 600;
+  }
+  > .workspace-note {
+    margin-top: var(--pr-space-1);
+  }
+}
+@media (max-width: 1000px) {
+  .app-shell .incidents-page .incident-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .app-shell .incidents-page .incident-summary > div {
+    box-shadow: 0 -1px 0 var(--pr-border);
+  }
+  .app-shell .incidents-page .incident-summary > div:first-child {
+    grid-column: 1 / -1;
+    box-shadow: none;
+  }
+  .app-shell .incidents-page .incident-detail-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

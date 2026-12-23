@@ -1,0 +1,10 @@
+{
+  "name": "orders-backend",
+  "version": "1.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "A small orders API instrumented with the PulseRill SDK. Used for end-to-end qualification.",
+  "engines": { "node": ">=22.13.0" },
+  "scripts": { "start": "node server.mjs" }
+}

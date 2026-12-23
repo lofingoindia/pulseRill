@@ -1,0 +1,288 @@
+/* Service detail: header, sections and section content. */
+.app-shell .service-detail-page {
+  .service-header {
+    display: grid;
+    gap: 10px;
+  }
+  .service-header-main {
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+  }
+  .detail-source-icon {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 44px;
+    height: 44px;
+    border: 1px solid var(--pr-border);
+    border-radius: var(--pr-radius-lg);
+    background: var(--pr-surface);
+    color: var(--pr-text-secondary);
+    box-shadow: var(--pr-shadow-sm);
+  }
+  .service-header-identity {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+  }
+  .service-header-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+  }
+  .service-header-title h1 {
+    overflow-wrap: anywhere;
+  }
+  .service-header-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 0;
+    color: var(--pr-muted);
+    font-size: 13px;
+  }
+  .service-header-meta > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .service-header-meta > span + span::before {
+    content: "";
+    width: 3px;
+    height: 3px;
+    margin: 0 10px;
+    border-radius: 50%;
+    background: var(--pr-border-strong);
+  }
+  .service-header-meta .freshness {
+    color: var(--pr-text-secondary);
+  }
+  .service-header-description {
+    max-width: 80ch;
+    color: var(--pr-text-secondary);
+    font-size: 13.5px;
+  }
+
+  /* Monitor and Configure groups within one tab list. */
+  .service-sections .section-navigation-desktop button:nth-child(5) {
+    margin-left: 14px;
+  }
+  .service-sections .section-navigation-desktop button:nth-child(5)::before {
+    content: "";
+    position: absolute;
+    left: -8px;
+    top: 12px;
+    bottom: 12px;
+    width: 1px;
+    background: var(--pr-border-strong);
+  }
+
+  .detail-summary .stat > small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .detail-evidence-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(280px, 360px);
+    gap: var(--pr-space-4);
+    align-items: start;
+  }
+  .evidence-list .dependency-list {
+    justify-content: flex-end;
+  }
+  .inline-ok {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--pr-ok);
+    font-weight: 550;
+  }
+  .all-clear {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    margin: 0 var(--pr-space-5) var(--pr-space-5);
+    padding: 12px 14px;
+    border-radius: var(--pr-radius);
+    background: var(--pr-ok-soft);
+    color: var(--pr-ok);
+  }
+  .all-clear > span {
+    display: grid;
+    color: var(--pr-text);
+  }
+  .all-clear small {
+    color: var(--pr-text-secondary);
+  }
+  .capability-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    gap: var(--pr-space-3);
+    list-style: none;
+  }
+  .capability-list li {
+    display: grid;
+    gap: 2px;
+    padding: 10px 12px;
+    border: 1px solid var(--pr-border);
+    border-radius: var(--pr-radius);
+  }
+  .capability-list span {
+    color: var(--pr-muted);
+    font-size: 12.5px;
+  }
+  .capability-list strong {
+    font-size: 15px;
+  }
+  .capability-list small {
+    color: var(--pr-muted);
+  }
+
+  /* Metrics section */
+  .metric-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--pr-space-2) var(--pr-space-3);
+  }
+  .metric-toolbar .custom-select {
+    min-width: 240px;
+  }
+  .segmented {
+    display: inline-flex;
+    padding: 2px;
+    border: 1px solid var(--pr-border-strong);
+    border-radius: var(--pr-radius);
+    background: var(--pr-sunken);
+  }
+  .segmented button {
+    min-height: 30px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: var(--pr-radius-sm);
+    background: none;
+    color: var(--pr-text-secondary);
+    font-size: 13px;
+    font-weight: 550;
+  }
+  .segmented button:hover {
+    color: var(--pr-text);
+  }
+  .segmented button[aria-pressed="true"] {
+    background: var(--pr-surface);
+    color: var(--pr-text);
+    box-shadow: var(--pr-shadow-sm);
+  }
+
+  /* Setup section */
+  .setup-steps {
+    display: grid;
+    gap: var(--pr-space-6);
+    list-style: none;
+  }
+  .setup-steps > li {
+    display: grid;
+    grid-template-columns: 28px minmax(0, 1fr);
+    gap: 14px;
+  }
+  .setup-steps > li > div {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+  }
+  .setup-steps p {
+    color: var(--pr-text-secondary);
+    font-size: 13.5px;
+  }
+  .setup-steps p .text-button {
+    margin: 0;
+    padding: 0 2px;
+  }
+  .setup-step-number {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    background: var(--pr-accent-soft);
+    color: var(--pr-accent-text);
+    font-size: 12.5px;
+    font-weight: 650;
+  }
+
+  /* Settings and keys */
+  .service-settings {
+    display: grid;
+    gap: var(--pr-space-4);
+  }
+  .settings-context {
+    color: var(--pr-muted);
+    font-size: 13px;
+  }
+  .settings-context a {
+    font-weight: 550;
+  }
+  .stats-strip.compact {
+    margin-bottom: var(--pr-space-4);
+    box-shadow: none;
+  }
+  .stats-strip.compact .stat > strong {
+    font-size: 20px;
+  }
+  .key-id {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .key-id svg {
+    color: var(--pr-muted);
+  }
+  .key-lifecycle {
+    margin-top: var(--pr-space-3);
+  }
+  .panel > .notice {
+    margin-bottom: var(--pr-space-3);
+  }
+}
+/* Dialogs opened from this page render inside the page subtree. */
+.app-shell .service-detail-page dialog {
+  .operation-target {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    width: fit-content;
+    padding: 4px 8px;
+    border-radius: var(--pr-radius-sm);
+    background: var(--pr-sunken);
+  }
+}
+
+@media (max-width: 1100px) {
+  .app-shell .service-detail-page .detail-evidence-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 760px) {
+  .app-shell .service-detail-page {
+    .detail-source-icon {
+      width: 38px;
+      height: 38px;
+    }
+    .service-header-meta {
+      gap: 4px 14px;
+    }
+    .service-header-meta > span + span::before {
+      display: none;
+    }
+    .metric-toolbar .custom-select {
+      flex: 1;
+      min-width: 0;
+    }
+    .setup-steps > li {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+}

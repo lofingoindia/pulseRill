@@ -1,0 +1,64 @@
+{
+  "name": "pulserill",
+  "version": "1.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24.12.0 <25"
+  },
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env --import tsx src/main.ts",
+    "build": "tsc -p tsconfig.json && node scripts/copy-runtime-modules.mjs",
+    "start": "node --env-file-if-exists=.env dist/src/main.js",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "npm run build && node --disable-warning=PULSERILL_SDK_EXPORT --test --test-concurrency=1 dist/tests/*.test.js",
+    "test:rabbitmq": "npm run build && PULSERILL_MESSAGING_TEST_ENGINE=rabbitmq bash scripts/run-qualification.sh qualify-messaging-adapters.mjs 1200 messaging-adapters-rabbitmq",
+    "test:bullmq": "npm run build && PULSERILL_MESSAGING_TEST_ENGINE=bullmq bash scripts/run-qualification.sh qualify-messaging-adapters.mjs 1200 messaging-adapters-bullmq",
+    "operator": "node --env-file-if-exists=.env --import tsx src/operator.ts",
+    "benchmark": "bash scripts/run-qualification.sh benchmark.ts 1200 benchmark",
+    "measure:storage": "bash scripts/run-qualification.sh measure-storage.ts 1200 measure-storage",
+    "measure:otlp": "bash scripts/run-qualification.sh measure-otlp.mjs 900 measure-otlp",
+    "qualify:retention": "bash scripts/run-qualification.sh qualify-retention.ts 1200 retention",
+    "qualify:http-storage": "bash scripts/run-qualification.sh qualify-http-storage.mjs 1200 http-storage",
+    "qualify:native-databases": "bash scripts/run-qualification.sh qualify-native-databases.mjs 1200 native-databases",
+    "qualify:messaging": "bash scripts/run-qualification.sh qualify-messaging.mjs 1200 messaging",
+    "qualify:soak": "bash scripts/run-qualification.sh qualify-real-time-soak.mjs 4500 soak-60min",
+    "test:interop": "npm run build && bash scripts/run-qualification.sh qualify-otlp-interop.mjs 600 otlp-interop",
+    "export:contract": "tsx scripts/export-contract.ts",
+    "build:sdk": "node scripts/build-monitor-sdk.mjs",
+    "check:hygiene": "bash scripts/check-hygiene.sh",
+    "check:docs-install": "node scripts/check-docs-install.mjs",
+    "bench:overhead": "bash scripts/bench-overhead.sh",
+    "test:bench": "node --test bench/overhead/*.test.mjs"
+  },
+  "dependencies": {
+    "better-sqlite3": "13.0.3",
+    "fastify": "5.12.8",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@opentelemetry/api": "1.9.1",
+    "@opentelemetry/core": "2.12.0",
+    "@opentelemetry/exporter-trace-otlp-http": "0.223.0",
+    "@opentelemetry/exporter-trace-otlp-proto": "0.223.0",
+    "@opentelemetry/otlp-transformer": "0.223.0",
+    "@opentelemetry/resources": "2.12.0",
+    "@opentelemetry/sdk-metrics": "2.12.0",
+    "@opentelemetry/sdk-trace-node": "2.12.0",
+    "@types/better-sqlite3": "9.6.0",
+    "@types/node": "24.12.0",
+    "amqplib": "2.2.0",
+    "bullmq": "6.3.12",
+    "connect": "3.7.0",
+    "express": "5.3.0",
+    "express4": "npm:express@4.22.3",
+    "pg": "8.23.1",
+    "redis": "6.3.0",
+    "tsx": "4.23.15",
+    "typescript": "6.0.3"
+  },
+  "overrides": {
+    "semver": "7.8.6"
+  }
+}

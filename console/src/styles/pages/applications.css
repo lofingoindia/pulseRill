@@ -1,0 +1,407 @@
+/* Applications: directory cards, application workspace and create dialog. */
+.app-shell .applications-page {
+  .applications-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--pr-space-3);
+  }
+  .application-search {
+    width: min(360px, 100%);
+  }
+  .application-search-count {
+    color: var(--pr-muted);
+    font-size: 13px;
+  }
+
+  /* ---------- Directory ---------- */
+  .application-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+    gap: var(--pr-space-4);
+  }
+  .application-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
+    padding: 18px 20px 16px;
+    border: 1px solid var(--pr-border);
+    border-radius: var(--pr-radius-lg);
+    background: var(--pr-surface);
+    box-shadow: var(--pr-shadow-sm);
+    transition:
+      border-color 120ms var(--pr-ease),
+      box-shadow 120ms var(--pr-ease);
+  }
+  .application-card:hover {
+    border-color: var(--pr-border-strong);
+  }
+  .application-card:has(h2 a:focus-visible) {
+    outline: 2px solid var(--pr-focus);
+    outline-offset: 2px;
+  }
+  .application-card.selected {
+    border-color: color-mix(in srgb, var(--pr-accent) 45%, var(--pr-border));
+  }
+  .application-card-heading {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
+  }
+  .application-icon {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    border-radius: var(--pr-radius);
+    background: var(--pr-accent-soft);
+    color: var(--pr-accent-text);
+  }
+  .application-card-heading > div {
+    display: grid;
+    min-width: 0;
+  }
+  .application-card h2 {
+    font-size: 15.5px;
+    line-height: 22px;
+  }
+  .application-card h2 a {
+    color: var(--pr-text);
+  }
+  .application-card h2 a:focus-visible {
+    outline: none;
+  }
+  /* The whole card is the link target; nested links stay clickable above it. */
+  .application-card h2 a::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+  }
+  .application-card h2 a:hover {
+    text-decoration: none;
+  }
+  .application-card:hover h2 a {
+    color: var(--pr-accent-text);
+  }
+  .application-card-heading p,
+  .application-card-heading .mono {
+    overflow: hidden;
+    color: var(--pr-muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .application-current {
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--pr-accent-soft);
+    color: var(--pr-accent-text);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .application-card-health {
+    display: grid;
+    gap: 8px;
+  }
+  .application-card-state {
+    font-size: 13px;
+    font-weight: 550;
+  }
+  .application-card-state.attention {
+    color: var(--pr-warn);
+  }
+  .application-card-state.ok {
+    color: var(--pr-text-secondary);
+  }
+  .application-setup-note {
+    color: var(--pr-muted);
+    font-size: 13.5px;
+  }
+  .application-environment-links {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .application-environment-links a {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 28px;
+    padding: 0 9px;
+    border: 1px solid var(--pr-border);
+    border-radius: 999px;
+    background: var(--pr-sunken);
+    color: var(--pr-text-secondary);
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+  .application-environment-links a:hover {
+    border-color: var(--pr-border-strong);
+    background: var(--pr-hover);
+    color: var(--pr-text);
+    text-decoration: none;
+  }
+  .application-environment-links small {
+    color: var(--pr-muted);
+    font-size: 12px;
+  }
+  .application-environment-links svg {
+    color: var(--pr-muted);
+  }
+  .application-card-snapshot {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: auto;
+    padding-top: 12px;
+    border-top: 1px solid var(--pr-border);
+    color: var(--pr-muted);
+    font-size: 12px;
+  }
+  .application-loading .application-card {
+    min-height: 168px;
+  }
+
+  /* ---------- First-run ---------- */
+  .application-empty {
+    display: grid;
+    padding-bottom: var(--pr-space-6);
+  }
+  .application-empty .empty {
+    padding-bottom: var(--pr-space-4);
+  }
+  .application-setup-steps {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--pr-space-3);
+    width: min(720px, calc(100% - 40px));
+    margin: 0 auto;
+    list-style: none;
+  }
+  .application-setup-steps li {
+    display: grid;
+    gap: 3px;
+    padding: 14px;
+    border: 1px solid var(--pr-border);
+    border-radius: var(--pr-radius);
+  }
+  .application-setup-steps li > span {
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    margin-bottom: 4px;
+    border-radius: 50%;
+    background: var(--pr-sunken);
+    color: var(--pr-text-secondary);
+    font-size: 12px;
+    font-weight: 650;
+  }
+  .application-setup-steps small {
+    color: var(--pr-muted);
+  }
+
+  /* ---------- Workspace ---------- */
+  .page-header .mono {
+    font-size: 12.5px;
+  }
+  .application-workspace {
+    display: grid;
+    grid-template-columns: 240px minmax(0, 1fr);
+    gap: var(--pr-space-4);
+    align-items: start;
+  }
+  .application-environment-rail {
+    position: sticky;
+    top: calc(var(--pr-topbar-height) + 16px);
+    padding: 6px 8px 8px;
+  }
+  .application-environment-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 0 !important;
+    padding: 8px 8px 6px;
+  }
+  .application-environment-heading h2 {
+    font-size: 13px;
+    color: var(--pr-muted);
+    font-weight: 550;
+  }
+  .application-environment-heading > span {
+    min-width: 22px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--pr-sunken);
+    color: var(--pr-muted);
+    font-size: 12px;
+    text-align: center;
+  }
+  .application-environment-nav {
+    display: grid;
+    gap: 2px;
+    margin: 0 !important;
+  }
+  .application-environment-nav a {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 10px;
+    padding: 8px;
+    border-radius: var(--pr-radius);
+    color: var(--pr-text);
+    font-weight: 550;
+  }
+  .application-environment-nav a > span {
+    display: grid;
+    min-width: 0;
+  }
+  .application-environment-nav small {
+    overflow: hidden;
+    color: var(--pr-muted);
+    font-size: 12px;
+    font-weight: 400;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .application-environment-nav svg {
+    color: var(--pr-muted);
+  }
+  .application-environment-nav a:hover {
+    background: var(--pr-hover);
+    text-decoration: none;
+  }
+  .application-environment-nav a[aria-current="true"] {
+    background: var(--pr-accent-soft);
+  }
+  .application-environment-nav a[aria-current="true"] svg {
+    color: var(--pr-accent-text);
+  }
+  .application-environment-rail > .application-setup-note {
+    margin: 4px 8px 8px !important;
+  }
+  .application-evidence {
+    display: grid;
+    gap: var(--pr-space-4);
+    min-width: 0;
+  }
+  .application-scope-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px var(--pr-space-5);
+    padding: 12px 16px;
+    border: 1px solid var(--pr-border);
+    border-radius: var(--pr-radius-lg);
+    background: var(--pr-surface);
+  }
+  .application-environment-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-weight: 600;
+  }
+  .application-environment-name svg {
+    color: var(--pr-accent-text);
+  }
+  .application-scope-bar .health-summary {
+    flex: 1;
+    min-width: 200px;
+  }
+  .application-scope-bar nav {
+    display: flex;
+    gap: var(--pr-space-4);
+    margin-left: auto;
+    font-size: 13px;
+    font-weight: 550;
+  }
+  .application-scope-bar nav a {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+  .dependency-list {
+    display: grid;
+    list-style: none;
+  }
+  .dependency-list li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 0;
+    border-bottom: 1px solid var(--pr-border);
+    font-size: 13.5px;
+  }
+  .dependency-list li:last-child {
+    border-bottom: 0;
+  }
+  .dependency-list a {
+    font-family: var(--pr-font-code);
+    font-size: 12.5px;
+  }
+  .dependency-arrow {
+    color: var(--pr-muted);
+    font-size: 12.5px;
+  }
+  .env-attention {
+    display: grid;
+    place-items: center;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--pr-warn-soft);
+    color: var(--pr-warn);
+    font-size: 11.5px;
+    font-weight: 650;
+  }
+  .application-revisions {
+    margin-top: var(--pr-space-3);
+  }
+}
+
+/* The dialog renders inside the page but is styled on its own class. */
+.app-shell .application-dialog {
+  .application-form-intro {
+    color: var(--pr-text-secondary);
+  }
+  .field-error {
+    color: var(--pr-error) !important;
+  }
+}
+
+@media (max-width: 900px) {
+  .app-shell .applications-page {
+    .application-workspace {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .application-environment-rail {
+      position: static;
+    }
+    .application-environment-nav {
+      grid-auto-flow: column;
+      grid-auto-columns: minmax(170px, 1fr);
+      overflow-x: auto;
+      padding-bottom: 2px;
+    }
+  }
+}
+@media (max-width: 640px) {
+  .app-shell .applications-page {
+    .application-setup-steps {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .application-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .application-scope-bar nav {
+      margin-left: 0;
+    }
+  }
+}

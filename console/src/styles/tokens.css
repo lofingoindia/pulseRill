@@ -1,0 +1,219 @@
+/* PulseRill Console design tokens, shared by Login and the dashboard. */
+:root {
+  color-scheme: light;
+  /* Surfaces */
+  --pr-canvas: #f4f6f6;
+  --pr-surface: #ffffff;
+  --pr-sunken: #f0f3f3;
+  --pr-hover: #eef3f2;
+  --pr-pressed: #e4ebea;
+  --pr-border: #e0e6e6;
+  --pr-border-strong: #c9d3d4;
+  /* Edge of an unchecked checkbox or radio: a control boundary, so it must
+     reach 3:1 on surface, canvas, sunken and hover (WCAG 1.4.11). */
+  --pr-control-border: #7a8b8e;
+  --pr-backdrop: #0b1a1a66;
+  /* Text */
+  --pr-text: #10282a;
+  --pr-text-secondary: #3a5053;
+  --pr-muted: #5d6f72;
+  /* Brand */
+  --pr-accent: #0f7a68;
+  --pr-accent-hover: #0a6656;
+  --pr-accent-soft: #e2f2ee;
+  --pr-accent-text: #0b6a5a;
+  --pr-on-accent: #ffffff;
+  --pr-focus: #1d8f7c;
+  --pr-selection: #cdeae2;
+  /* Navigation rail, shared with the Login brand panel */
+  --pr-rail: #062b28;
+  --pr-rail-border: #ffffff14;
+  --pr-rail-text: #e8f4f2;
+  --pr-rail-muted: #93b9b4;
+  --pr-rail-hover: #ffffff0d;
+  --pr-rail-active: #ffffff1a;
+  --pr-rail-accent: #82e0c4;
+  --pr-rail-mark: #1d6f62;
+  --pr-rail-mark-deep: #0d4a41;
+  /* Brand panel (Login's left side) and its artwork. A deep teal in both
+     themes; dark mode moves it towards the dark rail. */
+  --pr-brand-base: #062b28;
+  --pr-brand-edge: #032c28;
+  --pr-brand-glow: #11534a;
+  --pr-brand-glow-2: #073d37;
+  --pr-brand-tile: #164b43;
+  --pr-brand-line: #28716866;
+  --pr-brand-text: #f5f9f8;
+  --pr-brand-muted: #aadbd8;
+  --pr-brand-accent: #a6e7ce;
+  --pr-art-wave: #24b9a2;
+  --pr-art-wave-deep: #0c655e;
+  --pr-art-line: #3cc5b2;
+  --pr-art-highlight: #78e9c9;
+  --pr-art-label: #a5e4dc;
+  /* Login's form side: a soft accent glow over the canvas. */
+  --pr-login-glow: #eaf6f5;
+  /* Semantic tones: the single source of meaning for every status colour
+     (Overview, status badges, service table, availability, toasts). Each has
+     a strong ink, readable as text on surface and on its own soft fill, and a
+     soft fill. Same meaning in both themes; see docs/ui-rules.md. */
+  --pr-ok: #13774a;
+  --pr-ok-soft: #e3f3ea;
+  --pr-warn: #965700;
+  --pr-warn-soft: #fbefd9;
+  --pr-error: #be3329;
+  --pr-error-soft: #fbe5e3;
+  --pr-neutral: #56676b;
+  --pr-neutral-soft: #edf0f1;
+  --pr-info: #296d86;
+  --pr-info-soft: #e3eff4;
+  /* Text on a solid error fill (danger buttons, the incident badge). */
+  --pr-on-error: #ffffff;
+  /* Idle is a status of its own, not a severity. */
+  --pr-idle: #6852a6;
+  --pr-idle-soft: #eeeaf8;
+  --pr-unobserved: repeating-linear-gradient(
+    -45deg,
+    #e7ecec 0 3px,
+    #f4f6f6 3px 6px
+  );
+  /* Categorical series in fixed order; validated with the dataviz palette
+     checks (lightness, chroma, CVD and normal-vision separation, contrast). */
+  --pr-chart-1: #00866d;
+  --pr-chart-2: #3d73c9;
+  --pr-chart-3: #c27a12;
+  --pr-chart-4: #8a5cc4;
+  --pr-chart-5: #cc4f72;
+  --pr-chart-grid: #e8eded;
+  /* Type */
+  --pr-font: "PulseRill Login", "Segoe UI", system-ui, sans-serif;
+  --pr-font-code:
+    "Cascadia Code", ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --pr-text-xs: 11.5px;
+  --pr-text-sm: 12.5px;
+  --pr-text-md: 14px;
+  --pr-text-lg: 16px;
+  --pr-text-xl: 22px;
+  --pr-text-metric: 26px;
+  /* Space and shape */
+  --pr-space-1: 4px;
+  --pr-space-2: 8px;
+  --pr-space-3: 12px;
+  --pr-space-4: 16px;
+  --pr-space-5: 20px;
+  --pr-space-6: 24px;
+  --pr-space-8: 32px;
+  --pr-space-10: 40px;
+  --pr-radius-sm: 6px;
+  --pr-radius: 8px;
+  --pr-radius-lg: 12px;
+  --pr-control-height: 36px;
+  --pr-touch: 44px;
+  --pr-sidebar-width: 236px;
+  --pr-topbar-height: 56px;
+  --pr-content-max: 1480px;
+  --pr-gutter: 28px;
+  --pr-shadow-sm: 0 1px 2px #10282a0d;
+  /* A hairline of depth on solid buttons and the rail's brand mark. */
+  --pr-inset-shade: inset 0 -1px 0 #00000026;
+  --pr-inset-light: inset 0 0 0 1px #ffffff1f;
+  --pr-rail-shadow: 0 1px 2px #00000040;
+  --pr-shadow-pop: 0 12px 32px -8px #10282a33, 0 2px 6px #10282a14;
+  /* Motion: see docs/ui-rules.md. Transform and opacity only. */
+  --pr-ease: cubic-bezier(0.2, 0, 0, 1);
+  --pr-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --pr-duration-fast: 150ms;
+  --pr-duration: 200ms;
+  --pr-duration-slow: 250ms;
+  --pr-scrollbar-thumb: #b5c2c4;
+  --pr-scrollbar-thumb-hover: #8a9c9f;
+  background: var(--pr-canvas);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --pr-canvas: #111516;
+  --pr-surface: #181d1e;
+  --pr-sunken: #141819;
+  --pr-hover: #202728;
+  --pr-pressed: #283031;
+  --pr-border: #283032;
+  --pr-border-strong: #3a4547;
+  --pr-control-border: #6b7a7d;
+  --pr-backdrop: #00000099;
+  --pr-text: #e7eeee;
+  --pr-text-secondary: #b9c6c7;
+  --pr-muted: #8d9d9f;
+  --pr-accent: #38bfa1;
+  --pr-accent-hover: #5bd1b6;
+  --pr-accent-soft: #15332d;
+  --pr-accent-text: #6fd9c0;
+  --pr-on-accent: #04211d;
+  --pr-focus: #5bd1b6;
+  --pr-selection: #1f4a41;
+  --pr-rail: #0c1011;
+  --pr-rail-border: #ffffff10;
+  --pr-rail-text: #e4eded;
+  --pr-rail-muted: #8a9a9c;
+  --pr-rail-hover: #ffffff0a;
+  --pr-rail-active: #ffffff14;
+  --pr-rail-accent: #6fd9c0;
+  --pr-rail-mark: #1b5a50;
+  --pr-rail-mark-deep: #0f3a34;
+  --pr-brand-base: #0b1615;
+  --pr-brand-edge: #070e0e;
+  --pr-brand-glow: #12332e;
+  --pr-brand-glow-2: #0c2421;
+  --pr-brand-tile: #15302c;
+  --pr-brand-line: #ffffff1a;
+  --pr-brand-text: #e7eeee;
+  --pr-brand-muted: #a3c2bf;
+  --pr-brand-accent: #8fdcc1;
+  --pr-art-wave: #1f9c89;
+  --pr-art-wave-deep: #0a4a45;
+  --pr-art-line: #2fa594;
+  --pr-art-highlight: #6fd9c0;
+  --pr-art-label: #9cc9c3;
+  --pr-login-glow: #132422;
+  --pr-ok: #4cc38a;
+  --pr-ok-soft: #143323;
+  --pr-warn: #e3a23b;
+  --pr-warn-soft: #3a2a10;
+  --pr-error: #f0736a;
+  --pr-error-soft: #42201d;
+  --pr-on-error: #1f0a08;
+  --pr-neutral: #95a4a6;
+  --pr-neutral-soft: #232a2b;
+  --pr-info: #6ab4cf;
+  --pr-info-soft: #16303a;
+  --pr-idle: #a995e6;
+  --pr-idle-soft: #2a2442;
+  --pr-unobserved: repeating-linear-gradient(
+    -45deg,
+    #232a2b 0 3px,
+    #181d1e 3px 6px
+  );
+  --pr-chart-1: #2aa98b;
+  --pr-chart-2: #5b8de4;
+  --pr-chart-3: #c0801c;
+  --pr-chart-4: #a179dc;
+  --pr-chart-5: #e3628a;
+  --pr-chart-grid: #242b2c;
+  --pr-shadow-sm: 0 1px 2px #00000040;
+  --pr-shadow-pop: 0 16px 40px -8px #000000b3, 0 2px 8px #00000066;
+  --pr-scrollbar-thumb: #3f4a4c;
+  --pr-scrollbar-thumb-hover: #5a686a;
+}
+:root[data-density="compact"] {
+  --pr-control-height: 32px;
+}
+/* Before (or without) the theme boot script: follow the system, so a
+   system-dark browser never paints a light canvas. app/theme-boot.js sets
+   data-theme in <head>, which then wins either way. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --pr-canvas: #111516;
+    --pr-surface: #181d1e;
+    --pr-text: #e7eeee;
+  }
+}

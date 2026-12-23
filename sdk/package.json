@@ -1,0 +1,77 @@
+{
+  "name": "@pulserill/sdk",
+  "version": "1.0.8",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.3.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./adapters": {
+      "types": "./dist/adapters.d.ts",
+      "import": "./dist/adapters.js",
+      "default": "./dist/adapters.js"
+    },
+    "./metrics": {
+      "types": "./dist/metrics.d.ts",
+      "import": "./dist/metrics.js",
+      "default": "./dist/metrics.js"
+    },
+    "./trace": {
+      "types": "./dist/trace.d.ts",
+      "import": "./dist/trace.js",
+      "default": "./dist/trace.js"
+    },
+    "./trust": {
+      "types": "./dist/trust.d.ts",
+      "import": "./dist/trust.js",
+      "default": "./dist/trust.js"
+    },
+    "./custom": {
+      "types": "./dist/custom.d.ts",
+      "import": "./dist/custom.js",
+      "default": "./dist/custom.js"
+    },
+    "./message-trace": {
+      "types": "./dist/message-trace.d.ts",
+      "import": "./dist/message-trace.js",
+      "default": "./dist/message-trace.js"
+    },
+    "./queues": {
+      "types": "./dist/queues.d.ts",
+      "import": "./dist/queues.js",
+      "default": "./dist/queues.js"
+    },
+    "./jobs": {
+      "types": "./dist/jobs.d.ts",
+      "import": "./dist/jobs.js",
+      "default": "./dist/jobs.js"
+    },
+    "./rabbitmq": {
+      "types": "./dist/rabbitmq.d.ts",
+      "import": "./dist/rabbitmq.js",
+      "default": "./dist/rabbitmq.js"
+    },
+    "./bullmq": {
+      "types": "./dist/bullmq.d.ts",
+      "import": "./dist/bullmq.js",
+      "default": "./dist/bullmq.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepack": "node -e \"const f=require('node:fs');if(f.existsSync('../LICENSE'))f.copyFileSync('../LICENSE','LICENSE')\""
+  },
+  "license": "Apache-2.0"
+}

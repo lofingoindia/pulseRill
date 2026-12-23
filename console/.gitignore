@@ -1,0 +1,8 @@
+dist/
+dist-server/
+test-results/
+playwright-report/
+.local/
+*.log
+dist-*/
+test-results-*/

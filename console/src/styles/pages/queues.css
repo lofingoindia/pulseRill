@@ -1,0 +1,113 @@
+/* Queues & Workers. */
+.app-shell .queues-page {
+  .page-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--pr-space-2) var(--pr-space-5);
+  }
+  .toolbar-hint {
+    font-size: 13px;
+  }
+  .queue-open {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--pr-text);
+    text-align: left;
+  }
+  .queue-open > span:last-child {
+    display: grid;
+    min-width: 0;
+  }
+  .queue-open strong {
+    font-weight: 600;
+  }
+  .queue-open:hover strong {
+    color: var(--pr-accent-text);
+    text-decoration: underline;
+  }
+  .queue-open small {
+    color: var(--pr-muted);
+    font-size: 12px;
+  }
+  .queue-icon {
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    border: 1px solid var(--pr-border);
+    border-radius: var(--pr-radius);
+    background: var(--pr-sunken);
+    color: var(--pr-text-secondary);
+  }
+  .backlog-value {
+    display: grid;
+    font-weight: 600;
+  }
+  .backlog-value small {
+    font-weight: 400;
+  }
+}
+/* The detail dialog renders inside the page subtree. */
+.app-shell .queue-detail {
+  .queue-detail-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 10px;
+  }
+  .status.observed,
+  .status.reported {
+    --tone: var(--pr-ok);
+    --tone-soft: var(--pr-ok-soft);
+  }
+  .queue-detail-section {
+    display: grid;
+    gap: 8px;
+  }
+  .queue-detail-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .capabilities-frame {
+    overflow: hidden;
+    border: 1px solid var(--pr-border);
+    border-radius: var(--pr-radius);
+  }
+  .capabilities-frame .empty {
+    padding: 20px;
+  }
+  .panel-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    width: fit-content;
+    font-size: 13.5px;
+  }
+}
+@media (max-width: 760px) {
+  .app-shell .queues-page .toolbar-hint {
+    width: 100%;
+  }
+}
+.app-shell .queues-page .worker-health {
+  display: grid;
+  justify-items: start;
+  gap: 3px;
+}
+.app-shell .queues-page .worker-health small {
+  color: var(--pr-muted);
+}
+.app-shell .queues-page .cell-stack {
+  display: grid;
+}
+.app-shell .queues-page .cell-stack small {
+  color: var(--pr-muted);
+}

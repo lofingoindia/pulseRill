@@ -1,0 +1,366 @@
+/* Global document defaults shared by every view. */
+* {
+  box-sizing: border-box;
+}
+html {
+  font-size: 14px;
+  -webkit-text-size-adjust: 100%;
+}
+body {
+  margin: 0;
+  scrollbar-color: var(--pr-scrollbar-thumb) transparent;
+}
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background: var(--pr-scrollbar-thumb) padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--pr-scrollbar-thumb-hover) padding-box;
+}
+/* No browser-drawn UI: a disclosure draws its own chevron (components.css,
+   login.css) and a search field clears with Esc, without the engine's glyph. */
+summary {
+  list-style: none;
+}
+summary::-webkit-details-marker {
+  display: none;
+}
+input[type="search"]::-webkit-search-cancel-button,
+input[type="search"]::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+/* Dashboard element defaults. Login is never inside these roots. */
+.app-shell,
+.theme-surface {
+  font-family: var(--pr-font);
+  font-size: var(--pr-text-md);
+  line-height: 20px;
+  font-synthesis: none;
+  font-optical-sizing: none;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "cv11", "ss01";
+  color: var(--pr-text);
+  background: var(--pr-canvas);
+  -webkit-font-smoothing: antialiased;
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
+  button {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  a {
+    color: var(--pr-accent-text);
+    text-decoration: none;
+    text-underline-offset: 3px;
+  }
+  a:hover {
+    text-decoration: underline;
+  }
+  h1,
+  h2,
+  h3,
+  h4,
+  p,
+  dl,
+  dd,
+  figure {
+    margin: 0;
+  }
+  h1 {
+    font-size: var(--pr-text-xl);
+    line-height: 28px;
+    font-weight: 650;
+    letter-spacing: -0.45px;
+  }
+  h2 {
+    font-size: 15px;
+    line-height: 22px;
+    font-weight: 600;
+    letter-spacing: -0.15px;
+  }
+  h3 {
+    font-size: var(--pr-text-md);
+    line-height: 20px;
+    font-weight: 600;
+  }
+  p {
+    line-height: 21px;
+  }
+  small {
+    font-size: var(--pr-text-sm);
+    line-height: 18px;
+  }
+  strong {
+    font-weight: 600;
+  }
+  svg {
+    flex-shrink: 0;
+  }
+  ul,
+  ol {
+    margin: 0;
+    padding: 0;
+  }
+  :focus-visible {
+    outline: 2px solid var(--pr-focus);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+  ::selection {
+    background: var(--pr-selection);
+    color: var(--pr-text);
+  }
+  /* Checkboxes and radios are drawn by the design system, not the browser:
+     the same box, tick and focus ring in every engine and both themes. */
+  input[type="checkbox"],
+  input[type="radio"] {
+    appearance: none;
+    display: inline-grid;
+    place-content: center;
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    flex-shrink: 0;
+    border: 1.5px solid var(--pr-control-border);
+    border-radius: 4px;
+    background: var(--pr-surface);
+    cursor: pointer;
+    transition:
+      background-color var(--pr-duration-fast) var(--pr-ease),
+      border-color var(--pr-duration-fast) var(--pr-ease);
+  }
+  input[type="radio"] {
+    border-radius: 50%;
+  }
+  input[type="checkbox"]::before,
+  input[type="radio"]::before {
+    content: "";
+    width: 10px;
+    height: 10px;
+    background: var(--pr-on-accent);
+    transform: scale(0);
+    transition: transform var(--pr-duration-fast) var(--pr-ease-out);
+  }
+  input[type="checkbox"]::before {
+    clip-path: polygon(14% 44%, 0 59%, 40% 100%, 100% 22%, 86% 8%, 39% 69%);
+  }
+  input[type="checkbox"]:indeterminate::before {
+    height: 2px;
+    border-radius: 1px;
+    clip-path: none;
+  }
+  input[type="radio"]::before {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+  }
+  :is(input[type="checkbox"], input[type="radio"]):hover:not(:disabled) {
+    border-color: var(--pr-accent);
+  }
+  :is(input[type="checkbox"], input[type="radio"]):is(
+    :checked,
+    :indeterminate
+  ) {
+    border-color: var(--pr-accent);
+    background: var(--pr-accent);
+  }
+  :is(input[type="checkbox"], input[type="radio"]):is(
+      :checked,
+      :indeterminate
+    )::before {
+    transform: scale(1);
+  }
+  :is(input[type="checkbox"], input[type="radio"]):focus-visible {
+    outline-offset: 2px;
+  }
+  :is(input[type="checkbox"], input[type="radio"]):disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  /* Number fields: no spin buttons (arrow keys still step the value). */
+  input[type="number"] {
+    -moz-appearance: textfield;
+    appearance: textfield;
+  }
+  input[type="number"]::-webkit-inner-spin-button,
+  input[type="number"]::-webkit-outer-spin-button {
+    margin: 0;
+    -webkit-appearance: none;
+  }
+  pre,
+  code,
+  .mono {
+    font-family: var(--pr-font-code);
+    font-size: 12px;
+    letter-spacing: -0.1px;
+  }
+  details > summary {
+    cursor: pointer;
+  }
+  .muted {
+    color: var(--pr-muted);
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  .optional {
+    margin-left: 4px;
+    font-weight: 400;
+    color: var(--pr-muted);
+  }
+  .positive {
+    color: var(--pr-ok);
+  }
+  .eyebrow {
+    display: block;
+    color: var(--pr-muted);
+    font-size: var(--pr-text-sm);
+    font-weight: 500;
+  }
+  .spin {
+    animation: pr-rotate 0.8s linear infinite;
+  }
+}
+@keyframes pr-rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes pr-shimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: 0 0;
+  }
+}
+@keyframes pr-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes pr-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@keyframes pr-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+}
+@keyframes pr-slide-from-right {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+}
+@keyframes pr-slide-from-left {
+  from {
+    opacity: 0;
+    transform: translateX(-12px);
+  }
+}
+@keyframes pr-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.97);
+  }
+}
+@keyframes pr-pop-in-below {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+}
+@keyframes pr-appear {
+  from {
+    visibility: hidden;
+  }
+}
+@keyframes pr-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--toast-from, 12px)) scale(0.98);
+  }
+}
+@keyframes pr-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Startup, route loading and fatal screens render outside the shell. */
+.startup,
+.route-loading,
+.fatal {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--pr-space-4);
+  min-height: 100dvh;
+  padding: var(--pr-space-6);
+  text-align: center;
+  color: var(--pr-muted);
+}
+.startup > svg {
+  color: var(--pr-accent);
+  animation: pr-pulse 1.6s ease-in-out infinite;
+}
+.startup .skeleton,
+.route-loading .skeleton {
+  width: min(360px, 80vw);
+}
+.fatal .notice {
+  max-width: 480px;
+  text-align: left;
+}
+
+/* Forced colours: hand checkboxes and radios back to the system so the
+   checked state stays visible with the user's own palette. */
+@media (forced-colors: active) {
+  :is(.app-shell, .theme-surface)
+    :is(input[type="checkbox"], input[type="radio"]) {
+    appearance: auto;
+  }
+}

@@ -1,0 +1,187 @@
+/* Integrations: three numbered setup steps for one registered service. */
+.app-shell .integrations-page {
+  .integration-step {
+    padding-bottom: 4px;
+  }
+  .integration-step-heading {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0 !important;
+    padding: 16px 20px 12px;
+  }
+  .integration-step-heading h2 {
+    flex: 1;
+  }
+  .step-number {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: var(--pr-accent-soft);
+    color: var(--pr-accent-text);
+    font-size: 12.5px;
+    font-weight: 700;
+  }
+  .integration-step-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 13px;
+    font-weight: 550;
+  }
+  .integration-source {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: var(--pr-space-4) var(--pr-space-6);
+  }
+  .integration-source-picker {
+    width: min(320px, 100%);
+  }
+  .integration-identity {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--pr-space-3) var(--pr-space-6);
+    margin-right: auto;
+  }
+  .integration-identity > div {
+    display: grid;
+    gap: 3px;
+    min-width: 0;
+  }
+  .integration-identity dt {
+    color: var(--pr-muted);
+    font-size: 12.5px;
+  }
+  .integration-identity dd {
+    min-height: 22px;
+    overflow-wrap: anywhere;
+    font-size: 13.5px;
+  }
+  .integration-identity dd.mono {
+    font-size: 12.5px;
+    line-height: 22px;
+  }
+  .integration-connection {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--pr-space-4) var(--pr-space-8);
+  }
+  .connection-status {
+    min-height: 30px;
+    padding: 0 12px 0 10px;
+    font-size: 13px;
+  }
+  .integration-step > .section-navigation {
+    margin-inline: 8px !important;
+  }
+
+  /* Guide content sits flat inside step three. */
+  .integration-step > .panel {
+    margin: 0 !important;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: transparent;
+  }
+  .integration-step > .panel > .panel-heading {
+    padding-top: 18px;
+  }
+  .integration-step
+    > .panel
+    > :not(.panel-heading):not(.table-scroll):not(.table-cards) {
+    margin-bottom: var(--pr-space-4);
+  }
+  .integration-step > .panel > .table-cards,
+  .integration-step > .panel > .table-scroll {
+    margin: 0 20px var(--pr-space-4);
+    border: 1px solid var(--pr-border);
+    border-radius: var(--pr-radius);
+    overflow: hidden;
+  }
+  .integration-step > .panel > p,
+  .guide-intro {
+    max-width: 80ch;
+    color: var(--pr-text-secondary);
+  }
+  .setup-steps {
+    display: grid;
+    gap: var(--pr-space-5);
+    counter-reset: setup;
+    list-style: none;
+  }
+  .setup-steps > li {
+    position: relative;
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+    padding-left: 36px;
+    counter-increment: setup;
+  }
+  .setup-steps > li::before {
+    content: counter(setup);
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border: 1px solid var(--pr-border-strong);
+    border-radius: 50%;
+    color: var(--pr-text-secondary);
+    font-size: 12px;
+    font-weight: 650;
+  }
+  .setup-steps > li:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    top: 28px;
+    bottom: -14px;
+    left: 11px;
+    width: 1px;
+    background: var(--pr-border);
+  }
+  .setup-steps h3 {
+    line-height: 22px;
+  }
+  .setup-steps p {
+    color: var(--pr-muted);
+    font-size: 13.5px;
+  }
+  .code-block pre {
+    max-height: 420px;
+  }
+  .workspace-note .notice {
+    max-width: 90ch;
+  }
+}
+@media (max-width: 760px) {
+  .app-shell .integrations-page {
+    .integration-source {
+      align-items: stretch;
+      flex-direction: column;
+    }
+    .integration-source-picker {
+      width: 100%;
+    }
+    .integration-step > .section-navigation {
+      margin-inline: 20px !important;
+    }
+    .setup-steps > li {
+      padding-left: 0;
+    }
+    .setup-steps > li::before,
+    .setup-steps > li::after {
+      display: none;
+    }
+    .integration-step > .panel > .table-cards {
+      margin-inline: 0;
+      border-inline: 0;
+      border-radius: 0;
+    }
+  }
+}

@@ -1,0 +1,23 @@
+# Never send local state, secrets or host-built artifacts into the image build.
+.git
+.github
+**/node_modules
+**/dist
+console/dist-server
+data
+**/.env*
+!.env.example
+**/*.sqlite*
+**/*.db
+**/*.db-*
+**/*.log
+**/*.tgz
+**/.local
+console/test-results
+console/playwright-report
+# Not needed to build or run the service.
+docs
+examples/messaging
+deploy
+Dockerfile
+compose.yaml

@@ -1,0 +1,205 @@
+/* Performance. */
+.app-shell .performance-page {
+  .performance-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--pr-space-3) var(--pr-space-5);
+  }
+  .performance-toolbar .inline-field .custom-select {
+    min-width: 190px;
+  }
+  .segmented {
+    display: inline-flex;
+    padding: 3px;
+    border: 1px solid var(--pr-border);
+    border-radius: var(--pr-radius);
+    background: var(--pr-sunken);
+  }
+  .segmented button {
+    min-width: 46px;
+    min-height: 28px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: var(--pr-radius-sm);
+    background: none;
+    color: var(--pr-text-secondary);
+    font-size: 13px;
+    font-weight: 600;
+    transition:
+      background-color 120ms var(--pr-ease),
+      color 120ms var(--pr-ease);
+  }
+  .segmented button:hover {
+    color: var(--pr-text);
+  }
+  .segmented button.active {
+    background: var(--pr-surface);
+    box-shadow: var(--pr-shadow-sm);
+    color: var(--pr-text);
+  }
+  .compare-toggle {
+    align-items: center;
+  }
+  .compare-toggle input {
+    margin-top: 0;
+  }
+  .refine-filters > summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 28px;
+    color: var(--pr-text-secondary);
+    font-size: 13px;
+    font-weight: 550;
+    list-style: none;
+  }
+  .refine-filters > summary::-webkit-details-marker {
+    display: none;
+  }
+  .refine-filters > summary::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    margin: 0 3px 0 1px;
+    border-right: 1.5px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    transform: rotate(-45deg);
+    transition: transform 150ms var(--pr-ease);
+  }
+  .refine-filters[open] > summary::before {
+    transform: rotate(45deg);
+  }
+  .refine-filters .filter-grid {
+    margin-top: var(--pr-space-2);
+    padding: var(--pr-space-4);
+    border: 1px solid var(--pr-border);
+    border-radius: var(--pr-radius-lg);
+    background: var(--pr-surface);
+  }
+  .refine-filters .filter-grid .field {
+    min-width: 160px;
+  }
+  .refine-filters .filter-grid .text-button {
+    margin-bottom: 4px;
+  }
+  .perf-kpis {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    overflow: hidden;
+    border: 1px solid var(--pr-border);
+    border-radius: var(--pr-radius-lg);
+    background: var(--pr-surface);
+    box-shadow: var(--pr-shadow-sm);
+  }
+  .perf-kpis > div {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+    padding: 14px 18px 15px;
+    box-shadow: -1px 0 0 var(--pr-border);
+  }
+  .perf-kpis span {
+    color: var(--pr-muted);
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+  .perf-kpis strong {
+    font-size: var(--pr-text-metric);
+    line-height: 34px;
+    font-weight: 600;
+    letter-spacing: -0.8px;
+  }
+  .perf-kpis small {
+    color: var(--pr-muted);
+  }
+  .delta {
+    display: inline-flex;
+    align-items: center;
+    min-height: 20px;
+    padding: 0 7px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0;
+  }
+  .perf-kpis .delta {
+    font-size: 12px;
+  }
+  .delta.worse {
+    background: var(--pr-error-soft);
+    color: var(--pr-error);
+  }
+  .delta.better {
+    background: var(--pr-ok-soft);
+    color: var(--pr-ok);
+  }
+  .delta.flat {
+    background: var(--pr-sunken);
+    color: var(--pr-muted);
+  }
+  .panel-aside {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .perf-main {
+    display: grid;
+  }
+  .previous-summary {
+    color: var(--pr-muted);
+    font-size: 13px;
+  }
+  .route-name {
+    display: grid;
+    min-width: 0;
+  }
+  .route-name strong {
+    color: var(--pr-text);
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .volume-cell {
+    display: grid;
+    gap: 5px;
+    min-width: 110px;
+  }
+  .volume-bar {
+    display: block;
+    height: 4px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: var(--pr-sunken);
+  }
+  .volume-bar i {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--pr-chart-1);
+  }
+  .emphasis {
+    font-weight: 650;
+  }
+}
+@media (max-width: 1000px) {
+  .app-shell .performance-page .perf-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .app-shell .performance-page .perf-kpis > div {
+    box-shadow:
+      -1px 0 0 var(--pr-border),
+      0 -1px 0 var(--pr-border);
+  }
+}
+@media (max-width: 760px) {
+  .app-shell .performance-page .performance-toolbar .inline-field {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+  .app-shell .performance-page .performance-toolbar .custom-select {
+    flex: 1;
+  }
+  .app-shell .performance-page .segmented button {
+    min-height: 38px;
+  }
+}

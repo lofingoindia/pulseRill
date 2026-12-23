@@ -1,0 +1,287 @@
+/* Settings: policy groups, capacity meters, audit and preferences. */
+.app-shell .settings-page {
+  .settings-scope {
+    color: var(--pr-text);
+    font-weight: 600;
+  }
+  .policy-groups {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--pr-space-4);
+    align-items: start;
+  }
+  .policy-groups > .panel:first-child {
+    grid-row: span 2;
+  }
+  .policy-list {
+    display: grid;
+  }
+  .policy-list > div {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--pr-space-4);
+    padding: 11px 0;
+    border-bottom: 1px solid var(--pr-border);
+  }
+  .policy-list > div:last-child {
+    border-bottom: 0;
+  }
+  .policy-list dt {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+    font-weight: 500;
+  }
+  .policy-list dt small {
+    color: var(--pr-muted);
+    font-size: 12.5px;
+    font-weight: 400;
+    line-height: 17px;
+  }
+  .policy-list dd {
+    display: grid;
+    justify-items: end;
+    gap: 2px;
+    flex-shrink: 0;
+    text-align: right;
+  }
+  .policy-list dd strong {
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .policy-list dd small {
+    padding: 1px 6px;
+    border-radius: var(--pr-radius-sm);
+    background: var(--pr-accent-soft);
+    color: var(--pr-accent-text);
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+  .policy-groups .panel-note {
+    margin-bottom: 6px;
+  }
+  .capacity-card.attention > span:first-child,
+  .capacity-card.attention > small {
+    color: var(--pr-text-secondary);
+  }
+  .capacity-card.attention {
+    border-color: color-mix(in srgb, var(--pr-warn) 40%, var(--pr-border));
+    background: color-mix(in srgb, var(--pr-warn-soft) 45%, var(--pr-surface));
+  }
+  .settings-footnote {
+    color: var(--pr-muted);
+    font-size: 12.5px;
+  }
+
+  /* Capacity */
+  .capacity-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: var(--pr-space-4);
+  }
+  .capacity-card {
+    display: grid;
+    align-content: start;
+    gap: 4px;
+    min-width: 0;
+    padding: 14px 18px 16px;
+    border: 1px solid var(--pr-border);
+    border-radius: var(--pr-radius-lg);
+    background: var(--pr-surface);
+    box-shadow: var(--pr-shadow-sm);
+  }
+  .capacity-card > span:first-child {
+    color: var(--pr-muted);
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+  .capacity-card > strong {
+    font-size: 22px;
+    line-height: 30px;
+    font-weight: 600;
+    letter-spacing: -0.5px;
+  }
+  .capacity-card > small {
+    color: var(--pr-muted);
+  }
+  .capacity-card .usage-meter {
+    margin: 4px 0 2px;
+  }
+  .usage-meter {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--pr-sunken);
+    box-shadow: inset 0 0 0 1px var(--pr-border);
+  }
+  .usage-meter > i {
+    position: absolute;
+    inset: 0 auto 0 0;
+    border-radius: inherit;
+    background: var(--pr-accent);
+  }
+  .usage-meter.degraded > i {
+    background: var(--pr-warn);
+  }
+  .usage-meter.down > i {
+    background: var(--pr-error);
+  }
+  .usage-meter > b {
+    position: absolute;
+    top: -3px;
+    bottom: -3px;
+    width: 2px;
+    border-radius: 1px;
+    background: var(--pr-warn);
+  }
+  .coverage-cell {
+    display: grid;
+    grid-template-columns: minmax(40px, 140px) auto;
+    align-items: center;
+    gap: 10px;
+  }
+  .coverage-cell > span:last-child {
+    white-space: nowrap;
+  }
+
+  /* Policy dialog */
+  .policy-dialog fieldset {
+    padding-top: 10px;
+  }
+  .unit-input {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+  .unit-input > input {
+    padding-right: 64px;
+  }
+  .unit-input > span {
+    position: absolute;
+    right: 11px;
+    color: var(--pr-muted);
+    font-size: 12.5px;
+    font-weight: 400;
+    pointer-events: none;
+  }
+  .field-error {
+    color: var(--pr-error) !important;
+    font-weight: 500 !important;
+  }
+  .code-input {
+    font-family: var(--pr-font-code);
+    font-size: 12.5px;
+  }
+
+  /* Custom metrics */
+  .metric-name {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+  .metric-name code {
+    color: var(--pr-text);
+    font-weight: 500;
+  }
+  .metric-name small {
+    max-width: 40ch;
+  }
+  .fixed-definition {
+    margin-bottom: var(--pr-space-2);
+  }
+
+  /* Audit */
+  .audit-panel td {
+    vertical-align: top;
+  }
+  .audit-panel td:nth-child(4) {
+    min-width: 200px;
+  }
+  .audit-time {
+    white-space: nowrap;
+  }
+  .audit-change {
+    display: grid;
+    gap: 2px;
+    min-width: 180px;
+  }
+  .audit-change summary {
+    width: fit-content;
+    min-height: 0;
+    color: var(--pr-accent-text);
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+  .audit-change ul {
+    display: grid;
+    gap: 3px;
+    margin-top: 2px;
+    padding: 8px 10px;
+    border-radius: var(--pr-radius);
+    background: var(--pr-sunken);
+    list-style: none;
+    font-size: 12.5px;
+  }
+  .audit-change code {
+    color: var(--pr-text);
+  }
+
+  /* Preferences */
+  .preferences-panel .setting-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--pr-space-4);
+    padding: 14px 0;
+    border-bottom: 1px solid var(--pr-border);
+  }
+  .preferences-panel .setting-row > div {
+    display: grid;
+    gap: 2px;
+  }
+  .preferences-panel .setting-row small {
+    color: var(--pr-muted);
+  }
+  .preferences-panel .setting-row .custom-select {
+    width: 200px;
+  }
+  .preferences-panel {
+    max-width: 760px;
+  }
+}
+@media (max-width: 1100px) {
+  .app-shell .settings-page .capacity-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 900px) {
+  .app-shell .settings-page .policy-groups {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .app-shell .settings-page .policy-groups > .panel:first-child {
+    grid-row: auto;
+  }
+}
+@media (max-width: 560px) {
+  .app-shell .settings-page .capacity-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .app-shell .settings-page .preferences-panel .setting-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .app-shell .settings-page .preferences-panel .setting-row .custom-select {
+    width: 100%;
+  }
+  .app-shell .settings-page .policy-list > div {
+    flex-direction: column;
+    gap: 4px;
+  }
+  .app-shell .settings-page .policy-list dd {
+    justify-items: start;
+    text-align: left;
+  }
+}

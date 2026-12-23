@@ -1,0 +1,24 @@
+{
+  "name": "@pulserill/messaging-examples",
+  "version": "1.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "restaurant": "node --env-file-if-exists=.env run.mjs restaurant",
+    "hotel": "node --env-file-if-exists=.env run.mjs hotel",
+    "qualify": "bash ../../scripts/run-qualification.sh qualify-messaging.mjs 1200 messaging"
+  },
+  "dependencies": {
+    "@pulserill/sdk": "file:../../sdk",
+    "amqplib": "2.2.0",
+    "bullmq": "6.3.12",
+    "redis": "6.3.0"
+  },
+  "overrides": {
+    "semver": "7.8.6"
+  }
+}

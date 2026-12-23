@@ -1,0 +1,945 @@
+/* Traces list and trace detail. */
+.app-shell .traces-page {
+  /* One series colour per service of a trace (lib/traces.ts serviceSlots). */
+  .lane-1 {
+    --lane: var(--pr-chart-1);
+  }
+  .lane-2 {
+    --lane: var(--pr-chart-2);
+  }
+  .lane-3 {
+    --lane: var(--pr-chart-3);
+  }
+  .lane-4 {
+    --lane: var(--pr-chart-4);
+  }
+  .lane-5 {
+    --lane: var(--pr-chart-5);
+  }
+  .service-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+  .service-chip > i {
+    flex-shrink: 0;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--lane);
+  }
+
+  /* Lookup */
+  .trace-lookup {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--pr-space-2);
+  }
+  .trace-lookup > .field {
+    width: 320px;
+  }
+  .trace-lookup .search input {
+    width: 100%;
+  }
+
+  /* Trace history shortened for space (#213): a warning chip by the count. */
+  .retention-tag {
+    border-color: color-mix(in srgb, var(--pr-warn) 35%, transparent);
+    background: var(--pr-warn-soft);
+    color: var(--pr-warn);
+    font-size: 12px;
+    font-weight: 600;
+    text-decoration: none;
+  }
+
+  /* Dropped spans over 24 h (#224): a chip, an hourly sparkline, reasons. */
+  .trace-drops {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    animation: pr-fade-in var(--pr-duration) var(--pr-ease);
+  }
+  .drop-chip,
+  .drop-reason {
+    min-height: 22px;
+    font-size: 12px;
+  }
+  .drop-reason b {
+    color: var(--pr-text);
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+  }
+  .drop-spark {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 1px;
+    height: 18px;
+    padding: 2px 4px;
+    border-radius: var(--pr-radius-sm);
+    background: var(--pr-warn-soft);
+  }
+  .drop-spark > i {
+    width: 3px;
+    height: max(1px, calc(var(--bar) * 100%));
+    border-radius: 1px;
+    background: color-mix(in srgb, var(--pr-warn) 25%, transparent);
+    transform-origin: bottom;
+    animation: pr-bar-grow var(--pr-duration-slow) var(--pr-ease-out);
+  }
+  .drop-spark > i.on {
+    min-height: 3px;
+    background: var(--pr-warn);
+  }
+
+  /* Filters */
+  .trace-filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: var(--pr-space-3);
+  }
+  .trace-filters > .field {
+    width: 180px;
+  }
+  .failed-toggle,
+  .more-filters-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-height: var(--pr-control-height);
+    padding: 0 12px;
+    border: 1px solid var(--pr-control-border);
+    border-radius: var(--pr-radius);
+    background: var(--pr-surface);
+    box-shadow: var(--pr-shadow-sm);
+    color: var(--pr-text);
+    font-size: 13px;
+    font-weight: 550;
+    transition: background-color var(--pr-duration-fast) var(--pr-ease);
+  }
+  .failed-toggle:hover,
+  .more-filters-trigger:hover,
+  .more-filters-trigger[aria-expanded="true"] {
+    background: var(--pr-hover);
+  }
+  .failed-toggle svg {
+    color: var(--pr-muted);
+  }
+  .failed-toggle[aria-pressed="true"] {
+    border-color: var(--pr-error);
+    background: var(--pr-error-soft);
+    color: var(--pr-error);
+  }
+  .failed-toggle[aria-pressed="true"] svg {
+    color: currentColor;
+  }
+  .more-filters-trigger[aria-expanded="true"] {
+    border-color: var(--pr-accent);
+  }
+  .min-duration {
+    display: flex;
+    align-items: flex-end;
+    gap: var(--pr-space-2);
+  }
+  .min-duration > .field {
+    width: 160px;
+  }
+  .commit-field.with-suffix {
+    width: 120px;
+  }
+  .commit-input {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+  .commit-input > input {
+    width: 100%;
+  }
+  .with-suffix .commit-input > input {
+    padding-right: 34px;
+  }
+  .commit-input > span {
+    position: absolute;
+    right: 11px;
+    color: var(--pr-muted);
+    font-size: 12.5px;
+    pointer-events: none;
+  }
+  /* More filters: a popover in the top layer, placed under its trigger. */
+  .more-filters-panel {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    padding: var(--pr-space-4);
+    overflow-y: auto;
+    border: 1px solid var(--pr-border);
+    border-radius: var(--pr-radius-lg);
+    background: var(--pr-surface);
+    color: var(--pr-text);
+    box-shadow: var(--pr-shadow-pop);
+    transform-origin: top left;
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+    transition:
+      opacity var(--pr-duration-fast) var(--pr-ease-out),
+      transform var(--pr-duration-fast) var(--pr-ease-out),
+      overlay var(--pr-duration-fast) allow-discrete,
+      display var(--pr-duration-fast) allow-discrete;
+  }
+  .more-filters-panel:popover-open {
+    opacity: 1;
+    transform: none;
+  }
+  .more-filters-panel:not(:popover-open) {
+    pointer-events: none;
+  }
+  @starting-style {
+    .more-filters-panel:popover-open {
+      opacity: 0;
+      transform: translateY(-4px) scale(0.98);
+    }
+  }
+  .more-filters-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--pr-space-3);
+  }
+  .more-filters-grid > .commit-field {
+    grid-column: 1 / -1;
+  }
+  .clear-filters {
+    min-height: var(--pr-control-height);
+  }
+
+  /* List */
+  .trace-operation {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+  .trace-link {
+    display: grid;
+    gap: 1px;
+    min-width: 0;
+    color: var(--pr-text);
+  }
+  .trace-link:hover {
+    text-decoration: none;
+  }
+  .trace-link:hover strong {
+    color: var(--pr-accent-text);
+    text-decoration: underline;
+  }
+  .trace-link strong {
+    overflow: hidden;
+    font-size: 13.5px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .trace-link small {
+    color: var(--pr-muted);
+    font-size: 12px;
+  }
+  .operation-filter {
+    flex-shrink: 0;
+    width: 28px;
+    height: 28px;
+    color: var(--pr-muted);
+  }
+  .service-chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+  }
+  .duration-cell {
+    display: grid;
+    gap: 5px;
+    min-width: 120px;
+  }
+  /* A phone card's grid column is narrower than the table's. */
+  .table-card .duration-cell {
+    min-width: 0;
+  }
+  .duration-bar {
+    display: block;
+    height: 4px;
+    overflow: hidden;
+    border-radius: 999px;
+    background: var(--pr-sunken);
+  }
+  .duration-bar i {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--pr-accent);
+  }
+  .duration-cell.slow > span:first-child {
+    color: var(--pr-warn);
+    font-weight: 600;
+  }
+  .duration-cell.slow .duration-bar i {
+    background: var(--pr-warn);
+  }
+  .duration-cell.error .duration-bar i {
+    background: var(--pr-error);
+  }
+  .span-count.partial {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .span-count.partial svg {
+    color: var(--pr-warn);
+  }
+
+  /* Detail */
+  .trace-id {
+    color: var(--pr-muted);
+    overflow-wrap: anywhere;
+  }
+  .trace-summary {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 0.7fr)) minmax(0, 1.6fr) repeat(
+        2,
+        minmax(0, 0.9fr)
+      );
+    margin: 0;
+    overflow: hidden;
+    border: 1px solid var(--pr-border);
+    border-radius: var(--pr-radius-lg);
+    background: var(--pr-surface);
+    box-shadow: var(--pr-shadow-sm);
+  }
+  .trace-summary > div {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+    padding: 12px 18px;
+    box-shadow: -1px 0 0 var(--pr-border);
+  }
+  .trace-summary dt {
+    color: var(--pr-muted);
+    font-size: 12.5px;
+  }
+  .trace-summary dd {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 16px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .trace-summary dd.has-errors {
+    color: var(--pr-error);
+  }
+  .trace-summary .reason-chip {
+    font-size: 12px;
+  }
+  .service-dots {
+    display: flex;
+    gap: 4px 12px;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .service-dots .service-chip {
+    font-size: 13px;
+    font-weight: 550;
+  }
+  .timeline-aside {
+    display: flex;
+    gap: var(--pr-space-2);
+  }
+  .jump-error,
+  .jump-slowest {
+    min-height: 32px;
+  }
+  .jump-error {
+    color: var(--pr-error);
+  }
+  .lane-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    margin: 0 0 10px;
+    padding: 0;
+    list-style: none;
+    color: var(--pr-text-secondary);
+    font-size: 12.5px;
+  }
+  .lane-legend li {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .lane-legend i {
+    width: 10px;
+    height: 10px;
+    border-radius: 3px;
+    background: var(--lane);
+  }
+  .lane-legend .legend-error i {
+    background: var(--pr-error);
+  }
+
+  /* Waterfall: a treegrid of fixed-height rows; only the rows in (and just
+     around) the viewport are in the DOM. --row is set by waterfall.tsx. */
+  .waterfall {
+    display: grid;
+    margin: 0 !important;
+    padding: 0 0 6px;
+  }
+  .waterfall-axis,
+  .waterfall-row {
+    display: grid;
+    grid-template-columns: minmax(220px, 32%) minmax(0, 1fr);
+    gap: var(--pr-space-4);
+    align-items: center;
+    padding: 0 var(--pr-space-5);
+  }
+  .waterfall-axis {
+    min-height: 34px;
+    border-block: 1px solid var(--pr-border);
+    background: var(--pr-sunken);
+    color: var(--pr-text-secondary);
+    font-size: 12px;
+    font-weight: 550;
+  }
+  .waterfall-scale {
+    position: relative;
+    height: 100%;
+  }
+  .waterfall-scale > span[aria-hidden] {
+    position: absolute;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    white-space: nowrap;
+  }
+  .waterfall-scale > span[aria-hidden]:nth-child(2) {
+    transform: translate(0, -50%);
+  }
+  .waterfall-scale > span.tick-end {
+    transform: translate(-100%, -50%);
+  }
+  .waterfall-viewport {
+    max-height: min(68dvh, 760px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .waterfall-rows {
+    position: relative;
+  }
+  .waterfall-row {
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: 0;
+    height: var(--row);
+    border-bottom: 1px solid var(--pr-border);
+    color: var(--pr-text);
+    cursor: pointer;
+    transition: background-color var(--pr-duration-fast) var(--pr-ease);
+  }
+  .waterfall-row:hover {
+    background: var(--pr-hover);
+  }
+  .waterfall-row.selected {
+    background: var(--pr-accent-soft);
+  }
+  .waterfall-row.error-span {
+    box-shadow: inset 3px 0 0 var(--pr-error);
+  }
+  .waterfall-row:focus-visible {
+    outline-offset: -2px;
+  }
+  .waterfall-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding-left: var(--span-indent);
+  }
+  .waterfall-label > span {
+    display: grid;
+    min-width: 0;
+  }
+  .waterfall-label strong,
+  .waterfall-label small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .waterfall-label strong {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 17px;
+  }
+  .waterfall-label small {
+    color: var(--pr-muted);
+    font-size: 12px;
+    line-height: 15px;
+  }
+  .tree-toggle {
+    display: inline-grid;
+    flex-shrink: 0;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    color: var(--pr-muted);
+  }
+  .tree-toggle:not(:empty):hover {
+    background: var(--pr-pressed);
+    color: var(--pr-text);
+  }
+  .span-lane {
+    flex-shrink: 0;
+    width: 4px;
+    height: 24px;
+    border-radius: 2px;
+    background: var(--lane);
+  }
+  .span-error-icon {
+    flex-shrink: 0;
+    color: var(--pr-error);
+  }
+  /* Why the span failed, on its second line (cut with an ellipsis). */
+  .span-reason {
+    color: var(--pr-error);
+  }
+  .gap-row {
+    cursor: default;
+    background: var(--pr-sunken);
+  }
+  .gap-row strong,
+  .gap-icon {
+    color: var(--pr-warn);
+  }
+  .gap-track {
+    height: 0;
+    border-top: 1px dashed var(--pr-warn);
+  }
+  .waterfall-track {
+    position: relative;
+    height: 22px;
+  }
+  .waterfall-track > b {
+    position: absolute;
+    top: -9px;
+    bottom: -9px;
+    width: 1px;
+    background: var(--pr-chart-grid);
+  }
+  .waterfall-track > i {
+    position: absolute;
+    top: 5px;
+    height: 12px;
+    min-width: 3px;
+    border-radius: 3px;
+    background: var(--lane);
+  }
+  .error-span .waterfall-track > i {
+    background: var(--pr-error);
+    box-shadow: 0 0 0 2px var(--pr-error-soft);
+  }
+  .waterfall-track > em {
+    position: absolute;
+    top: 3px;
+    color: var(--pr-text-secondary);
+    font-size: 12px;
+    font-style: normal;
+    line-height: 16px;
+    white-space: nowrap;
+  }
+  .waterfall-track > em.after {
+    padding-left: 6px;
+  }
+  .waterfall-track > em.before {
+    padding-right: 6px;
+  }
+  /* Spans covering most of the window carry their label at the bar's end,
+     on a small surface tab: no text ink reaches 4.5:1 on every series fill
+     (chart-3 and chart-5 fail with white), so the label never sits on the
+     fill itself. tests/tokens.test.ts checks this pair. */
+  .waterfall-track > em.inside {
+    top: 5px;
+    padding: 0 4px;
+    border-radius: 0 3px 3px 0;
+    background: var(--pr-surface);
+    color: var(--pr-text-secondary);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 12px;
+  }
+
+  /* Span panel: a drawer from the right; a bottom sheet on phones. */
+  dialog.span-panel {
+    width: min(600px, calc(100vw - 48px));
+    height: 100dvh;
+    max-height: none;
+    margin: 0 0 0 auto;
+    border-width: 0 0 0 1px;
+    border-radius: 0;
+  }
+  dialog.span-panel[open] {
+    animation: pr-panel-in var(--pr-duration) var(--pr-ease-out);
+  }
+  dialog.span-panel:not([open]) {
+    opacity: 1;
+    transform: translateX(100%);
+  }
+  dialog.span-panel .dialog-header h2 {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .span-panel-nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--pr-space-2);
+  }
+  .span-panel-nav .button {
+    min-height: 32px;
+  }
+  .span-details {
+    display: grid;
+    gap: var(--pr-space-4);
+    min-width: 0;
+  }
+  .span-chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--pr-space-2);
+  }
+  .span-chips .service-chip {
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .span-exception {
+    display: grid;
+    gap: var(--pr-space-2);
+    min-width: 0;
+    padding: var(--pr-space-3);
+    border: 1px solid color-mix(in srgb, var(--pr-error) 30%, transparent);
+    border-radius: var(--pr-radius);
+    background: var(--pr-error-soft);
+  }
+  .span-exception h3 {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    color: var(--pr-error);
+    font-size: var(--pr-text-md);
+  }
+  .span-exception h3 .muted {
+    color: var(--pr-text-secondary);
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+  .span-exception p {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  .span-exception pre {
+    max-height: 260px;
+  }
+  .span-links,
+  .span-events {
+    display: grid;
+    gap: var(--pr-space-2);
+    min-width: 0;
+  }
+  .span-links h3,
+  .span-events h3 {
+    margin: 0;
+    font-size: var(--pr-text-md);
+  }
+  .span-links ul,
+  .span-events ol {
+    display: grid;
+    gap: var(--pr-space-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .span-links li {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--pr-space-2);
+    font-size: 13px;
+  }
+  .span-links li > svg,
+  .span-event-name > svg {
+    flex-shrink: 0;
+    margin-top: 2px;
+    color: var(--pr-muted);
+  }
+  .span-links li p {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  /* Links inside a sentence are told apart by more than colour. */
+  .span-links li p a,
+  .span-links li p .text-button {
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .span-link-body {
+    display: grid;
+    flex: 1;
+    gap: 6px;
+    min-width: 0;
+  }
+  /* Attribute rows inside a framed block sit on the sunken surface; muted
+     keys don't read on the exception's error fill. */
+  .span-exception .attribute-list,
+  .span-link-body .attribute-list {
+    padding: 4px var(--pr-space-3);
+    border: 1px solid var(--pr-border);
+    border-radius: var(--pr-radius);
+    background: var(--pr-sunken);
+  }
+  .span-links li p .text-button {
+    display: inline;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+  }
+  .span-events li {
+    display: grid;
+    gap: 4px;
+    padding: 8px var(--pr-space-3);
+    border: 1px solid var(--pr-border);
+    border-radius: var(--pr-radius);
+    background: var(--pr-sunken);
+  }
+  .span-event-name {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+  }
+}
+@keyframes pr-panel-in {
+  from {
+    transform: translateX(100%);
+  }
+}
+@keyframes pr-sheet-in {
+  from {
+    transform: translateY(100%);
+  }
+}
+
+/* Span attributes (OpenTelemetry v2 spans) in the span dialog. */
+.app-shell .traces-page {
+  .span-attributes {
+    display: grid;
+    gap: var(--pr-space-3);
+    min-width: 0;
+  }
+  .span-attributes-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--pr-space-2);
+  }
+  .span-attributes-heading h3 {
+    margin: 0 auto 0 0;
+    font-size: var(--pr-text-md);
+  }
+  .span-attributes > p {
+    margin: 0;
+    font-size: 13px;
+  }
+  .attribute-group {
+    min-width: 0;
+    border: 1px solid var(--pr-border);
+    border-radius: var(--pr-radius);
+    background: var(--pr-sunken);
+  }
+  .attribute-group h4 {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    padding: 8px var(--pr-space-3);
+    border-bottom: 1px solid var(--pr-border);
+    color: var(--pr-text-secondary);
+    font-size: var(--pr-text-sm);
+    font-weight: 600;
+  }
+  .attribute-list {
+    display: grid;
+    margin: 0;
+    padding: 0 var(--pr-space-3);
+  }
+  .attribute-list > div {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    gap: 2px var(--pr-space-3);
+    padding: 7px 0;
+    border-bottom: 1px solid var(--pr-border);
+  }
+  .attribute-list > div:last-child {
+    border-bottom: 0;
+  }
+  .attribute-list dt {
+    color: var(--pr-muted);
+    overflow-wrap: anywhere;
+  }
+  .attribute-list dd {
+    display: grid;
+    justify-items: start;
+    gap: 2px;
+    min-width: 0;
+    margin: 0;
+  }
+  .attribute-value {
+    max-width: 100%;
+    color: var(--pr-text);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    /* Right-to-left text in a value never reorders what follows it. */
+    unicode-bidi: isolate;
+  }
+  .attribute-value.masked {
+    color: var(--pr-muted);
+    letter-spacing: 0.1em;
+  }
+  .attribute-blank {
+    color: var(--pr-muted);
+    font-style: italic;
+  }
+  .attribute-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--pr-space-3);
+  }
+  .attribute-actions .text-button[aria-pressed="true"] {
+    color: var(--pr-text);
+  }
+  .attribute-value.clamped {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+  .attribute-value.expanded {
+    animation: pr-fade-in var(--pr-duration-fast) var(--pr-ease-out);
+  }
+}
+@media (max-width: 560px) {
+  .app-shell .traces-page .attribute-list > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 900px) {
+  .app-shell .traces-page .trace-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .app-shell .traces-page .trace-summary > div {
+    box-shadow:
+      -1px 0 0 var(--pr-border),
+      0 -1px 0 var(--pr-border);
+  }
+  .app-shell .traces-page .trace-summary > div:nth-child(3) {
+    grid-column: 1 / -1;
+    order: 5;
+  }
+}
+@media (max-width: 760px) {
+  .app-shell .traces-page {
+    .trace-lookup {
+      width: 100%;
+    }
+    .trace-lookup > .field {
+      flex: 1;
+      width: auto;
+    }
+    .trace-filters > .field,
+    .min-duration {
+      width: calc(50% - 6px);
+    }
+    .min-duration > .field {
+      flex: 1;
+      width: auto;
+    }
+    .more-filters-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    /* Stacked rows: name above the bar, one fixed height (ROW_COMPACT). */
+    .waterfall-axis,
+    .waterfall-row {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 2px;
+      padding: 0 var(--pr-space-4);
+    }
+    .waterfall-row {
+      align-content: center;
+    }
+    .waterfall-axis > span:first-child {
+      display: none;
+    }
+    .waterfall-axis {
+      min-height: 30px;
+    }
+    .waterfall-scale {
+      height: 30px;
+    }
+    .waterfall-track {
+      height: 18px;
+    }
+    .waterfall-track > i {
+      top: 4px;
+      height: 10px;
+    }
+    .waterfall-track > em {
+      top: 1px;
+    }
+    .waterfall-track > em.inside {
+      top: 3px;
+    }
+    .trace-summary dd {
+      font-size: 14.5px;
+      white-space: normal;
+    }
+    dialog.span-panel {
+      width: 100vw;
+      /* The UA caps a modal dialog at 100% - 2em - 6px. */
+      max-width: none;
+      height: auto;
+      max-height: 90dvh;
+      margin: auto 0 0;
+      border-width: 1px 0 0;
+      border-radius: var(--pr-radius-lg) var(--pr-radius-lg) 0 0;
+    }
+    dialog.span-panel[open] {
+      animation-name: pr-sheet-in;
+    }
+    dialog.span-panel:not([open]) {
+      transform: translateY(100%);
+    }
+  }
+}
+@keyframes pr-bar-grow {
+  from {
+    transform: scaleY(0);
+  }
+}

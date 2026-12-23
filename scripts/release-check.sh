@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Local release checks: the same gates for every candidate, run on a Linux host
-# with Node 24, Docker and python3. Hosted CI (.github/workflows/ci.yml) runs
-# only the gates that need no Docker.
+# with Node 24, Docker and python3. There is no hosted CI.
 #   scripts/release-check.sh          tests + image for this host's architecture
 #   PLATFORM=linux/arm64 scripts/release-check.sh   image under that platform
 #   TAG=pulserill:x SKIP_IMAGE_BUILD=1 ...          check an image built elsewhere

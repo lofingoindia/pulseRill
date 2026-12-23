@@ -4,7 +4,7 @@ This page covers the unit, integration and Console suites and the separate nativ
 
 ## Running the unit, integration and Console tests
 
-`scripts/release-check.sh` runs these steps, the browser suite and OpenTelemetry interoperability, and then builds and smoke-tests the Docker image. GitHub Actions runs the steps that need no Docker on every pull request. They were verified from a fresh clone on Linux with Node 24. They need no Docker, broker or database server.
+`scripts/release-check.sh` runs these steps, the browser suite and OpenTelemetry interoperability, and then builds and smoke-tests the Docker image. There is no hosted CI, so run them before opening a pull request. They were verified from a fresh clone on Linux with Node 24. They need no Docker, broker or database server.
 
 ```sh
 # Node 24.12–24.x. better-sqlite3 ships prebuilt binaries, so install scripts are not needed.

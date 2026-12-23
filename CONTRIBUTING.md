@@ -60,7 +60,7 @@ The hygiene check can also be run on its own with `npm run check:hygiene`. It fa
 - Update the docs and `CHANGELOG.md` (under "Unreleased") when behaviour, configuration or the public SDK API changes.
 - Every change to what the SDK does (any code under `sdk/`, not its comments or docs) bumps the SDK version, so two different builds never share one: raise `version` in `sdk/package.json` and `sdkVersion` in `sdk/version.ts` to the same value. The root suite fails when the two differ, but nothing detects a missing bump, so check it in review.
 - Do not commit secrets, credentials, `.env` files, local data directories or raw benchmark output. Large evidence belongs outside the repository; summarise its key numbers in a markdown document instead.
-- GitHub Actions runs the hygiene check, both suites, the SDK package check and the Console browser suite on every pull request (`.github/workflows/ci.yml`). It does not run the Docker, broker, database or OpenTelemetry checks; run the one your change touches.
+- There is no hosted CI. Before opening a pull request, run the hygiene check, both suites and, for Console changes, the browser suite, and say in the pull request what you ran. Also run the Docker, broker, database or OpenTelemetry check if your change touches that part.
 
 ## Reporting bugs and security issues
 

@@ -3429,9 +3429,13 @@ export class Store {
         { ...query, service: query.service ?? "" },
         query.metric!,
       );
+      // A counter's buckets are always zero, and adding them up is a third of the read.
       const bucketSums = Array.from(
         { length: boundaries.length + 1 },
-        (_, i) => `SUM(COALESCE(json_extract(buckets,'$[${i}]'),0))`,
+        (_, i) =>
+          metricKind === "counter"
+            ? "0"
+            : `SUM(COALESCE(json_extract(buckets,'$[${i}]'),0))`,
       ).join(",");
       const rows = this.all<AggregateRow>(
         `SELECT app,environment,${merged ? "NULL AS service" : "service"},'' AS instance,metric,'{}' AS labels,${query.resolution} AS resolution,(${slot})*${query.resolution} AS bucket,SUM(value) AS value,SUM(count) AS count,SUM(sum) AS sum,json_array(${bucketSums}) AS buckets,MAX(measured) AS measured,MAX(received) AS received FROM rollups WHERE ${where.join(" AND ")} GROUP BY app,environment,metric,${series} ORDER BY bucket,service`,

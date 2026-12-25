@@ -4,6 +4,7 @@ import { modalityFor } from "../src/lib/modality.js";
 import { placeTooltip } from "../src/lib/placement.js";
 import { claimReload, isChunkLoadError } from "../src/lib/chunk-reload.js";
 import { installationFor } from "../src/lib/sdk-install.js";
+import { returnPath } from "../src/lib/navigation.js";
 import { normaliseTime } from "../src/lib/time-input.js";
 import { readFileSync } from "node:fs";
 
@@ -126,4 +127,45 @@ test("typed times accept phone digits without a colon and normalise to HH:MM", (
   // Not a time: left as typed, so the form's field error explains it.
   for (const typed of ["2400", "960", "12:3", "abc", ""])
     assert.equal(normaliseTime(typed), typed, typed);
+});
+
+test("signing in returns to the requested page and never leaves the Console", () => {
+  const origin = "https://console.example";
+  for (const path of [
+    "/",
+    "/incidents/1?app=shop&environment=production#timeline",
+    "/services/a%2Fb?app=shop",
+    // Encoded, these are names inside this Console, not another host.
+    "/%2F%2Fevil.example",
+    "/%5Cevil.example",
+    "/overview?next=https://evil.example",
+  ])
+    assert.equal(returnPath(path, origin), path);
+  for (const path of [
+    undefined,
+    null,
+    { from: "/traces" },
+    "",
+    "traces",
+    "//evil.example",
+    "//evil.example/overview",
+    "///evil.example",
+    "/\\evil.example",
+    "/\\/evil.example",
+    "\\\\evil.example",
+    "/\t/evil.example",
+    "/\n\\evil.example",
+    " //evil.example",
+    "/.//evil.example",
+    "/x/..//evil.example",
+    "/x/%2e%2e//evil.example",
+    "/./\\evil.example",
+    "//[",
+    "https://evil.example/overview",
+    "https:evil.example",
+    "https://console.example/overview",
+    "javascript:alert(1)",
+    "data:text/html,x",
+  ])
+    assert.equal(returnPath(path, origin), "/overview", JSON.stringify(path));
 });

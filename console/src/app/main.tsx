@@ -7,6 +7,7 @@ import {
   Navigate,
   Outlet,
   Link,
+  useLocation,
 } from "react-router-dom";
 import { Activity } from "lucide-react";
 import { AuthProvider, useAuth } from "../features/auth/context";
@@ -95,7 +96,8 @@ class ErrorBoundary extends Component<
   }
 }
 function Protected() {
-  const { session, loading } = useAuth();
+  const { session, loading, signedOut } = useAuth(),
+    { pathname, search, hash } = useLocation();
   if (loading)
     return (
       <div className="startup theme-surface">
@@ -104,7 +106,16 @@ function Protected() {
         <Skeleton />
       </div>
     );
-  if (!session?.verified) return <Navigate to="/login" replace />;
+  // The sign-in returns to this page, unless someone chose to sign out of it:
+  // the next person may have other work and other access.
+  if (!session?.verified)
+    return (
+      <Navigate
+        to="/login"
+        replace
+        state={signedOut ? null : { from: pathname + search + hash }}
+      />
+    );
   return (
     <ScopeProvider>
       <Outlet />

@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { Navigate, useNavigate } from "react-router-dom";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import {
   Activity,
   ArrowRight,
@@ -16,6 +16,7 @@ import {
 import QRCode from "qrcode";
 import { request } from "../../api/client";
 import type { AuthSession } from "../../api/types";
+import { returnPath } from "../../lib/navigation";
 import { useAuth } from "./context";
 import { CodeBlock, ErrorText, Submit } from "../../components/ui";
 import { LoginArtwork } from "./login-artwork";
@@ -85,6 +86,9 @@ function PasswordField({ permanent = false }: { permanent?: boolean }) {
 export default function Login() {
   const { session, setSession, mutate } = useAuth(),
     navigate = useNavigate(),
+    target = returnPath(
+      (useLocation().state as { from?: unknown } | null)?.from,
+    ),
     toast = useToast();
   const [error, setError] = useState<Error | null>(null),
     [pending, setPending] = useState(false),
@@ -113,8 +117,7 @@ export default function Login() {
         .catch(setError);
     }
   }, [session, mutate, enrollment]);
-  if (session?.verified && !recovery)
-    return <Navigate to="/overview" replace />;
+  if (session?.verified && !recovery) return <Navigate to={target} replace />;
   return (
     <div className="auth-layout">
       <section className="auth-brand" aria-label="About PulseRill">
@@ -198,7 +201,7 @@ export default function Login() {
                 className="button primary"
                 onClick={() => {
                   setRecovery(null);
-                  void navigate("/overview");
+                  void navigate(target);
                 }}
               >
                 I saved my codes <ArrowRight size={16} />
@@ -263,7 +266,7 @@ export default function Login() {
                       setEnrollment(null);
                       setQr("");
                       if (recoveryCodes) setRecovery(recoveryCodes);
-                      else void navigate("/overview");
+                      else void navigate(target);
                     }
                   } catch (error) {
                     setError(error as Error);

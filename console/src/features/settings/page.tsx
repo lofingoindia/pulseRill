@@ -52,12 +52,12 @@ const fields: Record<keyof Policy, Field> = {
   errorRate: {
     label: "Error-rate threshold",
     unit: "percent",
-    hint: "Share of failed requests that marks a service Degraded (needs at least 100 requests).",
+    hint: "Share of failed requests that marks a service Degraded. Below 100 requests in five minutes it takes 5 failures and half of all requests.",
   },
   latencyMs: {
     label: "Latency threshold",
     unit: "ms",
-    hint: "p95 latency above this marks a service Degraded.",
+    hint: "p95 latency above this marks a service Degraded (needs at least 100 requests in five minutes).",
   },
   backlogAgeSeconds: {
     label: "Backlog age threshold",

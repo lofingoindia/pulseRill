@@ -45,6 +45,31 @@ function simulate(env: NodeJS.ProcessEnv = {}) {
     packet,
     beat,
     tick,
+    /** One metrics packet with HTTP requests of `node-1`, `errors` of them failed. */
+    requests: (value: number, errors: number, duration?: number[]) =>
+      store.ingestMetrics(
+        {
+          ...packet("node-1"),
+          start: clock.now - 1000,
+          metrics: [
+            { name: "http.requests", value, labels: { route: "/health" } },
+            { name: "http.errors", value: errors, labels: { route: "/health" } },
+            ...(duration
+              ? [
+                  {
+                    name: "http.duration" as const,
+                    labels: { route: "/health" },
+                    buckets: duration,
+                    count: value,
+                    sum: value * 8000,
+                  },
+                ]
+              : []),
+          ],
+        },
+        f.credential,
+        clock.now,
+      ),
     /** One heartbeat of `node-1` and its evaluation. */
     observe(status: HealthStatus, reason: string) {
       beat(status, reason);
@@ -260,22 +285,9 @@ test("disabling a source ends its incident without calling it a recovery, and re
 
 test("health follows new evidence after the clock was turned back, not what is dated later", () => {
   const s = simulate();
-  const requests = (value: number, errors: number) =>
-    s.f.store.ingestMetrics(
-      {
-        ...s.packet("node-1"),
-        start: s.clock.now - 1000,
-        metrics: [
-          { name: "http.requests", value, labels: { route: "/health" } },
-          { name: "http.errors", value: errors, labels: { route: "/health" } },
-        ],
-      },
-      s.f.credential,
-      s.clock.now,
-    );
   try {
     s.clock.now += 30000;
-    requests(10000, 0);
+    s.requests(10000, 0);
     for (let i = 0; i < 3; i++) s.observe("Healthy", "connected");
     s.clock.now -= 3600000;
     s.tick();
@@ -286,12 +298,75 @@ test("health follows new evidence after the clock was turned back, not what is d
     for (let i = 0; i < 2; i++) s.observe("Healthy", "connected");
     assert.ok(s.incidents()[0].resolved);
     s.clock.now += 30000;
-    requests(200, 100);
+    s.requests(200, 100);
     s.observe("Healthy", "connected");
     assert.equal(s.state().reason, "api_error_rate");
     s.clock.now += 300000; // The source stops: no evidence, not Healthy.
     s.tick();
     assert.equal(s.state().status, "Unknown");
+  } finally {
+    s.f.destroy();
+  }
+});
+
+/** The reasons of the incidents that `count` requests, `errors` of them failed, open. */
+function incidentsFor(count: number, errors: number, duration?: number[]) {
+  const s = simulate();
+  try {
+    s.clock.now += 30000;
+    s.requests(count, errors, duration);
+    for (let i = 0; i < 3; i++) s.observe("Healthy", "process_alive");
+    return s.incidents().map((incident) => `${incident.status} ${incident.reason}`);
+  } finally {
+    s.f.destroy();
+  }
+}
+
+test("below 100 requests, five failures that are half of all requests are a high error rate", () => {
+  for (const [count, errors] of [
+    [5, 5],
+    [10, 5],
+    [99, 50],
+    [100, 5], // From 100 on, the threshold of the settings (5%).
+  ])
+    assert.deepEqual(
+      incidentsFor(count, errors),
+      ["Degraded api_error_rate"],
+      `${errors} of ${count}`,
+    );
+  for (const [count, errors] of [
+    [4, 4],
+    [11, 5],
+    [99, 49],
+    [100, 4],
+    [0, 5], // Failures of nothing known: no rate.
+  ])
+    assert.deepEqual(incidentsFor(count, errors), [], `${errors} of ${count}`);
+});
+
+test("slow responses open an incident only from 100 requests on", () => {
+  const slow = (count: number) => [...Array<number>(10).fill(0), count, 0, 0];
+  assert.deepEqual(incidentsFor(99, 0, slow(99)), []);
+  assert.deepEqual(incidentsFor(100, 0, slow(100)), ["Degraded api_latency"]);
+});
+
+test("a small service whose requests all fail opens one incident, and closes it when they succeed", () => {
+  const s = simulate();
+  try {
+    s.clock.now += 45000;
+    // One request a minute, with the heartbeat.
+    const minute = (errors: number) => {
+      s.requests(1, errors);
+      s.beat("Healthy", "process_alive");
+      for (let i = 0; i < 4; i++) s.tick();
+    };
+    for (let i = 0; i < 5; i++) minute(0);
+    for (let i = 0; i < 4; i++) minute(1);
+    assert.deepEqual(s.incidents(), []);
+    for (let i = 0; i < 6; i++) minute(1);
+    for (let i = 0; i < 10; i++) minute(0);
+    assert.deepEqual(s.events(), ["opened", "resolved"]);
+    assert.equal(s.state().status, "Healthy");
   } finally {
     s.f.destroy();
   }

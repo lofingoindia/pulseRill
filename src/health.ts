@@ -181,8 +181,14 @@ export function serviceEvidence(
   });
   const reportedBy = (sources: { instance: string }[]) =>
     fresh.filter((o) => sources.some((source) => source.instance === o.instance));
+  // A few failures are a high rate of little traffic: below 100 requests it
+  // takes five of them, and half of all requests.
+  const failing =
+    requests >= 100
+      ? errors / requests >= policy.errorRate
+      : requests > 0 && errors >= 5 && errors / requests >= 0.5;
   if (fresh.length && (status === "Healthy" || status === "Idle")) {
-    if (requests >= 100 && errors / requests >= policy.errorRate) {
+    if (failing) {
       status = "Degraded";
       reason = "api_error_rate";
     } else if (samples >= 100 && p95 !== null && p95 >= policy.latencyMs) {

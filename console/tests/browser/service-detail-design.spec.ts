@@ -70,7 +70,7 @@ test("Service details: compact evidence, metric kinds, keyboard inspection, gaps
     page.locator(".service-header").getByText("No heartbeat", { exact: true }),
   ).toBeVisible();
   await expect(stat("Last data")).toHaveText("—");
-  await expect(stat("p95 latency")).toHaveText("—");
+  await expect(stat("p95 (last 5 min)")).toHaveText("—");
   await capture(page, "service-detail-empty-desktop");
   await audit(page);
 
@@ -120,7 +120,7 @@ test("Service details: compact evidence, metric kinds, keyboard inspection, gaps
   await page.getByRole("button", { name: "Refresh monitoring data" }).click();
   const chart = page.getByRole("img", { name: /^http.duration/ });
   await expect(chart).toBeVisible();
-  await expect(stat("p95 latency")).toHaveText("47.2 ms");
+  await expect(stat("p95 (last 5 min)")).toHaveText("47.2 ms");
   await expect(page.locator(".availability-column")).not.toHaveCount(0);
   const dependencies = page.locator(".evidence-list");
   await expect(

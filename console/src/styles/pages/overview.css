@@ -114,6 +114,10 @@
   .overview-services th:nth-child(3) {
     width: 24%;
   }
+  /* Error rate and p95: the window goes on a second line. */
+  .overview-services th:is(:nth-child(4), :nth-child(5)) {
+    white-space: normal;
+  }
 
   .incident-feed {
     display: grid;

@@ -79,6 +79,10 @@
   .service-inventory th {
     border-top: 0;
   }
+  /* Error rate and p95: the window can go on a second line. */
+  .service-inventory th:is(:nth-child(5), :nth-child(6)) {
+    white-space: normal;
+  }
   .service-inventory td:first-child {
     min-width: 200px;
   }

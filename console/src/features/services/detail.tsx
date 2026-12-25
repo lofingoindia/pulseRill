@@ -252,7 +252,7 @@ export default function ServiceDetail() {
                       }
                     />
                     <Stat
-                      label="Error rate"
+                      label="Error rate (last 5 min)"
                       value={
                         value.signals.errorRate == null
                           ? "—"
@@ -265,7 +265,7 @@ export default function ServiceDetail() {
                       }
                     />
                     <Stat
-                      label="p95 latency"
+                      label="p95 (last 5 min)"
                       value={num(value.signals.p95, " ms")}
                       detail={
                         value.signals.samples

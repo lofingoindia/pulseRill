@@ -322,8 +322,8 @@ test("scheduled receipt expiry keeps up with 1200 admitted batches per minute", 
     );
     assert.equal(
       f.store.one<{ n: number }>("SELECT COUNT(*) AS n FROM observations")!.n,
-      1200,
-      "receipt expiry must not erase retained observations",
+      sources.length,
+      "receipt expiry must not erase the newest heartbeat of an instance",
     );
   } finally {
     await monitor?.close();

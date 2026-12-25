@@ -296,3 +296,62 @@ test("health follows new evidence after the clock was turned back, not what is d
     s.f.destroy();
   }
 });
+
+test("only the newest heartbeat of an instance is kept, and an older database drains in small steps", () => {
+  const s = simulate();
+  const kept = () =>
+    s.f.store
+      .all<{ instance: string; at: number; reason: string }>(
+        "SELECT instance,measured AS at,reason FROM observations ORDER BY instance,id",
+      )
+      .map((row) => [row.instance, row.at - start, row.reason]);
+  const start = s.clock.now;
+  try {
+    s.observe("Healthy", "connected");
+    s.beat("Healthy", "connected", "node-2");
+    s.observe("Down", "unavailable");
+    assert.deepEqual(kept(), [
+      ["node-1", 15000, "unavailable"],
+      ["node-2", 15000, "connected"],
+    ]);
+    // A late one was measured before the one it follows.
+    s.clock.now += 1000;
+    const late = { ...s.packet("node-1"), start, end: start };
+    s.f.store.ingestHeartbeat(
+      {
+        ...late,
+        status: "Healthy",
+        reason: "process_alive",
+        dependencies: [],
+        capabilities: [],
+      },
+      s.f.credential,
+      s.clock.now,
+    );
+    assert.deepEqual(kept()[0], ["node-1", 15000, "unavailable"]);
+    // Of two measured at the same time, the last received counts.
+    s.clock.now = start + 15000;
+    s.beat("Down", "probe_failed");
+    assert.deepEqual(kept()[0], ["node-1", 15000, "probe_failed"]);
+    // After the clock was turned back, the current one counts.
+    s.clock.now = start - 3600000;
+    s.beat("Healthy", "connected");
+    assert.deepEqual(kept()[0], ["node-1", -3600000, "connected"]);
+
+    for (let i = 1; i <= 25; i++)
+      s.f.store.run(
+        "INSERT INTO observations(app,environment,service,instance,boot,measured,received,status,reason,capabilities) SELECT app,environment,service,instance,boot,measured-?,received-?,status,reason,capabilities FROM observations WHERE instance='node-1' ORDER BY id LIMIT 1",
+        i * 60000,
+        i * 60000,
+      );
+    const left = [];
+    for (let i = 0; i < 4; i++) {
+      s.observe("Healthy", "worker_active");
+      left.push(kept().length - 1);
+      assert.equal(s.state().reason, "worker_active");
+    }
+    assert.deepEqual(left, [17, 8, 1, 1]);
+  } finally {
+    s.f.destroy();
+  }
+});

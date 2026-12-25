@@ -2235,6 +2235,7 @@ export class Store {
           batch.reason,
           JSON.stringify(batch.capabilities),
         );
+        this.dropOlderHeartbeats(batch, now);
         recordSampling(this, batch, now);
         this.bump();
       }
@@ -2243,6 +2244,33 @@ export class Store {
         sequence: this.sequence(),
       };
     });
+  }
+  /**
+   * Health reads only the newest heartbeat of an instance: the last measured
+   * one, but none from before the clock was turned back. The others go, a few
+   * per heartbeat: a database from before this rule holds a week of them,
+   * which leave within a day (or by retention, if the instance is gone).
+   */
+  private dropOlderHeartbeats(
+    { app, environment, service, instance }: Heartbeat,
+    now: number,
+  ) {
+    const newest = this.one<{ id: number }>(
+      "SELECT id FROM observations WHERE app=? AND environment=? AND service=? AND instance=? AND measured<=? ORDER BY measured DESC,id DESC LIMIT 1",
+      app,
+      environment,
+      service,
+      instance,
+      now + packetClockSkewMs,
+    )!;
+    this.run(
+      "DELETE FROM observations WHERE id IN (SELECT id FROM observations WHERE app=? AND environment=? AND service=? AND instance=? AND id<>? LIMIT 10)",
+      app,
+      environment,
+      service,
+      instance,
+      newest.id,
+    );
   }
   ingestQueues(batch: QueueBatch, credential: Credential, now = Date.now()) {
     return this.transaction(() => {

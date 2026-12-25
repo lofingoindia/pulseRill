@@ -43,7 +43,7 @@ Native broker, database, benchmark and soak qualifications are separate (`npm ru
 
 ## Release checks
 
-`scripts/release-check.sh` runs every gate a release candidate must pass, in order: the repository hygiene check, the root suite, a consumer install of the packed SDK (`scripts/verify-sdk-package.mjs`), the SDK install commands in the docs, OpenTelemetry interoperability (`npm run test:interop`), the Console and its browser suite, the Docker image build, a native SQLite load inside the image and a store integrity check on a fresh volume. It needs Docker and python3. Run it before you ask for review on anything that touches the build, the image or the deployment:
+`scripts/release-check.sh` runs every gate a release candidate must pass, in order: the repository hygiene check, the root suite, a consumer install of the packed SDK (`scripts/verify-sdk-package.mjs`), the SDK install commands and the release versions in the docs, OpenTelemetry interoperability (`npm run test:interop`), the Console and its browser suite, the Docker image build, a native SQLite load inside the image and a store integrity check on a fresh volume. It needs Docker and python3. Run it before you ask for review on anything that touches the build, the image or the deployment:
 
 ```sh
 bash scripts/release-check.sh

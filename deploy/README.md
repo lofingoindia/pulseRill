@@ -29,7 +29,7 @@ Then open `https://<PULSERILL_DOMAIN>`, sign in as the Owner and enroll MFA. Sto
 
 Finally, point an uptime check that runs on another host at `https://<PULSERILL_DOMAIN>/readyz` and let it notify you when the answer is not 200. PulseRill cannot report that its own host is down; this one check covers the host, the proxy, storage and health evaluation.
 
-To use another image, data volume or Compose project name, set `PULSERILL_IMAGE`, `PULSERILL_DATA_VOLUME` or `COMPOSE_PROJECT_NAME` in the environment for the first `install`; they are written to `.env`. If you were given an image archive (`scripts/package-release.sh` makes one), load it with `sha256sum -c pulserill-1.0.0-linux-amd64.tar.gz.sha256 && docker load -i pulserill-1.0.0-linux-amd64.tar.gz`.
+To use another image, data volume or Compose project name, set `PULSERILL_IMAGE`, `PULSERILL_DATA_VOLUME` or `COMPOSE_PROJECT_NAME` in the environment for the first `install`; they are written to `.env`. If you were given an image archive (`scripts/package-release.sh` makes one), load it with `sha256sum -c pulserill-<version>-linux-amd64.tar.gz.sha256 && docker load -i pulserill-<version>-linux-amd64.tar.gz`.
 
 ### Try it on your machine
 
@@ -119,15 +119,15 @@ Schedule backups with cron, for example daily at 03:17: `17 3 * * * cd /path/to/
 
 ```sh
 # in deploy/
-git fetch --tags && git checkout v1.0.1 && ../scripts/build-image.sh   # or docker load an image archive
-./pulserill.sh update pulserill:1.0.1
+git fetch --tags && git checkout v<new version> && ../scripts/build-image.sh   # or docker load an image archive
+./pulserill.sh update pulserill:<new version>
 ```
 
 Always update through `./pulserill.sh update`: changing `PULSERILL_IMAGE` by hand skips the pre-update backup. PulseRill then only keeps [its own copy of the database](../docs/upgrade-and-recovery.md#the-copy-made-before-an-upgrade) in the data volume if the schema changes, which needs as much free disk as the database; `update` does not make that second copy. The next `docker compose up -d` after an update recreates the container once, because that start's setting is no longer there. The pre-update backup is made by the release being replaced, and the backup command never migrates the database, so it is the exact pre-upgrade state. A newer release may migrate the schema on start; on a database of several GB this can take minutes, and `update` waits while the collector reports it in progress (see [start-up time](../docs/upgrade-and-recovery.md#start-up-time-on-a-large-database)). Older releases refuse a newer schema (`Database schema is newer than this collector`) and never modify it.
 
 ### Rolling back
 
-To undo the last update, run `./pulserill.sh rollback`. It restores the pre-update backup with the previous image into a new volume. It also recovers an update that was interrupted after it switched images (a lost SSH session, a reboot); one interrupted earlier changed nothing, and `docker compose up -d` starts it again. A later `update` or `restore` replaces what `rollback` undoes. For an older backup use `./pulserill.sh restore backups/pulserill-backup-<time> pulserill:1.0.0`. Data received after that backup is not in the restored installation (it remains in the newer volume, which is kept). Remove old volumes with `docker volume rm` once you no longer need them; `docker volume ls` lists them.
+To undo the last update, run `./pulserill.sh rollback`. It restores the pre-update backup with the previous image into a new volume. It also recovers an update that was interrupted after it switched images (a lost SSH session, a reboot); one interrupted earlier changed nothing, and `docker compose up -d` starts it again. A later `update` or `restore` replaces what `rollback` undoes. For an older backup use `./pulserill.sh restore backups/pulserill-backup-<time> pulserill:<its version>`. Data received after that backup is not in the restored installation (it remains in the newer volume, which is kept). Remove old volumes with `docker volume rm` once you no longer need them; `docker volume ls` lists them.
 
 ### Disaster recovery
 

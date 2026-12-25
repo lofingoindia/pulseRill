@@ -566,6 +566,7 @@ export const secretKeys: ReadonlySet<string> = new Set([
   "x_api_key",
   "private_key",
 ]);
+const longestSecretKey = Math.max(...[...secretKeys].map((key) => key.length));
 /** Query parameters that carry credentials, besides secretKeys (signed URLs). */
 const secretParameters: ReadonlySet<string> = new Set([
   ...secretKeys,
@@ -589,14 +590,21 @@ function namesSecret(name: string) {
   const normalized = secretName(name);
   if (secretKeys.has(normalized)) return true;
   const separator = normalized.lastIndexOf("_");
-  // A suffix of one or more segments: db_password, x_auth_token.
-  for (let index = separator; index > 0; index = normalized.lastIndexOf("_", index - 1))
+  // A suffix of one or more segments: db_password, x_auth_token. One longer
+  // than every credential name ends the search, however long the name is.
+  for (
+    let index = separator;
+    index > 0 && normalized.length - index - 1 <= longestSecretKey;
+    index = normalized.lastIndexOf("_", index - 1)
+  )
     if (secretKeys.has(normalized.slice(index + 1))) return true;
   return false;
 }
 const authorizationValue =
   /\b(Bearer|Basic|Digest|Token|ApiKey)(\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
-const webToken = /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*/g;
+// The tail is optional, and checked in the replacement, so a run of "eyJ"
+// without one is passed over once instead of being scanned from every "eyJ".
+const webToken = /\beyJ[A-Za-z0-9_-]{4,}(\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*)?/g;
 // `--name=value` or `--name value` (a value that is not the next flag).
 const secretArgument =
   /(^|\s)(--?)([A-Za-z][A-Za-z0-9_.-]*)(=|\s+(?=[^\s-]))(\S+)/g;
@@ -615,7 +623,8 @@ export function redactText(text: string) {
   let value = text.includes("://") ? redactUrls(text) : text;
   if (/bearer|basic|digest|token|apikey/i.test(value))
     value = value.replace(authorizationValue, `$1$2${redacted}`);
-  if (value.includes("eyJ")) value = value.replace(webToken, redacted);
+  if (value.includes("eyJ"))
+    value = value.replace(webToken, (match, tail) => (tail ? redacted : match));
   if (value.includes("-"))
     value = value.replace(secretArgument, (match, start, dashes, name, separator) =>
       namesSecretPath(name)
@@ -648,16 +657,17 @@ function redactQuery(query: string) {
 /** Credentials inside every URL in a text (user info, credential parameters). */
 export function redactUrls(text: string) {
   return text.replace(
-    /([a-z][a-z0-9+.-]*:\/\/)([^\s/?#@]*@)?([^\s?#]*)(\?[^\s#]*)?(#\S*)?/gi,
+    // The scheme is a lookbehind, so a long run of its characters is scanned
+    // from "://" once instead of from every letter.
+    /(?<=[a-z][a-z0-9+.-]*):\/\/([^\s/?#@]*@)?([^\s?#]*)(\?[^\s#]*)?(#\S*)?/gi,
     (
       _match,
-      scheme: string,
       userinfo = "",
       rest: string,
       query = "",
       fragment = "",
     ) =>
-      scheme +
+      "://" +
       (userinfo ? redacted + "@" : "") +
       rest +
       // A fragment can carry parameters too (OAuth implicit grants).

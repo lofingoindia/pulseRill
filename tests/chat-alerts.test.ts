@@ -144,6 +144,14 @@ test("a message says what became of the outage", async (t) => {
   assert.deepEqual(await text({ ...incident, event: "resolved" }), ["Resolved: api (shop / production)", ...over]);
   // Delivered late: it must not read as an outage that goes on.
   assert.deepEqual(await text(incident), ["Was Degraded: api (shop / production)", ...over]);
+  // Nothing measured a silent service, and "Unknown" would tell nobody what is wrong.
+  const silent = { status: "Unknown", reason: "stopped_reporting" };
+  assert.deepEqual(await text(silent), [
+    "No heartbeat: api (shop / production)",
+    "Cause: Stopped reporting",
+    "Since 2026-01-02 03:04 UTC",
+  ]);
+  assert.equal((await text({ ...silent, resolved }))[0], "Had no heartbeat: api (shop / production)");
 });
 
 test("the collector's own storage trouble is told in words", async (t) => {

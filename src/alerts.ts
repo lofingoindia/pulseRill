@@ -168,15 +168,17 @@ function incidentMessage(alert: Pending, url?: string): Message {
       resolved: alert.resolved,
     },
     lines(escape) {
+      // Unknown: the service stopped reporting. The Console calls it the same.
+      const silent = alert.status === "Unknown";
       // An outage may be over by the time its alert can be delivered.
       const what =
         alert.event === "resolved"
           ? "Resolved"
           : alert.resolved
-            ? `Was ${alert.status}`
+            ? silent ? "Had no heartbeat" : `Was ${alert.status}`
             : alert.event === "escalated"
               ? `Escalated to ${alert.status}`
-              : alert.status;
+              : silent ? "No heartbeat" : alert.status;
       return [
         `${what}: ${escape(alert.service)} (${escape(alert.app)} / ${escape(alert.environment)})`,
         `Cause: ${escape(causeInWords(alert.reason))}`,

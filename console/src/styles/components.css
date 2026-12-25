@@ -1595,6 +1595,10 @@
     overflow-wrap: anywhere;
     pointer-events: auto;
   }
+  /* A page rule that sets `display` on spans must not show a closed one. */
+  .tooltip:not(:popover-open) {
+    display: none !important;
+  }
   .tooltip:popover-open {
     animation: pr-pop-in var(--pr-duration-fast) var(--pr-ease-out);
   }

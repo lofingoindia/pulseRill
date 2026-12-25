@@ -1367,6 +1367,8 @@ test("a secret that crosses the stored length is redacted before the cut, in eve
                           list("inside", attrs({ text: value(48) })),
                           list("json", attrs({ note: "n".repeat(2020), password: `S3CRET${"s".repeat(3000)}` })),
                           list("key", [{ key: value(49), value: { intValue: "1" } }]),
+                          // JSON text inside a list, whose quotes are escaped there.
+                          list("body", attrs({ text: '{"password":"S3CRET"}' })),
                         ],
                         events: [
                           { timeUnixNano: nanos(now - 20), name: across(256, password(50)), attributes: attrs({ e: value(51) }) },
@@ -1393,6 +1395,7 @@ test("a secret that crosses the stored length is redacted before the cut, in eve
       assert.equal(span.otel.attributes["db.query.text"], stored.slice(0, 2048));
       assert.equal(span.otel.attributes["otel.scope.name"], stored.slice(0, 2048));
       assert.equal(span.name, "word ".repeat(512).slice(0, 492) + "x://[REDACTED]@db");
+      assert.equal(span.otel.attributes.body, '{"text":"{\\"password\\":\\"[REDACTED]\\"}"}');
     }
   } finally {
     await c.close();

@@ -119,12 +119,15 @@ function doubleValue(value: number): Plain {
 const isLong = (value: Plain) =>
   typeof value === "string" && value.length > traceLimitsV2.attributeValueLength;
 /**
- * The JSON text of a list. Its long strings are shortened first: escapes make
- * them up to six times longer, more than one match of redactText may cover.
+ * The JSON text of a list. Its strings are redacted and cut first: escaped
+ * quotes hide a credential from redactText, and escapes make a long string up
+ * to six times longer, more than one match of redactText may cover.
  */
 const jsonText = (value: Plain) =>
   JSON.stringify(value, (_key, item) =>
-    typeof item === "string" ? shorten(item, traceLimitsV2.attributeValueLength) : item,
+    typeof item === "string"
+      ? truncate(redactText(item), traceLimitsV2.attributeValueLength)
+      : item,
   );
 /**
  * The v2 attribute value of a decoded AnyValue: primitives and homogeneous

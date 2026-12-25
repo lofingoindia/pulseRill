@@ -567,7 +567,8 @@ export function truncate(value: string, length: number) {
 //   of an Authorization scheme (`Bearer ...`), JSON Web Tokens, the value of
 //   a credential-named argument (`--password=...`, `--password ...`) and of
 //   a credential-named JSON member (`{"password":...}`, as a key-value list
-//   attribute is stored).
+//   attribute is stored);
+// - in span and event names also the value of a credential-named `name=value`.
 // ---------------------------------------------------------------------------
 export const redacted = "[REDACTED]";
 export const secretKeys: ReadonlySet<string> = new Set([
@@ -660,6 +661,16 @@ export function redactText(text: string) {
     );
   return value;
 }
+/**
+ * A span or event name: as redactText, and the value of a credential-named
+ * `name=value` also without dashes. Not in other texts, where it can be code
+ * (`WHERE token=?`). The name is a lookbehind for the reason in redactUrls.
+ */
+const redactName = (text: string) =>
+  redactText(text).replace(
+    /(?<=([A-Za-z][A-Za-z0-9_.-]*))=[^\s&;,]+/g,
+    (match, name) => (namesSecretPath(name) ? `=${redacted}` : match),
+  );
 function redactQuery(query: string) {
   return query
     .split("&")
@@ -769,14 +780,14 @@ export const originalNameAttribute = "pulserill.original_name";
 const fetchName = /^fetch ([A-Z]+) ([a-z][a-z0-9+.-]*:\/\/\S+)$/i;
 const urlHost = /^[^:]+:\/\/(?:[^\s/?#@]*@)?(\[[^\]\s]*\]|[^\s/?#:]+)/;
 /**
- * The stored name of a v2 span: URL credentials redacted, and a Next.js fetch
+ * The stored name of a v2 span: credentials redacted, and a Next.js fetch
  * client span (`fetch GET https://host/path?query`) named like an
  * OpenTelemetry HTTP client span, `{method} {server.address}` (the URL's host
  * when the attribute is missing), so one dependency is one name instead of
  * one name per URL. The original is kept in `original`.
  */
 function storedName(span: SpanV2, attributes: Attributes) {
-  const name = truncate(redactText(span.name), traceSafetyCapsV2.nameLength);
+  const name = truncate(redactName(span.name), traceSafetyCapsV2.nameLength);
   const fetch = span.kind === "client" ? fetchName.exec(name) : null;
   if (!fetch) return { name };
   const address = attributes["server.address"];
@@ -894,7 +905,7 @@ export function normalizeSpanV2(span: SpanV2): InternalSpan {
     events: events.slice(0, traceLimitsV2.events).map((event) => {
       const normalized = normalizeAttributes(event.attributes);
       return {
-        name: truncate(redactText(event.name), traceSafetyCapsV2.eventNameLength),
+        name: truncate(redactName(event.name), traceSafetyCapsV2.eventNameLength),
         time: event.time,
         attributes: normalized.attributes,
         droppedAttributesCount: addDropped(

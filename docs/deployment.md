@@ -59,5 +59,5 @@ To roll back, stop the service, point `/opt/pulserill` back at the previous rele
 
 - Only one process may own the data directory. A second collector, or an operator command while the collector runs, is refused.
 - SIGTERM stops PulseRill gracefully in at most 9 seconds, inside the 10 that `docker stop` waits by default: it refuses new requests, lets running ones finish for up to 5 seconds, ends streams, checkpoints SQLite and releases the data directory.
-- Monitor `/healthz` (liveness) and `/readyz` (storage readiness) from outside the host.
+- Monitor `/healthz` (liveness) and `/readyz` (storage accepts writes and health evaluation has run in the last 2 minutes) from outside the host.
 - Ordinary source registration and credential changes use the Console or the [audited online APIs](online-management.md); no restart is needed.

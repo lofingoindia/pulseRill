@@ -337,7 +337,8 @@ export async function createMonitor(
   }[] = [];
   let stopped = false,
     lastPublished = store.sequence(),
-    lastWarning = 0;
+    lastWarning = 0,
+    lastEvaluated = performance.now();
   app.addHook("onRequest", async (request, reply) => {
     reply.header("Cache-Control", "private, no-store");
     if (stopped) throw new MonitorError(503, "shutting_down");
@@ -1482,14 +1483,14 @@ export async function createMonitor(
   app.get("/healthz", async () => ({ status: stopped ? "stopping" : "alive" }));
   app.get("/readyz", async (_request, reply) => {
     const storage = store.storage();
-    if (stopped || storage.failure || storage.pressure === "hard")
-      reply.code(503);
-    return {
-      status:
-        stopped || storage.failure || storage.pressure === "hard"
-          ? "unavailable"
-          : "ready",
-    };
+    const unavailable =
+      stopped ||
+      storage.failure ||
+      storage.pressure === "hard" ||
+      // Outages would go unnoticed; far above one slow maintenance pass.
+      (options.timers !== false && performance.now() - lastEvaluated > 120000);
+    if (unavailable) reply.code(503);
+    return { status: unavailable ? "unavailable" : "ready" };
   });
   const openapi = () => {
     const paths: Record<string, unknown> = {};
@@ -1571,7 +1572,7 @@ export async function createMonitor(
       get: {
         security: [],
         responses: {
-          "200": { description: "Storage ready" },
+          "200": { description: "Storage ready and health evaluation running" },
           "503": { description: "Collector unavailable" },
         },
       },
@@ -1615,6 +1616,7 @@ export async function createMonitor(
           guarded(() => {
             sampleRuntime();
             evaluateHealth(store);
+            lastEvaluated = performance.now();
             publish("heartbeat");
           }),
         15000,

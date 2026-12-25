@@ -31524,7 +31524,7 @@
         "security": [],
         "responses": {
           "200": {
-            "description": "Storage ready"
+            "description": "Storage ready and health evaluation running"
           },
           "503": {
             "description": "Collector unavailable"

@@ -39,7 +39,7 @@ Responses use `{ "data": ..., "sequence": 123, "nextCursor": "..." }`; `nextCurs
 | GET `/v1/queues`, `/v1/queues/:queue`       | read                       | Bounded reviewed queue inventory and latest original observer evidence; see [queue contract](queues.md)                        |
 | GET `/v1/stream`                            | read                       | Coalesced SSE invalidations                                                                                                    |
 | GET `/v1/openapi`                           | read                       | Generated route contract                                                                                                       |
-| GET `/healthz`, `/readyz`                   | public on private network  | Minimal liveness/readiness; no metrics or secrets. While storage starts, `/healthz` is 200 `{"status":"starting"}` and `/readyz` 503 `{"status":"starting","phase":"initializing" \| "migrating" \| "checking"}` |
+| GET `/healthz`, `/readyz`                   | public on private network  | Minimal liveness/readiness; no metrics or secrets. `/readyz` is 503 `{"status":"unavailable"}` while storage refuses writes or no health evaluation has succeeded for 2 minutes. While storage starts, `/healthz` is 200 `{"status":"starting"}` and `/readyz` 503 `{"status":"starting","phase":"initializing" \| "migrating" \| "checking"}` |
 
 ## Identity, time and retries
 

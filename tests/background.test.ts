@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { fixture } from "./fixture.js";
 import { startAlerts } from "../src/alerts.js";
+import { createMonitor } from "../src/server.js";
 import { startProbes } from "../src/probes.js";
 
 /** A loopback HTTP server that answers with `status()` and records each request. */
@@ -551,6 +552,41 @@ test("a probe refuses to start without a credential that owns its source, its ta
     assert.throws(start({ url: "http://10.0.0.1", addresses: ["10.0.0.2"] }), { statusCode: 422 });
     assert.equal(startProbes(f.store, {})(), undefined);
   } finally {
+    f.destroy();
+  }
+});
+
+test("readiness fails once health evaluation has not succeeded for two minutes, and returns with it", async (t) => {
+  const f = fixture();
+  const now = performance.now.bind(performance);
+  let ahead = 0;
+  t.mock.method(performance, "now", () => now() + ahead);
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const monitor = await createMonitor({ config: f.config, store: f.store, logger: false });
+  const status = async (path: string) => (await monitor.app.inject(path)).statusCode;
+  const tick = (seconds: number) => {
+    ahead += seconds * 1000;
+    t.mock.timers.tick(15000);
+  };
+  try {
+    ahead = 110000; // a slow start or maintenance pass
+    assert.equal(await status("/readyz"), 200);
+    tick(0);
+    // The evaluator fails; storage itself reports no failure.
+    const broken = t.mock.method(f.store, "services", () => {
+      throw new Error("evaluation failed");
+    });
+    tick(110);
+    assert.equal(await status("/readyz"), 200);
+    tick(15);
+    assert.deepEqual([await status("/readyz"), await status("/healthz")], [503, 200]);
+    assert.equal(f.store.storage().failure, null);
+    broken.mock.restore();
+    tick(15);
+    assert.equal(await status("/readyz"), 200);
+  } finally {
+    t.mock.timers.reset();
+    await monitor.close();
     f.destroy();
   }
 });

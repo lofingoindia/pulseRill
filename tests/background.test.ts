@@ -10,9 +10,9 @@ import { startAlerts } from "../src/alerts.js";
 import { createMonitor } from "../src/server.js";
 import { startProbes } from "../src/probes.js";
 
-/** A loopback HTTP server that answers with `status()` and records each request. */
+/** A loopback HTTP server that answers with `status()` (and headers) and records each request. */
 async function receiver(
-  status: () => number,
+  status: () => number | [number, Record<string, string>],
   record: (request: IncomingMessage, body: string) => void,
 ) {
   const server = createServer((request, response) => {
@@ -20,7 +20,8 @@ async function receiver(
     request.on("data", (value) => (body += String(value)));
     request.on("end", () => {
       record(request, body);
-      response.writeHead(status()).end();
+      const [code, headers] = [status()].flat() as [number, Record<string, string>?];
+      response.writeHead(code, headers).end();
     });
   });
   server.listen(0, "127.0.0.1");
@@ -135,10 +136,10 @@ test("the storage-pressure webhook reports a change at most once a minute, repea
  * incident with its undelivered alerts, `seconds` ago; `sent` lists what the
  * receiver got as [second, service, event].
  */
-async function alertQueue(t: TestContext) {
+async function alertQueue(t: TestContext, answer: Parameters<typeof receiver>[0] = () => 200) {
   const sent: [number, string, string][] = [];
   const hook = await receiver(
-    () => 200,
+    answer,
     (_request, body) => {
       const { service, event } = JSON.parse(body);
       sent.push([clock.at(), service, event]);
@@ -313,6 +314,36 @@ test("alerts of an incident that ended over a day ago expire, a current or recen
       "missed resolved": "accepted",
       "unknown resolved": "not_announced",
     });
+  } finally {
+    stop();
+    await q.close();
+  }
+});
+
+test("a receiver that answers 429 gets nothing more until its Retry-After is over, for an hour at most", async (t) => {
+  let answer: [number, Record<string, string>] = [429, { "Retry-After": "600" }];
+  const q = await alertQueue(t, () => answer);
+  // The monotonic clock moves with the mocked one.
+  const now = performance.now.bind(performance);
+  t.mock.method(performance, "now", () => now() + q.clock.at() * 1000);
+  let stop = () => {};
+  try {
+    q.queue("first", { opened: { ago: 20 } });
+    q.queue("second", { opened: { ago: 10 } }, { app: "shop" });
+    stop = startAlerts(q.store);
+    await q.clock.settle();
+    assert.deepEqual(q.sent, [[0, "second", "opened"]]);
+    answer = [429, { "Retry-After": "1000000" }];
+    // Real time passes too, so the tick at 600 may already be past the limit.
+    await q.clock.until(615);
+    assert.equal(q.sent.length, 2);
+    assert.ok(q.sent[1][0] >= 600, String(q.sent[1][0]));
+    answer = [200, {}];
+    await q.clock.until(3600);
+    assert.equal(q.sent.length, 2);
+    await q.clock.until(4230);
+    assert.deepEqual(q.outcomes(), { "first opened": "accepted", "second opened": "accepted" });
+    assert.equal(q.sent.length, 4);
   } finally {
     stop();
     await q.close();

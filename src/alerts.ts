@@ -96,6 +96,35 @@ export function startAlerts(store: Store) {
   let running = false,
     stopped = false;
   let controller: AbortController | undefined;
+  // On the monotonic clock: turning the host's clock back must not extend it.
+  let pausedUntil = 0;
+  const paused = () => performance.now() < pausedUntil;
+  const send = async (message: object, key?: string) => {
+    controller = new AbortController();
+    try {
+      const { status, retryAfter } = await pinnedRequest(target, {
+        method: "POST",
+        body: JSON.stringify(message),
+        signal: controller.signal,
+        timeoutMs: 3000,
+        headers: {
+          "Content-Type": "application/json",
+          ...(key && { "Idempotency-Key": key }),
+        },
+      });
+      // A rate limit is the receiver's, not one alert's: nothing is sent until
+      // it ends, but no longer than the longest retry delay. A Retry-After
+      // that is a date is left to the retry delay.
+      if (status === 429)
+        pausedUntil =
+          performance.now() + Math.min(3600, Number(retryAfter) || 0) * 1000;
+      return status >= 200 && status < 300 ? "accepted" : "rejected";
+    } catch {
+      return "transport_failed";
+    } finally {
+      controller = undefined;
+    }
+  };
   let pressureState = "normal",
     lastPressureAlert = 0;
   const run = async () => {
@@ -106,34 +135,22 @@ export function startAlerts(store: Store) {
         pressure = storage.failure ?? storage.pressure;
       // This path stays available even when SQLite cannot commit a durable service alert.
       if (
+        !paused() &&
         (pressure !== "normal" || pressureState !== "normal") &&
         Date.now() - lastPressureAlert >= 60000 &&
         (pressure !== pressureState || Date.now() - lastPressureAlert >= 900000)
       ) {
         lastPressureAlert = Date.now();
-        controller = new AbortController();
-        try {
-          const response = await pinnedRequest(target, {
-            method: "POST",
-            body: JSON.stringify({
-              version: 1,
-              event: "collector_storage",
-              status: pressure === "normal" ? "recovered" : "unavailable",
-              reason: pressure,
-            }),
-            headers: { "Content-Type": "application/json" },
-            signal: controller.signal,
-            timeoutMs: 3000,
-          });
-          if (response.status >= 200 && response.status < 300)
-            pressureState = pressure;
-        } catch {
-        } finally {
-          controller = undefined;
-        }
+        const outcome = await send({
+          version: 1,
+          event: "collector_storage",
+          status: pressure === "normal" ? "recovered" : "unavailable",
+          reason: pressure,
+        });
+        if (outcome === "accepted") pressureState = pressure;
       }
       finishUnsendable(store, Date.now());
-      for (let sends = 0; sends < 2 && !stopped; sends++) {
+      for (let sends = 0; sends < 2 && !stopped && !paused(); sends++) {
         const alert = nextDue(store, Date.now());
         if (!alert) break;
         // Reserve durably before sending. Crash after a remote acceptance can replay this idempotency key.
@@ -144,12 +161,11 @@ export function startAlerts(store: Store) {
             alert.id,
           ),
         );
-        controller = new AbortController();
-        let outcome = "transport_failed";
-        try {
-          const body = JSON.stringify({
+        const deliveryId = `incident-${alert.incident}-${alert.event}`;
+        const outcome = await send(
+          {
             version: 1,
-            deliveryId: `incident-${alert.incident}-${alert.event}`,
+            deliveryId,
             event: alert.event,
             application: alert.app,
             environment: alert.environment,
@@ -158,25 +174,9 @@ export function startAlerts(store: Store) {
             reason: alert.reason,
             opened: alert.opened,
             resolved: alert.resolved,
-          });
-          const response = await pinnedRequest(target, {
-            method: "POST",
-            body,
-            signal: controller.signal,
-            timeoutMs: 3000,
-            headers: {
-              "Content-Type": "application/json",
-              "Idempotency-Key": `incident-${alert.incident}-${alert.event}`,
-            },
-          });
-          outcome =
-            response.status >= 200 && response.status < 300
-              ? "accepted"
-              : "rejected";
-        } catch {
-        } finally {
-          controller = undefined;
-        }
+          },
+          deliveryId,
+        );
         if (stopped) break;
         store.transaction(() => {
           store.run(

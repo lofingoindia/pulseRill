@@ -100,7 +100,12 @@ export async function pinnedRequest(
     address,
     family: isIP(address),
   }));
-  return new Promise<{ status: number; body: string }>((resolve, reject) => {
+  return new Promise<{
+    status: number;
+    body: string;
+    /** Only when the answer has a Retry-After header. */
+    retryAfter?: string;
+  }>((resolve, reject) => {
     const transport = url.protocol === "https:" ? httpsRequest : httpRequest;
     // Keep original hostname for certificate verification/SNI; pin the actual socket destination.
     const request = transport(
@@ -131,10 +136,12 @@ export async function pinnedRequest(
           chunks.push(chunk);
         });
         response.on("error", reject);
+        const retryAfter = response.headers["retry-after"];
         response.on("end", () =>
           resolve({
             status: response.statusCode ?? 0,
             body: Buffer.concat(chunks).toString("utf8"),
+            ...(retryAfter !== undefined && { retryAfter }),
           }),
         );
       },

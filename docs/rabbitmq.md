@@ -9,6 +9,7 @@ Register the publisher, consumer and broker-monitor sources through the [online 
 ## Owner-created publisher and consumer handles
 
 ```ts
+import type { ConsumeMessage } from "amqplib";
 import {
   rabbitmqPublisher,
   rabbitmqConsumer,
@@ -44,7 +45,9 @@ const acceptedByBuffer = publisher.sendToQueue(
 // Keep the application's existing handling of false, drain and confirms.
 
 const reportAck = rabbitmqAcknowledgements(workerMonitor, queue);
-const handler = rabbitmqConsumer(workerMonitor, queue, async (message) => {
+const handler = rabbitmqConsumer(workerMonitor, queue, async (message: ConsumeMessage | null) => {
+  // The broker cancelled the consumer (its queue was deleted): consume again or stop.
+  if (!message) return resumeConsuming();
   const result = await originalBusinessHandler(message);
   // If this is the owner's existing success policy:
   consumerChannel.ack(message);
@@ -66,7 +69,7 @@ The facade preserves Buffer identity, synchronous boolean returns, the driver's 
 
 `queue.published` means the driver's publish invocation returned. A false return is buffer backpressure; it does not mean broker rejection. `queue.confirmed` means a native confirmation callback accepted the publication; it does not prove consumer processing. amqplib 2.2.0's native `message nacked` callback increments `queue.publish_failed`. Synchronous invocation failures also increment that counter without claiming broker durability. A transport close, unknown confirmation error or expired observation increments `queue.publish_uncertain`; the owner decides whether/how to retry. No monitor retry occurs. Publish duration measures the invocation; confirm duration measures the finite observed confirmation delay. Pending observation is capped at 128; excess is counted as `queue.observation_dropped` while original owner callbacks continue.
 
-`queue.delivered`, `redelivered`, `processed`, `failed` and `processing_duration` describe wrapper executions and handler results. Handler success is separate from ACK success. `acks`, `nacks` and `requeues` are explicit owner reports. The adapter does not guess how many deliveries an `allUpTo` acknowledgment covered; supply a known `count`. `terminal` requires an explicit owner report and does not infer a configured dead-letter route from a reject. Broker `terminal_ready` is an independently observed allowlisted dead-letter queue depth.
+`queue.delivered`, `redelivered`, `processed`, `failed` and `processing_duration` describe wrapper executions and handler results. A `null` message (amqplib's signal that the broker cancelled the consumer) goes to your handler as it is and records nothing; handle it there, as without the SDK. Handler success is separate from ACK success. `acks`, `nacks` and `requeues` are explicit owner reports. The adapter does not guess how many deliveries an `allUpTo` acknowledgment covered; supply a known `count`. `terminal` requires an explicit owner report and does not infer a configured dead-letter route from a reject. Broker `terminal_ready` is an independently observed allowlisted dead-letter queue depth.
 
 ## Trace propagation (default)
 

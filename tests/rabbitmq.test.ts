@@ -580,3 +580,27 @@ test("an async timing callback never reaches the host (#173)", async () => {
   }
   assert.deepEqual(unhandled, []);
 });
+test("a cancelled consumer's null message reaches the handler and records nothing", async () => {
+  const f = capture();
+  try {
+    const seen: unknown[] = [];
+    const handle = rabbitmqConsumer(
+      f.client,
+      queue,
+      async (message: { fields: { deliveryTag: number; redelivered: boolean }; properties: object } | null) => {
+        seen.push(message);
+        return "resubscribed";
+      },
+    );
+    assert.equal(await handle(null), "resubscribed");
+    // A message without the fields the SDK reads is still the handler's to judge.
+    const foreign = { body: "other driver" } as never;
+    assert.equal(await handle(foreign), "resubscribed");
+    assert.deepEqual(seen, [null, foreign]);
+    const metrics = await f.values();
+    assert.equal(metrics["queue.delivered"], 1);
+    assert.equal(metrics["queue.processed"], 1);
+  } finally {
+    await f.client.shutdown();
+  }
+});

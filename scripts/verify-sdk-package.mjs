@@ -103,7 +103,7 @@ const publisher = rabbitmqPublisher(client, new OwnerChannel(), queue, { confirm
 let confirmed = false;
 if (publisher.sendToQueue("orders",content,publishOptions,(error)=>{ if(error) throw error; confirmed=true; }) !== false || !confirmed) throw Error("Broken publisher signature or return");
 publisher.dispose();
-const consumer = rabbitmqConsumer(client,queue,async (message)=>message.fields.deliveryTag);
+const consumer = rabbitmqConsumer(client,queue,async (message)=>message?.fields.deliveryTag);
 if (await consumer({ fields:{ deliveryTag:7, redelivered:false }, properties:{} }) !== 7) throw Error("Broken consumer export");
 const bullIdentity = { engine:"bullmq" as const, queue:"orders" };
 const bullOwnerResult = {}, bullOwnerOptions = Object.freeze({ delay:5 });

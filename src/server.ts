@@ -613,21 +613,25 @@ export async function createMonitor(
   // own savepoint (nested Store.transaction), so a rejected packet rolls back
   // alone, and no packet is acknowledged before the shared COMMIT is durable.
   // Execution order, receipts, quotas and accounting are those of running the
-  // packets one after another.
+  // packets one after another. Large packets make a group slow, and everything
+  // else waits for its commit, so past groupMs the rest goes into the next one.
   type Pending = {
     run: () => unknown;
     resolve: (value: unknown) => void;
     reject: (error: unknown) => void;
   };
   const pendingIngest: Pending[] = [];
-  const groupLimit = 16;
+  const groupLimit = 16,
+    groupMs = 100;
   function commitIngestGroup() {
     const group = pendingIngest.splice(0, groupLimit);
     if (pendingIngest.length) setImmediate(commitIngestGroup);
     const outcomes: { error?: unknown; value?: unknown }[] = [];
+    const started = performance.now();
     try {
       store.transaction(() => {
         for (const item of group) {
+          if (outcomes.length && performance.now() - started >= groupMs) break;
           try {
             outcomes.push({ value: item.run() });
           } catch (error) {
@@ -642,6 +646,9 @@ export async function createMonitor(
       for (const item of group) item.reject(error);
       return;
     }
+    const rest = group.splice(outcomes.length);
+    if (rest.length && pendingIngest.unshift(...rest) === rest.length)
+      setImmediate(commitIngestGroup);
     group.forEach((item, index) => {
       const outcome = outcomes[index];
       if ("error" in outcome) item.reject(outcome.error);

@@ -148,3 +148,47 @@ test("a single packet with no concurrency is committed and acknowledged as befor
     f.destroy();
   }
 });
+
+test("packets that take long share a commit only for 100 ms, and the rest follow in their order", async (t) => {
+  const f = fixture();
+  const monitor = await createMonitor({ config: f.config, store: f.store, timers: false, logger: false });
+  try {
+    let now = 0,
+      stored: string[] = [];
+    const commits: string[][] = [];
+    t.mock.method(performance, "now", () => now);
+    // Every packet takes 40 ms.
+    const ingest = f.store.ingestMetrics.bind(f.store);
+    f.store.ingestMetrics = (batch, credential) => {
+      now += 40;
+      stored.push(batch.instance);
+      return ingest(batch, credential);
+    };
+    const transaction = f.store.transaction.bind(f.store);
+    f.store.transaction = (<T>(work: () => T): T => {
+      if (f.store.db.inTransaction) return transaction(work);
+      const result = transaction(work);
+      if (stored.length) commits.push(stored);
+      stored = [];
+      return result;
+    }) as Store["transaction"];
+    const group = packets(8);
+    const responses = await Promise.all(
+      group.map((payload) =>
+        monitor.app.inject({
+          method: "POST",
+          url: "/v1/ingest/metrics",
+          headers: { authorization: "Bearer " + f.ingest.token },
+          payload,
+        }),
+      ),
+    );
+    assert.deepEqual(responses.map((response) => response.statusCode), Array(8).fill(200));
+    assert.equal(receipts(f.store), 8);
+    assert.deepEqual(commits.flat(), group.map((packet) => packet.instance));
+    assert.equal(Math.max(...commits.map((commit) => commit.length)), 3);
+  } finally {
+    await monitor.close();
+    f.destroy();
+  }
+});

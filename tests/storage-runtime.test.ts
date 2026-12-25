@@ -284,6 +284,41 @@ test("a request past the storage queue's limit is refused at once with 503 stora
   }
 });
 
+test("a burst of ingest waits for slots that a read is refused for after a quarter of a second", async () => {
+  const r = await mounted();
+  try {
+    const held = Array.from({ length: r.runtime.limits.active }, () => r.call("GET", "/fixture/hold"));
+    while ((await r.runtime.snapshot()).execution.active < r.runtime.limits.active) await pause(5);
+    // Without a credential: 401 is the storage owner's own answer.
+    const burst = Array.from({ length: 100 }, () => r.call("POST", "/v1/ingest/metrics"));
+    assert.deepEqual(await r.call("GET", "/fixture/client"), {
+      status: 503,
+      error: "storage_not_started",
+      retryAfter: null,
+    });
+    assert.deepEqual([...new Set((await Promise.all(burst)).map((reply) => reply.status))], [401]);
+    for (const reply of await Promise.all(held)) assert.equal(reply.status, 200);
+  } finally {
+    await r.close();
+  }
+});
+
+test("native trace packets leave storage slots to other requests", async () => {
+  const r = await mounted();
+  try {
+    const busy = r.call("POST", "/fixture/busy?ms=800");
+    await pause(50);
+    const traces = Array.from({ length: r.runtime.limits.active }, () => r.call("POST", "/v1/ingest/traces"));
+    await pause(100);
+    // Started at once, although the storage thread answers after the usual wait.
+    const reads = Array.from({ length: 3 }, () => r.call("GET", "/fixture/client"));
+    for (const reply of await Promise.all([busy, ...reads])) assert.equal(reply.status, 200);
+    for (const reply of await Promise.all(traces)) assert.equal(reply.status, 401);
+  } finally {
+    await r.close();
+  }
+});
+
 test("when the storage worker dies, only a write it had started has an unknown outcome", async () => {
   const r = await mounted();
   try {

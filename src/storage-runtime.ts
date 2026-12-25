@@ -35,6 +35,8 @@ type Work = {
   responseStarted?: boolean;
   /** An OTLP export (POST /v1/traces); see limits.otlp. */
   otlp: boolean;
+  /** A native trace packet; see limits.traces. */
+  traces: boolean;
   /** A console password check; see limits.auth. */
   auth: boolean;
   timer: ReturnType<typeof setTimeout>;
@@ -286,7 +288,9 @@ export async function createStorageRuntime(
     done(null, body),
   );
   const limits = Object.freeze({
-    requests: 32,
+    // Room for every process of a large installation to send at once, as they
+    // do after a restart or an outage; `bytes` is what bounds their memory.
+    requests: 128,
     bytes: 8 * 1024 ** 2,
     // All request bodies still arriving; nobody checked their senders yet. The
     // first part of each is free, so small packets never wait on large ones;
@@ -302,7 +306,14 @@ export async function createStorageRuntime(
     // see otlp.ts) and holds up to HM_MAX_OTLP_DECODED_BYTES inflated, so
     // they never take every slot and their inflated bodies stay bounded.
     otlp: 2,
+    // Running native trace packets. One brings up to 1000 spans, so they too
+    // leave slots to heartbeats, metrics and reads.
+    traces: 4,
     queueMs: 250,
+    // Ingest waits longer for its slot. A sender that is refused pauses for
+    // seconds, so a burst is better stored a little late than sent again. The
+    // SDK gives up on an answer after 2 s.
+    ingestQueueMs: 1500,
     requestMs: 5000,
     // Console password checks (authRoutes) in the storage owner at once.
     // They take no storage slot and never queue here: the console's password
@@ -359,6 +370,7 @@ export async function createStorageRuntime(
     uploading = 0,
     active = 0,
     otlpActive = 0,
+    tracesActive = 0,
     authActive = 0,
     nextClass = 0;
   let backendPort = 0,
@@ -484,6 +496,7 @@ export async function createStorageRuntime(
     else if (item.state === "running") {
       active--;
       otlpActive -= Number(item.otlp);
+      tracesActive -= Number(item.traces);
     }
     item.state = "settled";
     work.delete(item.id);
@@ -568,7 +581,8 @@ export async function createStorageRuntime(
         const index = queue.findIndex(
           (queued) =>
             queued.state === "queued" &&
-            (!queued.otlp || otlpActive < limits.otlp),
+            (!queued.otlp || otlpActive < limits.otlp) &&
+            (!queued.traces || tracesActive < limits.traces),
         );
         if (index >= 0) {
           item = queue.splice(index, 1)[0];
@@ -597,6 +611,7 @@ export async function createStorageRuntime(
       active++;
       otlpActive += Number(item.otlp);
       otlpPeak = Math.max(otlpPeak, otlpActive);
+      tracesActive += Number(item.traces);
     }
     const requestMs = item.auth ? limits.authRequestMs : limits.requestMs;
     clearTimeout(item.timer);
@@ -770,6 +785,7 @@ export async function createStorageRuntime(
       state: "queued",
       detached: false,
       otlp: isExport(request),
+      traces: request.routeOptions.url === "/v1/ingest/traces",
       auth,
     } as Work;
     if (auth) {
@@ -780,6 +796,9 @@ export async function createStorageRuntime(
       start(item);
       return reply;
     }
+    // OTLP exports are ingest: they share the ingest class with native
+    // packets instead of competing with management writes.
+    const ingest = request.url.startsWith("/v1/ingest/") || item.otlp;
     item.timer = setTimeout(() => {
       if (item.state !== "queued") return;
       rejected++;
@@ -788,20 +807,12 @@ export async function createStorageRuntime(
       // so exporters retry. Other routes keep their documented code.
       respond(item, item.otlp ? "storage_capacity" : "storage_not_started");
       settle(item);
-    }, limits.queueMs);
+    }, ingest ? limits.ingestQueueMs : limits.queueMs);
     work.set(item.id, item);
     queuedBytes += bytes;
     queuePeak = Math.max(queuePeak, work.size - authActive);
     bytePeak = Math.max(bytePeak, queuedBytes);
-    // OTLP exports are ingest: they share the ingest class with native
-    // packets instead of competing with management writes.
-    const kind =
-      request.url.startsWith("/v1/ingest/") || item.otlp
-        ? 0
-        : request.method === "GET"
-          ? 1
-          : 2;
-    queues[kind].push(item);
+    queues[ingest ? 0 : request.method === "GET" ? 1 : 2].push(item);
     retainedQueuePeak = Math.max(
       retainedQueuePeak,
       queues.reduce((sum, queue) => sum + queue.length, 0),

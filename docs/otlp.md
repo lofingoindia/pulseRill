@@ -125,7 +125,7 @@ Failures are a `google.rpc.Status` in the request's encoding (JSON for any other
 | 413    | `body_limit`, `decoded_body_limit`: over `HM_MAX_OTLP_DECODED_BYTES`                                  | no; send smaller batches                         |
 | 415    | `unsupported_media_type`, `unsupported_encoding`                                                      | no                                               |
 | 429    | `rate_limit`, or no span stored and a retry can succeed (`ingest_quota`, `source_ingest_quota`, `instance_identity_limit`: `Retry-After` is when the oldest active instance goes idle) | after `Retry-After` |
-| 503    | `storage_pressure`, `storage_capacity` (the storage worker is busy: the export could not start within 250 ms; or [too many large bodies](error-codes.md) were still arriving), `collector_unavailable` | after `Retry-After`  |
+| 503    | `storage_pressure`, `storage_capacity` (the storage worker is busy: the export could not start within 1.5 seconds; or [too many large bodies](error-codes.md) were still arriving), `collector_unavailable` | after `Retry-After`  |
 
 A large batch is never refused whole for its span count. Spans that fit are stored and the rest are reported in `partial_success`, for example `20 of 1500 spans rejected: span_conflict 12; too_old 8`; per-source refusals name the sources (`source_disabled 40 (the service is disabled: shop/production/billing)`). Rejection reasons:
 

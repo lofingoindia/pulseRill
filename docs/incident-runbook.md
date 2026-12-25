@@ -34,7 +34,7 @@ A process that reports only while its job runs looks like a service that died af
 | Nightly | 86400 | 2 days and 3 minutes after the last run: two runs were missed |
 | Nightly, each run matters | 45000 | 25 hours and 3 minutes after the last run: one run was missed, or is over an hour late |
 
-One heartbeat a run is enough, and the next run ends the incident. The heartbeat must outlive the wait, so keep the 1-minute detail of the environment at three days or more for a nightly job (the default is seven). 86400 is the longest cadence. For rarer jobs, report from a process that always runs, or turn off the alerts of an environment of their own. The same setting suits any source or probe that reports less than every two minutes.
+One heartbeat a run is enough, and the next run ends the incident. The heartbeat must outlive the wait, so keep the 1-minute detail of the environment at three days or more for a nightly job (the default is seven). 86400 is the longest cadence. For rarer jobs, report from a process that always runs, or turn off the alerts of an environment of their own. The same setting suits any source or probe that reports less than every two minutes. Without it, one that reports only every five minutes or less often has an incident although nothing is wrong, and the incident stays open: the service is Unknown again before each next report.
 
 ## Alerts
 

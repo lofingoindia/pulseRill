@@ -637,6 +637,28 @@ test("a daily job with its cadence set may miss one run, and its next heartbeat 
   }
 });
 
+test("a source that reports every five minutes needs that as its cadence, or an incident stays open", () => {
+  for (const [cadence, events] of [
+    [60, ["opened"]],
+    [300, []],
+  ] as const) {
+    const s = simulate();
+    try {
+      s.cadence(cadence);
+      for (let i = 0; i < 4; i++) {
+        s.beat("Healthy", "http_probe_succeeded");
+        // The last of 20 evaluations comes 10 s before the next report.
+        s.clock.now += 5000;
+        s.quiet(4.75);
+        s.tick(10000);
+      }
+      assert.deepEqual(s.events(), events, `cadence ${cadence}`);
+    } finally {
+      s.f.destroy();
+    }
+  }
+});
+
 for (const [name, pause] of Object.entries<
   (s: ReturnType<typeof simulate>, hours: number) => void
 >({

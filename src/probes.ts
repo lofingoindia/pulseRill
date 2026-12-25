@@ -82,10 +82,14 @@ export function startProbes(
     let lastDue = 0;
     const due = () => {
       if (running || stopped) return;
+      const elapsed = Date.now() - lastDue;
+      // Negative: the clock was turned back since, and the next probe would
+      // not come until the old time returned.
       if (
-        Date.now() - lastDue <
-        Math.max(spec.intervalSeconds, store.policy(spec).policy.probeSeconds) *
-          1000
+        elapsed >= 0 &&
+        elapsed <
+          Math.max(spec.intervalSeconds, store.policy(spec).policy.probeSeconds) *
+            1000
       )
         return;
       // The interval counts from the due time, not from the end of the wait: a

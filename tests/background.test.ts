@@ -526,6 +526,47 @@ test("every configured probe runs at its interval, two at a time in order of wai
   }
 });
 
+test("a probe keeps its interval after the clock was turned back", async (t) => {
+  let wall = Date.now(),
+    elapsed = 0,
+    asked = 0,
+    done = 0;
+  const target = await receiver(() => 204, () => asked++);
+  const f = fixture();
+  t.mock.method(f.store, "ingestHeartbeat", () => done++);
+  t.mock.method(Date, "now", () => wall);
+  // The timers do not follow the clock, as in production.
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const at: number[] = [];
+  const run = async (seconds: number) => {
+    for (const end = elapsed + seconds; elapsed < end; ) {
+      elapsed += 15;
+      wall += 15000;
+      const before = done;
+      t.mock.timers.tick(15000);
+      // A probe that is due was started by the tick and ends in a heartbeat.
+      await pause(20);
+      await until(() => done === asked);
+      if (done > before) at.push(elapsed);
+    }
+  };
+  let stop = () => {};
+  try {
+    stop = startProbes(f.store, probes(f, { url: target.url, intervalSeconds: 60 }));
+    await until(() => done === 1);
+    await run(75);
+    wall -= 3600000;
+    await run(135);
+    // The first tick after the step brings one, then every interval.
+    assert.deepEqual(at, [60, 90, 150, 210]);
+  } finally {
+    stop();
+    t.mock.timers.reset();
+    await target.close();
+    f.destroy();
+  }
+});
+
 test("a probe refuses to start without a credential that owns its source, its target's token or a permitted interval", () => {
   const f = fixture({ HM_MIN_PROBE_SECONDS: "60" });
   try {

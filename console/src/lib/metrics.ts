@@ -89,13 +89,17 @@ export const period = ({ from, to }: { from: number; to: number }) =>
   `from ${time(from)} to ${time(to)}`;
 /**
  * What a total covers, in words, when it is not the range asked for: history
- * starts later, or only five-minute or hourly rows are left of it.
+ * starts later, or only five-minute or hourly rows are left of it. Not for a
+ * difference below 2% of the range: a slot rarely starts just where the range
+ * does, and the note would come and go as the range moves on.
  */
 export function coverage(data: Metrics | undefined) {
   if (!data?.total) return null;
-  const { from, to } = data.total;
-  if (Math.abs(to - data.to) >= 60000) return period(data.total);
-  return Math.abs(from - data.from) >= 60000 ? `since ${time(from)}` : null;
+  const { from, to } = data.total,
+    slack = Math.max(60000, (data.to - data.from) / 50);
+  if (data.from - from >= slack || Math.abs(to - data.to) >= slack)
+    return period(data.total);
+  return from - data.from >= slack ? `since ${time(from)}` : null;
 }
 /** The percentage by which a figure changed from the previous period. */
 export function change(

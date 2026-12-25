@@ -150,6 +150,41 @@ test("a rate divides by the time the total covers, and that time is named when i
   );
   assert.equal(coverage(answer(range)), null);
 });
+test("a range over complete history is not said to be recorded in part, wherever its first slot starts", () => {
+  const minute = 60000,
+    hour = 60 * minute,
+    day = 24 * hour,
+    // As the server answers a live range from rows of one slot length.
+    covered = (length: number, slot: number, now: number, start = 0) =>
+      coverage(
+        answer({
+          from: now - length,
+          to: now,
+          total: total({
+            from: Math.max(start, Math.floor((now - length) / slot) * slot),
+            to: now,
+          }),
+        }),
+      );
+  for (const [length, slot] of [
+    [hour, minute],
+    [6 * hour, 5 * minute],
+    [day, 5 * minute],
+    [7 * day, hour],
+    [30 * day, hour],
+  ])
+    for (let now = 100 * day; now < 100 * day + slot; now += 11000)
+      assert.equal(covered(length, slot, now), null);
+  const now = 100 * day + 40 * minute;
+  // The oldest slot may have expired just now.
+  assert.equal(
+    covered(30 * day, 5 * minute, now, now - 30 * day + 4 * minute),
+    null,
+  );
+  assert.match(covered(30 * day, 5 * minute, now, 80 * day)!, /^since /);
+  // 40 minutes of the day before are in this total, and nothing is missing.
+  assert.match(covered(day, hour, now)!, /^from .+ to .+$/);
+});
 test("a change needs both periods and something to compare with", () => {
   const value = (period: MetricTotal) => period.value,
     p95 = (period: MetricTotal) => histogramSummary(period).p95;

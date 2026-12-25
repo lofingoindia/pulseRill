@@ -294,6 +294,42 @@ test("span() reads the attributes object when the span ends", async () => {
   }
 });
 
+test("an AbortSignal timeout is a timeout and a refused fetch is unavailable", async () => {
+  const { monitor, spans } = client();
+  const silent = await serve(monitor.middleware(), () => {});
+  const closed = await serve(monitor.middleware(), () => {});
+  await closed.close();
+  const names = { operation: "read", dependency: "stock" };
+  try {
+    const timeout = async () => {
+      const signal = AbortSignal.timeout(5);
+      await once(signal, "abort");
+      signal.throwIfAborted();
+    };
+    await assert.rejects(monitor.span("wait", "internal", timeout), { name: "TimeoutError" });
+    await assert.rejects(monitor.fetch(silent.origin, { signal: AbortSignal.timeout(20) }, names));
+    await assert.rejects(monitor.fetch(closed.origin, {}, names));
+    // A library's TimeoutError that keeps the socket's code is still a timeout.
+    const wrapped = Object.assign(new Error(), { name: "TimeoutError", code: "ECONNRESET" });
+    await assert.rejects(monitor.span("wrapped", "internal", async () => Promise.reject(wrapped)));
+    await monitor.flush();
+    assert.deepEqual(
+      spans
+        .filter((span) => span.kind !== "server")
+        .map((span) => [span.status?.message, span.attributes["error.type"]]),
+      [
+        ["timeout", "TimeoutError"],
+        ["timeout", "TimeoutError"],
+        ["unavailable", "ECONNREFUSED"],
+        ["timeout", "ECONNRESET"],
+      ],
+    );
+  } finally {
+    await silent.close();
+    await monitor.shutdown();
+  }
+});
+
 test("middleware: a server span per request that continues an incoming traceparent by default", async () => {
   const { monitor, spans, metrics } = client();
   let childTrace: string | undefined;

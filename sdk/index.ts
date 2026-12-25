@@ -432,17 +432,17 @@ const minGzipBytes = 1024;
 const tracePacketBytes = 1048576;
 const packetBytes = 262144;
 function failureClass(failure: unknown): TraceSpan["error"] {
-  let code: string | undefined;
+  // The code error.type exports: never a DOMException's numeric legacy code
+  // (AbortSignal.timeout()), and also the one fetch() wraps in `cause`.
+  const code = errorType(failure);
+  let name: unknown;
   try {
-    code =
-      (failure as { code?: string })?.code ??
-      (failure as { name?: string })?.name;
+    name = (failure as { name?: unknown } | null | undefined)?.name;
   } catch {
-    /* Never inspect a failure's message or stack; unsafe getters are ignored. */
+    /* Unsafe getters are ignored. */
   }
-  return ["ETIMEDOUT", "TimeoutError", "UND_ERR_CONNECT_TIMEOUT"].includes(
-    code ?? "",
-  )
+  return name === "TimeoutError" ||
+    ["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT"].includes(code ?? "")
     ? "timeout"
     : ["ECONNREFUSED", "ENOTFOUND"].includes(code ?? "")
       ? "unavailable"

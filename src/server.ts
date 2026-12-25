@@ -1622,14 +1622,17 @@ export async function createMonitor(
         15000,
       ),
     );
-    let nextMaintenance = 0;
+    // Counted in ticks: after the clock is turned back, a deadline on it would
+    // not come until the old time returned.
+    let maintenanceWait = 0;
     timers.push(
       setInterval(
         () =>
           guarded(() => {
-            if (Date.now() < nextMaintenance) return;
-            const maintenance = store.cleanup();
-            nextMaintenance = Date.now() + (maintenance.pending ? 100 : 1000);
+            if (maintenanceWait-- > 0) return;
+            // Just over a second, or, with work pending, one tick without a pass,
+            // so that slow passes do not run back to back.
+            maintenanceWait = store.cleanup().pending ? 1 : 10;
           }),
         100,
       ),

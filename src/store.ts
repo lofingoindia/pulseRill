@@ -3555,6 +3555,9 @@ export class Store {
     // Bound the entire write volume, rather than multiplying a per-table limit by
     // every scope. FULL commits and checkpoint I/O are included in the measurement.
     const started = performance.now();
+    // Further off than its interval: set before the clock was turned back.
+    const due = (at: number, interval: number) =>
+      now >= at || at - now > interval;
     const report = {
       totalMs: 0,
       filesystemMs: 0,
@@ -3566,7 +3569,7 @@ export class Store {
       exceededBudget: false,
     };
     try {
-      if (now >= this.nextCopyCheckAt) {
+      if (due(this.nextCopyCheckAt, 3600000)) {
         this.nextCopyCheckAt = now + 3600000;
         expirePreMigrationCopy(this.config.dataDir, now);
       }
@@ -3783,7 +3786,7 @@ export class Store {
       report.transactionMs = performance.now() - at;
       // No full VACUUM. Keep post-work small and include every stage in totalMs.
       const checkpointAt = performance.now();
-      if (now >= this.nextCheckpointAt || pressure) {
+      if (due(this.nextCheckpointAt, 1000) || pressure) {
         this.checkpoint();
         this.nextCheckpointAt = now + 1000;
       }
@@ -3791,7 +3794,7 @@ export class Store {
       const vacuumAt = performance.now();
       // Reusable pages are useful capacity. Reclaim physically only when enough
       // space is free or pressure requires it; never delete unexpired telemetry.
-      if (now >= this.nextReclaimAt || pressure) {
+      if (due(this.nextReclaimAt, 30000) || pressure) {
         const freePages = this.db.pragma("freelist_count", { simple: true }) as number;
         if (freePages >= 256 || (pressure && freePages > 0))
           this.db.pragma("incremental_vacuum(16)");

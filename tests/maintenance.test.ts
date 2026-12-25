@@ -1,8 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fixture } from "./fixture.js";
 import { createMonitor } from "../src/server.js";
+import { preMigrationDirectory } from "../src/pre-migration.js";
 import type { Credential } from "../src/store.js";
 import type { Metric, Scope } from "../src/protocol.js";
 import { buckets } from "../sdk/metrics.js";
@@ -324,6 +327,63 @@ test("scheduled receipt expiry keeps up with 1200 admitted batches per minute", 
     );
   } finally {
     await monitor?.close();
+    f.destroy();
+  }
+});
+
+test("maintenance and its checkpoints keep their pace after the clock was turned back", async (t) => {
+  let wall = Date.now();
+  t.mock.method(Date, "now", () => wall);
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const f = fixture();
+  const cleanup = t.mock.method(f.store, "cleanup"),
+    checkpoint = t.mock.method(f.store, "checkpoint");
+  let monitor: Awaited<ReturnType<typeof createMonitor>> | undefined;
+  /** Passes, one every 1.1 s, and checkpoints during eleven seconds. */
+  const run = () => {
+    const before = [cleanup.mock.callCount(), checkpoint.mock.callCount()];
+    for (let elapsed = 0; elapsed < 11000; elapsed += 100) {
+      wall += 100;
+      t.mock.timers.tick(100);
+    }
+    return [
+      cleanup.mock.callCount() - before[0],
+      checkpoint.mock.callCount() - before[1],
+    ];
+  };
+  try {
+    monitor = await createMonitor({
+      store: f.store,
+      config: f.config,
+      logger: false,
+    });
+    assert.deepEqual(run(), [10, 10]);
+    wall -= 3600000;
+    assert.deepEqual(run(), [10, 10]);
+  } finally {
+    await monitor?.close();
+    f.destroy();
+  }
+});
+
+test("page reclamation and the expiry of the upgrade copy do not wait for the old time to return", (t) => {
+  const f = fixture();
+  try {
+    const now = Date.now(),
+      pragma = t.mock.method(f.store.db, "pragma");
+    f.store.cleanup(now);
+    const directory = join(f.directory, preMigrationDirectory),
+      copy = join(directory, "schema-14-to-15.sqlite");
+    mkdirSync(directory);
+    writeFileSync(copy, "");
+    utimesSync(copy, 0, 0);
+    pragma.mock.resetCalls();
+    f.store.cleanup(now - 3600000);
+    assert.ok(!existsSync(copy));
+    assert.ok(
+      pragma.mock.calls.some((call) => call.arguments[0] === "freelist_count"),
+    );
+  } finally {
     f.destroy();
   }
 });

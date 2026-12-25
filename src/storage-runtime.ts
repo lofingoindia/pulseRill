@@ -303,9 +303,11 @@ export async function createStorageRuntime(
     uploadFreeBytes: 65536,
     active: 8,
     // Answers their callers are still reading. They hold no slot, but the
-    // storage owner keeps in memory what the sockets have not taken. Past
-    // this size in all, the oldest is cut off.
+    // storage owner keeps each whole until its last byte is sent. Past this
+    // size in all, the oldest is cut off. The part of one that counts is
+    // limited, so eight of any size can be read at once with others beside.
     unreadBytes: 128 * 1024 ** 2,
+    unreadAnswerBytes: 12 * 1024 ** 2,
     // Running OTLP exports. One can take a few hundred milliseconds (chunked,
     // see otlp.ts) and holds up to HM_MAX_OTLP_DECODED_BYTES inflated, so
     // they never take every slot and their inflated bodies stay bounded.
@@ -666,7 +668,10 @@ export async function createStorageRuntime(
         // A stream has caps of its own, and stopping does not wait for it.
         if (stream) answering.delete(item);
         else {
-          const bytes = Number(response.headers["content-length"] ?? 0);
+          const bytes = Math.min(
+            Number(response.headers["content-length"] ?? 0),
+            limits.unreadAnswerBytes,
+          );
           unread.set(item, bytes);
           unreadBytes += bytes;
           response.once("close", () => forget(item));

@@ -46,7 +46,9 @@ export async function mountConsole(
     },
   });
   // More than one socket buffers: a slow reader gets the end of it late.
-  app.get("/fixture/large", { config: { pulserill: true } }, async () => "x".repeat(8 * 1024 ** 2));
+  app.get("/fixture/large", { config: { pulserill: true } }, async (request) =>
+    "x".repeat(Number((request.query as { mib?: string }).mib ?? 8) * 1024 ** 2),
+  );
   app.post("/fixture/exit-soon", { config: { pulserill: true } }, async () => {
     await pause(150);
     process.exit(2);

@@ -399,9 +399,9 @@ test("stopping lets a slow reader have the rest of an answer the storage owner h
 test("callers that read large answers slowly hold no storage slot and get them whole; past the bound only the oldest is cut off", async () => {
   const r = await mounted();
   const agent = new Agent({ maxSockets: Infinity });
-  /** The start of an 8 MiB answer; the rest arrives when it is read. */
-  const open = async () => {
-    const request = httpRequest(r.endpoint + "/fixture/large", { agent });
+  /** The start of an answer; the rest arrives when it is read. */
+  const open = async (mib = 8) => {
+    const request = httpRequest(r.endpoint + "/fixture/large?mib=" + mib, { agent });
     request.end();
     return ((await once(request, "response")) as [IncomingMessage])[0];
   };
@@ -417,6 +417,12 @@ test("callers that read large answers slowly hold no storage slot and get them w
   const answer = 8 * 1024 ** 2;
   try {
     const { active, unreadBytes } = r.runtime.limits;
+    // As many as there are slots, whatever their size.
+    const largest = [];
+    while (largest.length < active) largest.push(await open(24));
+    assert.ok(active * 24 * 1024 ** 2 > unreadBytes);
+    assert.equal((await fetch(r.endpoint + "/readyz")).status, 200);
+    assert.deepEqual(await Promise.all(largest.map(read)), Array(active).fill(3 * answer));
     const answers = [];
     while (answers.length <= active) answers.push(await open());
     assert.equal((await r.runtime.snapshot()).execution.active, 0);

@@ -2,6 +2,8 @@
 
 One `MonitorClient` per process, created once at startup. Each request then gets a `server` span (OpenTelemetry HTTP conventions: `http.route`, `http.request.method`, `http.response.status_code`, `url.path`, `url.scheme`) and the `http.requests`, `http.errors`, `http.duration`, `http.timeouts` and `http.active` metrics. Spans started inside the handler (`span`, `operation`, `fetch`, queue adapters) are its children.
 
+Where you create the client, also report the process's health at once and then every 60 seconds, as in [Next.js](#nextjs) below and in the [quickstart](quickstart.md#4-add-the-sdk-to-your-app). Requests alone do not make a service Healthy, and one heartbeat alone turns Unknown after about two minutes.
+
 ## Express (4 and 5)
 
 ```ts
@@ -67,7 +69,14 @@ Create the client once per server process and keep it on `globalThis`: Next.js c
 // lib/monitor.ts
 import { MonitorClient } from "@pulserill/sdk";
 const shared = globalThis as { pulserill?: MonitorClient };
-export const monitor = (shared.pulserill ??= new MonitorClient({ /* ... */ }));
+export const monitor = (shared.pulserill ??= start());
+function start() {
+  const monitor = new MonitorClient({ /* ... */ });
+  const report = () => monitor.heartbeat("Healthy", "process_alive");
+  report();
+  setInterval(report, 60000).unref();
+  return monitor;
+}
 ```
 
 Route handlers (`app/**/route.ts`) are one line each. The route is the file's path; `request()` passes Next.js's `{ params }` through and accepts `NextRequest` and synchronous handlers. Type the handler's arguments, as Next.js checks the exported handler's type:

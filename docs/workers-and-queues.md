@@ -8,11 +8,16 @@ The monitor never chooses, replaces, claims, retries or executes a queue. A gene
 await monitor.operation("worker.run", "worker", () => existingProcessJob(job), {
   stage: "email",
 });
-monitor.workerSnapshot({ backlog, oldestDueSeconds, lastSuccess }, "email");
-monitor.heartbeat(
-  backlog === 0 ? "Idle" : "Healthy",
-  backlog === 0 ? "worker_idle" : "worker_active",
-);
+const report = () => {
+  const { backlog, oldestDueSeconds, lastSuccess } = existingProgress();
+  monitor.workerSnapshot({ backlog, oldestDueSeconds, lastSuccess }, "email");
+  monitor.heartbeat(
+    backlog === 0 ? "Idle" : "Healthy",
+    backlog === 0 ? "worker_idle" : "worker_active",
+  );
+};
+report();
+setInterval(report, 60000).unref();
 ```
 
 Each `operation(..., "worker", ...)` run starts its own trace, sampled on its own, even when the timer or request that scheduled it is still in a span; the scheduling trace is kept as the `pulserill.link.trace_id` attribute. Register each stage and metric family. A zero backlog with fresh successful observation is Idle; no heartbeat is Unknown, so repeat it every 60 seconds, also while no job runs; an old last-success or overdue backlog is Degraded. The source's normal schedule determines expected cadence. Side-effecting scheduled-work endpoints are **never** used as probes. The application's scheduler retains all existing locks, transactions, idempotency, fairness and tenant verification, while timers record safe stage outcomes in memory.

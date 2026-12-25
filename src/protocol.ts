@@ -694,8 +694,22 @@ function redactValue(key: string, value: AttributeValue): AttributeValue {
   const query =
     key === "http.target" || key === "url.path" ? value.indexOf("?") : -1;
   return query >= 0
-    ? value.slice(0, query + 1) + redactQuery(value.slice(query + 1))
+    ? `${redactText(value.slice(0, query))}?${redactQuery(value.slice(query + 1))}`
     : redactText(value);
+}
+/**
+ * An attribute's value as stored: secrets redacted, then long strings cut. A
+ * secret across the cut would lose the part that identifies it.
+ */
+export function storedValue(key: string, raw: AttributeValue): AttributeValue {
+  const value = redactValue(key, raw);
+  return typeof value === "string"
+    ? truncate(value, traceLimitsV2.attributeValueLength)
+    : Array.isArray(value) && typeof value[0] === "string"
+      ? (value as string[]).map((item) =>
+          truncate(item, traceLimitsV2.attributeValueLength),
+        )
+      : value;
 }
 /**
  * Keep the first 128 attributes, redact secrets and cut long strings; returns
@@ -705,19 +719,12 @@ export function normalizeAttributes(attributes: Attributes = {}) {
   const entries = Object.entries(attributes);
   // fromEntries defines own properties, so a "__proto__" key stays plain data.
   const kept: Attributes = Object.fromEntries(
-    entries.slice(0, traceLimitsV2.attributes).map(([key, raw]) => {
-      const value = redactValue(key, raw);
-      return [
+    entries
+      .slice(0, traceLimitsV2.attributes)
+      .map(([key, value]) => [
         truncate(redactText(key), traceSafetyCapsV2.attributeKeyLength),
-        typeof value === "string"
-          ? truncate(value, traceLimitsV2.attributeValueLength)
-          : Array.isArray(value) && typeof value[0] === "string"
-            ? (value as string[]).map((item) =>
-                truncate(item, traceLimitsV2.attributeValueLength),
-              )
-            : value,
-      ];
-    }),
+        storedValue(key, value),
+      ]),
   );
   return {
     attributes: kept,

@@ -129,7 +129,7 @@ function validSpan(
       !Object.hasOwn(attributes, key) &&
       Object.keys(attributes).length < 128
     )
-      attributes[key] = value.slice(0, 2048);
+      attributes[key] = value;
   });
   return spanV2Schema.safeParse(span).data ?? null;
 }

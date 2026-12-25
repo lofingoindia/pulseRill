@@ -1193,6 +1193,10 @@ test("secrets are redacted before storage, for OTLP and protocol v2 spans alike"
     "process.command_args": ["node", "app.js", "--db-password=[REDACTED]", "--port=3000"],
     "db.connection_string": "postgres://[REDACTED]@db.example:5432/orders?sslmode=require",
   });
+  // A target may be a whole URL (a proxy request).
+  assert.deepEqual(normalizeAttributes({ "http.target": "http://u:p@h.example/p?token=1&q=2" }).attributes, {
+    "http.target": "http://[REDACTED]@h.example/p?token=[REDACTED]&q=2",
+  });
   assert.equal(
     redactUrls("GET https://a:b@x.example/y?token=t and ftp://c@d.example/?k=v"),
     "GET https://[REDACTED]@x.example/y?token=[REDACTED] and ftp://[REDACTED]@d.example/?k=v",
@@ -1320,6 +1324,105 @@ test("#29: secrets in span and event names, attribute keys, JSON members, spaced
     assert.match(resource, /\["node","--token","\[REDACTED\]","--verbose","--port","3000"\]/);
   } finally {
     await c.close();
+  }
+});
+
+test("a secret that crosses the stored length is redacted before the cut, in every OTLP field and encoding", async () => {
+  const c = await collector();
+  // The secret starts 20 characters before the cut and may be far longer.
+  const across = (limit: number, secret: string, after = "") =>
+    "word ".repeat(limit).slice(0, limit - 20) + secret + after;
+  const password = (length: number) => `x://u:S3CRET${"s".repeat(length)}@db`;
+  const value = (length: number) => across(2048, password(length), " tail");
+  const list = (key: string, values: object[]) => ({ key, value: { kvlistValue: { values } } });
+  try {
+    for (const encoding of encodings) {
+      const now = Date.now();
+      const id = traceId();
+      const response = await c.post(
+        encode(
+          {
+            resourceSpans: [
+              {
+                resource: { attributes: attrs({ ...scopeResource, "service.name": "api", note: value(40) }) },
+                scopeSpans: [
+                  {
+                    scope: { name: value(41), version: value(42) },
+                    spans: [
+                      otlpSpan(now, {
+                        traceId: id,
+                        name: across(512, password(43)),
+                        status: { code: 2, message: across(256, password(44)) },
+                        attributes: [
+                          ...attrs({
+                            // Longer than anything kept around the cut could show.
+                            "db.query.text": value(100000),
+                            jwt: across(2048, `eyJ${"h".repeat(70000)}.S3CRET.${"g".repeat(43)}`),
+                            "http.target": across(2048, `/${password(45)}/p?token=S3CRET`),
+                            "url.query": across(2048, "&token=S3CRETS3CRETS3CRET"),
+                            many: ["short", value(46)],
+                            "process.command_args": ["--password", `S3CRET${"s".repeat(3000)}`],
+                            mixed: [1, value(47)],
+                          }),
+                          list("inside", attrs({ text: value(48) })),
+                          list("json", attrs({ note: "n".repeat(2020), password: `S3CRET${"s".repeat(3000)}` })),
+                          list("key", [{ key: value(49), value: { intValue: "1" } }]),
+                        ],
+                        events: [
+                          { timeUnixNano: nanos(now - 20), name: across(256, password(50)), attributes: attrs({ e: value(51) }) },
+                        ],
+                        links: [{ traceId: traceId(), spanId: spanId(), attributes: attrs({ l: value(52) }) }],
+                      }),
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+          encoding,
+        ),
+        encoding,
+      );
+      assert.equal(response.statusCode, 200);
+      const { data } = (await c.read(`/v1/traces/${id}`)).body;
+      const [span] = data.spans;
+      const text = JSON.stringify(data);
+      assert.equal(text.includes("S3CRET"), false, `${encoding}: ${text.match(/.{80}S3CRET.{20}/)?.[0]}`);
+      // The text before the secret is kept, and the text after it when it fits.
+      const stored = "word ".repeat(2048).slice(0, 2028) + "x://[REDACTED]@db tail";
+      assert.equal(span.otel.attributes["db.query.text"], stored.slice(0, 2048));
+      assert.equal(span.otel.attributes["otel.scope.name"], stored.slice(0, 2048));
+      assert.equal(span.name, "word ".repeat(512).slice(0, 492) + "x://[REDACTED]@db");
+    }
+  } finally {
+    await c.close();
+  }
+});
+
+test("texts as long as a whole request are decoded in bounded time, whatever they contain", () => {
+  const size = 4194304;
+  for (const [name, stringValue] of Object.entries({
+    token: "eyJ" + "a".repeat(size),
+    bearer: "Bearer " + "a".repeat(size),
+    scheme: "a".repeat(size) + "://",
+    // Six characters each in JSON text.
+    controls: "\0".repeat(size),
+  })) {
+    const text = { stringValue };
+    const source = {
+      ...otlpSpan(Date.now()),
+      name: stringValue,
+      attributes: [
+        { key: "text", value: text },
+        { key: "list", value: { kvlistValue: { values: [{ key: "text", value: text }] } } },
+        { key: "key", value: { kvlistValue: { values: [{ key: stringValue, value: text }] } } },
+      ],
+    };
+    const start = process.cpuUsage();
+    const span = decodeOtlpSpan("json", source);
+    const { user, system } = process.cpuUsage(start);
+    assert.ok((span?.attributes as Record<string, string>).text.length <= 2048);
+    assert.ok(user + system < 5e6, `${name}: ${user + system} microseconds of CPU`);
   }
 });
 

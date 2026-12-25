@@ -19,6 +19,8 @@
 // invalid so its spans can be rejected one by one; only a request whose
 // framing is broken throws OtlpDecodeError (HTTP 400).
 import {
+  redactText,
+  storedValue,
   traceLimitsV2,
   traceSafetyCapsV2,
   truncate,
@@ -40,6 +42,7 @@ export type OtlpWireSpan = Record<string, unknown> | null;
  * itself could not be decoded; then every span of it is rejected.
  */
 export type OtlpScope = {
+  /** Name and version, at most as long as the attributes they become. */
   name?: string;
   version?: string;
   valid: boolean;
@@ -66,6 +69,14 @@ const statusCodes = ["unset", "ok", "error"];
 const kindName = (value: number) => spanKinds[value] ?? "invalid";
 const statusName = (value: number) => statusCodes[value] ?? "invalid";
 const maxCount = 4294967295;
+
+/**
+ * A text over its limit, cut. Its secrets are redacted first: one across the
+ * cut would lose the part that identifies it. A text within its limit is
+ * redacted when the span is stored (normalizeSpanV2).
+ */
+const shorten = (text: string, length: number) =>
+  text.length > length ? truncate(redactText(text), length) : text;
 
 /** Collects one attribute map under the v2 limits. */
 class AttributeMap {
@@ -105,24 +116,34 @@ function int64Value(value: bigint): Plain {
 function doubleValue(value: number): Plain {
   return Number.isFinite(value) ? value : String(value);
 }
+const isLong = (value: Plain) =>
+  typeof value === "string" && value.length > traceLimitsV2.attributeValueLength;
+/**
+ * The JSON text of a list. Its long strings are shortened first: escapes make
+ * them up to six times longer, more than one match of redactText may cover.
+ */
+const jsonText = (value: Plain) =>
+  JSON.stringify(value, (_key, item) =>
+    typeof item === "string" ? shorten(item, traceLimitsV2.attributeValueLength) : item,
+  );
 /**
  * The v2 attribute value of a decoded AnyValue: primitives and homogeneous
  * primitive arrays as they are; any other array, a key-value list or bytes
- * (already base64) as their JSON text.
+ * (already base64) as their JSON text. A value over the limit is redacted and
+ * cut like normalizeAttributes does, for the same reason as in `shorten`.
  */
-function attributeValue(value: Decoded): AttributeValue | undefined {
+function attributeValue(key: string, value: Decoded): AttributeValue | undefined {
   if (value === drop) return undefined;
-  const cut = (text: string) => truncate(text, traceLimitsV2.attributeValueLength);
-  if (!Array.isArray(value))
-    return typeof value === "object"
-      ? cut(JSON.stringify(value))
-      : typeof value === "string"
-        ? cut(value)
-        : value;
-  const type = typeof value[0];
-  if (value.length === 0 || (type !== "object" && value.every((item) => typeof item === type)))
-    return (type === "string" ? (value as string[]).map(cut) : value) as AttributeValue;
-  return cut(JSON.stringify(value));
+  const list = Array.isArray(value),
+    type = list ? typeof value[0] : "object";
+  const kept =
+    typeof value !== "object" ||
+    (list && type !== "object" && value.every((item) => typeof item === type))
+      ? (value as AttributeValue)
+      : jsonText(value);
+  return (Array.isArray(kept) ? kept.some(isLong) : isLong(kept))
+    ? storedValue(key, kept)
+    : kept;
 }
 
 // ---------------------------------------------------------------------------
@@ -160,7 +181,12 @@ function protoAnyValue(r: ProtoReader, depth: number): Decoded {
       case 7: {
         r.expect(wire, 2);
         const { start, end } = r.bytes();
-        value = r.buf.toString("base64", start, end);
+        // No more than is kept: base64 has no secret to find past the cut.
+        value = r.buf.toString(
+          "base64",
+          start,
+          Math.min(end, start + traceLimitsV2.attributeValueLength),
+        );
         break;
       }
       default:
@@ -217,7 +243,7 @@ function protoAttribute(r: ProtoReader, map: AttributeMap) {
     return;
   }
   const { key, value } = protoKeyValue(r, 0);
-  map.add(key, attributeValue(value));
+  map.add(key, attributeValue(key, value));
 }
 const hex = (r: ProtoReader) => {
   const { start, end } = r.bytes();
@@ -250,7 +276,7 @@ function protoEvent(r: ProtoReader) {
     else r.skip(wire);
   }
   return {
-    name: truncate(name, traceSafetyCapsV2.eventNameLength),
+    name: shorten(name, traceSafetyCapsV2.eventNameLength),
     time: millis(time),
     attributes: attributes.object(),
     droppedAttributesCount: Math.min(maxCount, dropped + attributes.dropped),
@@ -420,14 +446,14 @@ function wireSpan(s: {
     ...(s.parentId ? { parentId: s.parentId } : {}),
     ...(s.traceState ? { traceState: s.traceState } : {}),
     // Over-long names and messages are cut (like attribute values), not rejected.
-    name: truncate(s.name, traceSafetyCapsV2.nameLength),
+    name: shorten(s.name, traceSafetyCapsV2.nameLength),
     kind: kindName(s.kind),
     start: millis(s.start),
     // Exact nanosecond difference; negative (end before start) fails the schema.
     durationMs: Number(s.end - s.start) / 1e6,
     status:
       s.status?.message && code === "error"
-        ? { code, message: truncate(s.status.message, traceLimitsV2.statusMessageLength) }
+        ? { code, message: shorten(s.status.message, traceLimitsV2.statusMessageLength) }
         : { code },
     attributes: s.attributes.object(),
     events: s.events,
@@ -449,8 +475,9 @@ function protoScopeSpans(r: ProtoReader, scan: OtlpScan, maxSpans: number): Otlp
           const tag = inner.tag();
           if (tag.field === 1 || tag.field === 2) {
             inner.expect(tag.wire, 2);
-            if (tag.field === 1) scope.name = inner.string();
-            else scope.version = inner.string();
+            const text = shorten(inner.string(), traceLimitsV2.attributeValueLength);
+            if (tag.field === 1) scope.name = text;
+            else scope.version = text;
           } else inner.skip(tag.wire); // scope attributes are not stored
         }
       } catch (error) {
@@ -617,7 +644,8 @@ function jsonAttributes(value: unknown, map: AttributeMap) {
       continue;
     }
     const kv = jsonObject(item);
-    map.add(jsonString(kv.key), attributeValue(jsonAnyValue(kv.value, 0)));
+    const key = jsonString(kv.key);
+    map.add(key, attributeValue(key, jsonAnyValue(kv.value, 0)));
   }
 }
 function jsonSpan(value: unknown): Record<string, unknown> {
@@ -633,7 +661,7 @@ function jsonSpan(value: unknown): Record<string, unknown> {
     const map = new AttributeMap();
     jsonAttributes(e.attributes, map);
     events.push({
-      name: truncate(jsonString(e.name), traceSafetyCapsV2.eventNameLength),
+      name: shorten(jsonString(e.name), traceSafetyCapsV2.eventNameLength),
       time: millis(jsonNanos(e.timeUnixNano)),
       attributes: map.object(),
       droppedAttributesCount: Math.min(maxCount, jsonCount(e.droppedAttributesCount) + map.dropped),
@@ -713,8 +741,8 @@ function scanJson(body: Buffer, maxSpans: number): OtlpScan {
       const scope: OtlpScope = { valid: true, spans: spans.slice(0, kept) };
       try {
         const sc = jsonObject(ss.scope);
-        scope.name = jsonString(sc.name);
-        scope.version = jsonString(sc.version);
+        scope.name = shorten(jsonString(sc.name), traceLimitsV2.attributeValueLength);
+        scope.version = shorten(jsonString(sc.version), traceLimitsV2.attributeValueLength);
       } catch (error) {
         if (!(error instanceof OtlpDecodeError)) throw error;
         scope.valid = false;

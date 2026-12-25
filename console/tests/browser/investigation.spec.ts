@@ -507,14 +507,19 @@ test("investigation: the Overview lists problems first and stays put while it lo
     Object.assign(window, { __moved: moved });
   });
   // The answers come one by one, the ones that change the layout last.
-  const waiting = new Map<string, (() => void)[]>();
+  const answers = ["requests", "overview", "incidents-recent", "availability"],
+    waiting = new Map<string, (() => void)[]>();
+  const nameOf = (address: string) => {
+    const url = new URL(address);
+    return url.searchParams.get("metric") === "http.requests"
+      ? "requests"
+      : url.pathname.split("/").at(-1)! +
+          (url.searchParams.get("limit") === "6" ? "-recent" : "");
+  };
   await page.route("**/console/api/**", async (route) => {
-    const url = new URL(route.request().url()),
-      name =
-        url.pathname.split("/").at(-1)! +
-        (url.searchParams.get("limit") === "6" ? "-recent" : "");
+    const name = nameOf(route.request().url());
     await new Promise<void>((resolve) => {
-      if (["overview", "incidents-recent", "availability"].includes(name))
+      if (answers.includes(name))
         waiting.set(name, [...(waiting.get(name) ?? []), resolve]);
       else resolve();
     });
@@ -535,27 +540,27 @@ test("investigation: the Overview lists problems first and stays put while it lo
         requests = page
           .locator(".kpi")
           .filter({ has: page.getByText("Requests", { exact: true }) });
-      await expect(requests.locator("strong")).toHaveText("120");
+      await expect(requests.getByText("Loading…")).toBeVisible();
       await expect(page.getByText("Loading current health…")).toBeVisible();
-      const place = await top(kpis);
-      for (const name of ["overview", "incidents-recent", "availability"]) {
+      const place = await top(kpis),
+        below = await top(page.locator(".overview-grid"));
+      for (const name of answers) {
         await expect
           .poll(() => waiting.get(name)?.length ?? 0)
           .toBeGreaterThan(0);
         // Nothing is shown below a table of unknown length.
         await expect(charts).toHaveCount(name === "availability" ? 1 : 0);
         const answered = page.waitForResponse(
-          (response) =>
-            new URL(response.url()).pathname.endsWith(
-              name.replace("-recent", ""),
-            ) &&
-            (name !== "incidents-recent" || response.url().includes("limit=6")),
+          (response) => nameOf(response.url()) === name,
         );
         waiting
           .get(name)!
           .splice(0)
           .forEach((go) => go());
         await answered;
+        // The history starts inside the range, which the card says.
+        if (name === "requests")
+          await expect(requests).toContainText(/^Requests120.*Recorded since /);
         if (name === "incidents-recent")
           await expect(page.locator(".service-link")).toHaveCount(10);
       }
@@ -563,6 +568,7 @@ test("investigation: the Overview lists problems first and stays put while it lo
       await expect(page.locator(".status-strip").first()).toBeVisible();
       await expect(charts.locator("canvas")).toHaveCount(3);
       expect(await top(kpis)).toBe(place);
+      expect(await top(page.locator(".overview-grid"))).toBe(below);
       expect(
         await page.evaluate(() =>
           (window as unknown as { __moved: number[] }).__moved.reduce(

@@ -280,7 +280,11 @@ export default function OverviewPage() {
                 ? `${num(perMinute(requests.value?.data))} per minute`
                 : "No requests in this range")}
           </small>
-          {covered && <small className="covered">Recorded {covered}</small>}
+          <small className="covered">
+            {covered
+              ? `Recorded ${covered}`
+              : volume != null && "In the selected range"}
+          </small>
         </div>
         <div className={`kpi ${errorCard}`}>
           <span>Error rate</span>

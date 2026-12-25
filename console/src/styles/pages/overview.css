@@ -87,7 +87,9 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* Its place is kept while it loads, or it would push the page down. */
   .kpi > small.covered {
+    min-height: 1lh;
     white-space: normal;
   }
   .kpi.bad > strong {
@@ -332,6 +334,10 @@
   }
 }
 @media (max-width: 1200px) {
+  /* The date takes a second line in a narrow card. */
+  .app-shell .overview-page .kpi > small.covered {
+    min-height: 2lh;
+  }
   .app-shell .overview-page .overview-grid {
     grid-template-columns: minmax(0, 1fr);
   }

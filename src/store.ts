@@ -3383,6 +3383,19 @@ export class Store {
           422,
           "aggregation_requires_counter_or_histogram",
         );
+      const byRoute = query.aggregate === "route",
+        slot = `bucket/${query.resolution}`;
+      // Counted first, from the index alone: a chart tries resolutions until
+      // its points fit, and the sums below read every row.
+      if (
+        !byRoute &&
+        this.one<{ points: number }>(
+          `SELECT COUNT(*) AS points FROM (SELECT DISTINCT service,${slot} FROM rollups WHERE ${where.join(" AND ")} LIMIT ?)`,
+          ...params,
+          query.limit + 1,
+        )!.points > query.limit
+      )
+        throw new MonitorError(413, "query_series_too_large");
       const boundaries = this.metricBuckets(
         { ...query, service: query.service ?? "" },
         query.metric,
@@ -3391,16 +3404,13 @@ export class Store {
         { length: boundaries.length + 1 },
         (_, i) => `SUM(COALESCE(json_extract(buckets,'$[${i}]'),0))`,
       ).join(",");
-      const byRoute = query.aggregate === "route";
       const labelProjection = byRoute
         ? "json_object('route',COALESCE(json_extract(labels,'$.route'),''))"
         : "'{}'";
       const bucketProjection = byRoute
         ? String(query.from)
-        : `(bucket/${query.resolution})*${query.resolution}`;
-      const grouping = byRoute
-        ? "json_extract(labels,'$.route')"
-        : `(bucket/${query.resolution})`;
+        : `(${slot})*${query.resolution}`;
+      const grouping = byRoute ? "json_extract(labels,'$.route')" : slot;
       const selectedLabels = Object.fromEntries(
         labelKeys
           .filter(

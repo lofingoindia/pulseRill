@@ -150,14 +150,15 @@ export default function OverviewPage() {
     );
   // Services and incidents appear together: on a phone one is above the other.
   // But the services do not wait long for incidents that are over.
-  const answered = Boolean(overview.url),
+  const complete = Boolean(recentIncidents.url),
+    waiting = Boolean(overview.url) && !complete,
     [waited, setWaited] = useState(false);
   useEffect(() => {
-    if (!answered) return;
+    if (!waiting) return;
     const timer = setTimeout(() => setWaited(true), 1000);
     return () => clearTimeout(timer);
-  }, [answered]);
-  const settled = answered && (waited || Boolean(recentIncidents.url)),
+  }, [waiting]);
+  const settled = Boolean(overview.url) && (complete || waited),
     board = {
       ...overview,
       loading: overview.loading || !settled,

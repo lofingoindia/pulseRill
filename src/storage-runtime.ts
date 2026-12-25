@@ -253,6 +253,10 @@ export async function createStorageRuntime(
     ),
     {
       workerData: { ...options, config, secret } satisfies StorageWorkerOptions,
+      // Large packets would grow the space for new objects to more than 100 MB
+      // that then stay in use. Kept small, it costs about a tenth more CPU.
+      // The rest of the heap keeps the limit Node gives it.
+      resourceLimits: { maxYoungGenerationSizeMb: 6 },
       // Not the --import and --require options of the main thread. The header
       // limit is the public listener's doubled, so whatever that accepts plus
       // the headers added in dispatch() fits the private listener too.

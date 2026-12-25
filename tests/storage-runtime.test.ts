@@ -5,6 +5,7 @@ import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { Agent, request as httpRequest, type IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
+import { Worker } from "node:worker_threads";
 import { fixture, metricBatch } from "./fixture.js";
 import { createStorageRuntime } from "../src/storage-runtime.js";
 import { Store } from "../src/store.js";
@@ -279,6 +280,21 @@ test("a request past the storage queue's limit is refused at once with 503 stora
     assert.equal(replies.filter((reply) => reply.status === 200).length, active);
     // The queue is free again once the held requests are done.
     assert.equal((await r.call("GET", "/fixture/hold")).status, 200);
+  } finally {
+    await r.close();
+  }
+});
+
+test("the storage worker's space for new objects is small, and the rest of its heap has Node's own limit", async () => {
+  const r = await mounted();
+  try {
+    const plain = new Worker(
+      'const { parentPort, resourceLimits } = require("node:worker_threads"); parentPort.postMessage(resourceLimits);',
+      { eval: true },
+    );
+    const [usual] = await once(plain, "message");
+    const own = await (await fetch(r.endpoint + "/fixture/memory")).json();
+    assert.deepEqual(own, { ...usual, maxYoungGenerationSizeMb: 6 });
   } finally {
     await r.close();
   }

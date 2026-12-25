@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type { Store } from "../src/store.js";
 import { metricsSchema } from "../src/protocol.js";
 import { setTimeout as pause } from "node:timers/promises";
-import { parentPort } from "node:worker_threads";
+import { parentPort, resourceLimits } from "node:worker_threads";
 
 // Only the owned test explicitly loads this module. No production fault route.
 export async function mountConsole(
@@ -18,6 +18,7 @@ export async function mountConsole(
       forwarded: request.headers["x-forwarded-for"],
     }),
   );
+  app.get("/fixture/memory", { config: { pulserill: true } }, async () => resourceLimits);
   // Stands in for a console password check: it waits off the event loop, as
   // a check queued in the console's password pool does, for `ms` or until
   // the test sets `release`.

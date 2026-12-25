@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { fixture } from "./fixture.js";
 import { createMonitor } from "../src/server.js";
 import { preMigrationDirectory } from "../src/pre-migration.js";
-import type { Credential } from "../src/store.js";
+import type { Credential, Store } from "../src/store.js";
 import type { Metric, Scope } from "../src/protocol.js";
 import { buckets } from "../sdk/metrics.js";
 
@@ -331,6 +332,10 @@ test("scheduled receipt expiry keeps up with 1200 admitted batches per minute", 
   }
 });
 
+/** Any committed change, as ingest makes. */
+const write = (store: Store) =>
+  store.run("INSERT INTO metadata VALUES('test',1) ON CONFLICT(key) DO UPDATE SET value=value+1");
+
 test("maintenance and its checkpoints keep their pace after the clock was turned back", async (t) => {
   let wall = Date.now();
   t.mock.method(Date, "now", () => wall);
@@ -362,6 +367,38 @@ test("maintenance and its checkpoints keep their pace after the clock was turned
     assert.deepEqual(run(), [10, 10]);
   } finally {
     await monitor?.close();
+    f.destroy();
+  }
+});
+
+test("under pressure free pages return to the disk within a few passes, and slowly while a reader holds the WAL", (t) => {
+  const f = fixture();
+  const reader = new Database(f.store.filename, { readonly: true });
+  try {
+    const free = () => f.store.db.pragma("freelist_count", { simple: true }) as number,
+      size = () => f.store.db.pragma("page_count", { simple: true }) as number;
+    f.store.db.exec(
+      "CREATE TABLE filler(content); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000) INSERT INTO filler SELECT zeroblob(4000) FROM n; DROP TABLE filler",
+    );
+    assert.ok(free() >= 1000);
+    const use = f.store.storage.bind(f.store);
+    assert.equal(f.store.cleanup().pending, false, "without pressure they stay for reuse");
+    t.mock.method(f.store, "storage", () => ({ ...use(), pressure: "soft" as const }));
+    reader.exec("BEGIN");
+    reader.prepare("SELECT 1 FROM metadata").get();
+    write(f.store);
+    let before = free();
+    f.store.cleanup();
+    assert.equal(before - free(), 16);
+    reader.exec("ROLLBACK");
+    before = size();
+    let passes = 1;
+    while (f.store.cleanup().pending) passes++;
+    assert.equal(free(), 0);
+    assert.ok(size() < before - 950, `${before} to ${size()} pages`);
+    assert.ok(passes <= 5, String(passes));
+  } finally {
+    reader.close();
     f.destroy();
   }
 });

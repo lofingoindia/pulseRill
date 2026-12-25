@@ -3836,9 +3836,20 @@ export class Store {
       // Reusable pages are useful capacity. Reclaim physically only when enough
       // space is free or pressure requires it; never delete unexpired telemetry.
       if (due(this.nextReclaimAt, 30000) || pressure) {
-        const freePages = this.db.pragma("freelist_count", { simple: true }) as number;
-        if (freePages >= 256 || (pressure && freePages > 0))
-          this.db.pragma("incremental_vacuum(16)");
+        const free = () =>
+          this.db.pragma("freelist_count", { simple: true }) as number;
+        const freePages = free();
+        // Under pressure free pages keep new spans out, so they go quickly:
+        // 1 MiB a pass, one pass after the other until none is left. Not
+        // while a reader holds the WAL back: moving pages would only grow it.
+        const fast =
+          pressure &&
+          this.lastCheckpoint?.log === this.lastCheckpoint?.checkpointed;
+        if (freePages >= 256 || (pressure && freePages > 0)) {
+          this.db.pragma(`incremental_vacuum(${fast ? 256 : 16})`);
+          const left = free();
+          report.pending ||= fast && left > 0 && left < freePages;
+        }
         this.nextReclaimAt = now + 30000;
       }
       report.vacuumMs = performance.now() - vacuumAt;

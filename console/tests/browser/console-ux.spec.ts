@@ -956,6 +956,66 @@ test("ux: nothing the Console draws needs an inline style or anything else its s
   await expect(page.getByRole("dialog")).toBeVisible();
 });
 
+test("ux: a rise against the previous period is red for failures and latency, not for volume", async ({
+  page,
+  monitor,
+}) => {
+  const key = register(monitor, {
+    service: "api",
+    type: "api",
+    metricNames: ["http.requests", "http.errors", "http.duration"],
+  });
+  const { store } = monitor,
+    credential = store.authenticate(`Bearer ${key.token}`),
+    from = Math.floor(Date.now() / 60000) * 60000 - 3600000,
+    boot = randomUUID();
+  // The start of the previous period, and a moment in the current one.
+  for (const [index, start] of [from - 900000, from + 300000].entries())
+    store.ingestMetrics(
+      {
+        version: 1,
+        app: "restaurant",
+        environment: "production",
+        service: "api",
+        instance: "one",
+        boot,
+        sequence: index + 1,
+        start,
+        end: start + 1000,
+        metrics: [
+          { name: "http.requests", labels: {}, value: 100 * (index + 1) },
+          { name: "http.errors", labels: {}, value: 10 * (index + 1) },
+          {
+            name: "http.duration",
+            labels: {},
+            count: 10,
+            sum: 500,
+            buckets: [
+              ...Array(3 + index).fill(0),
+              10,
+              ...Array(9 - index).fill(0),
+            ],
+          },
+        ],
+      },
+      credential,
+      start + 1000,
+    );
+  await signIn(page);
+  for (const [metric, colour] of [
+    ["http.requests", "flat"],
+    ["http.errors", "worse"],
+    ["http.duration", "worse"],
+  ]) {
+    await page.goto(
+      `/performance?app=restaurant&environment=production&metric=${metric}&from=${from}&to=${from + 900000}&compare=previous`,
+    );
+    const delta = page.locator(".delta");
+    await expect(delta).toHaveText(/^\+[\d.]+% vs previous$/);
+    await expect(delta).toHaveClass(`delta ${colour}`);
+  }
+});
+
 test("ux: a chart draws the one hourly point that holds a short past range", async ({
   page,
   monitor,

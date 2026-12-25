@@ -43,6 +43,8 @@ const labelKeys = [
 ] as const;
 type Field = "p50" | "p95" | "p99";
 type Sort = "volume" | Field;
+// A rise in one of these is worse; in any other counter it is only more volume.
+const countsFailures = /(errors|timeouts|failures|failed)$/;
 /** A change; `neutral` when neither direction is better, as for a volume. */
 function Delta({
   value,
@@ -163,7 +165,7 @@ export default function PerformancePage() {
           hist ? histogramSummary(total, boundaries)[field] : total.value,
         )}
         compared={comparison ? period(comparison.current) : ""}
-        neutral={!hist}
+        neutral={!hist && !countsFailures.test(metric)}
       />
     );
   const activeFilters = Object.keys(labelFilter).length;

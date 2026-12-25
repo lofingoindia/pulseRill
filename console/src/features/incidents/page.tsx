@@ -241,7 +241,7 @@ function IncidentList() {
       <EvidenceNote title="How incidents open and resolve">
         <p>
           An incident opens after a service fails the configured number of
-          consecutive health checks, and resolves only after it recovers for the
+          consecutive health checks, and resolves after it recovers for the
           configured number of checks or its ingestion is suspended.
           Acknowledging records that someone is looking; it does not change
           health or close the incident.
@@ -249,9 +249,10 @@ function IncidentList() {
         <p>
           An incident also opens when every instance of a service stops
           reporting for about five minutes. The service may have crashed, or it
-          cannot reach the collector. For a job that runs once an hour or once a
-          day, set the expected cadence in its service settings, so the time
-          between two runs is not taken for an outage.
+          cannot reach the collector. This incident ends within minutes after
+          the service reports again without a failure. For a job that runs once
+          an hour or once a day, set the expected cadence in its service
+          settings, so the time between two runs is not taken for an outage.
         </p>
       </EvidenceNote>
     </div>
@@ -509,8 +510,8 @@ function IncidentDetail({ id }: { id: string }) {
       <EvidenceNote title="About acknowledgment">
         <Notice>
           Acknowledging records operator attention with your name and reason.
-          Only recovery observations, or suspending the service's ingestion,
-          resolve an incident.
+          An incident resolves when the service recovers or reports again, or
+          when its ingestion is suspended.
         </Notice>
       </EvidenceNote>
     </div>

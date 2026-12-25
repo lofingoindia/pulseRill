@@ -33,6 +33,7 @@ import {
   parseTracestate,
   sampledByRatio,
   TraceTrust,
+  type ExportErrorEvent,
   type MonitorOptions,
 } from "../sdk/index.js";
 import { traceStorage } from "../sdk/trace.js";
@@ -1388,4 +1389,50 @@ test("maxTracesPerSecond is validated with a clear error", () => {
     );
   for (const value of [1, 1000000, Infinity])
     void capture("api", { maxTracesPerSecond: value }).client.shutdown();
+});
+
+test("a span keeps any non-empty name, cut at 512 characters", async () => {
+  const { client, spans } = capture("api");
+  const names = ["load user", "GET /users/:id", "SELECT shop.orders", "\u00fcn\u00efcode \u2713", "x".repeat(600)];
+  try {
+    for (const name of names) {
+      await client.span(name, "internal", async () => {});
+      client.spanSync(name, "internal", () => {});
+      await client.span("parent", "server", async () => client.beginOperation(name, "db")("success"));
+    }
+    await client.flush();
+    const stored = names.map((name) => name.slice(0, 512));
+    const named = (kind: string) => spans.filter((span) => span.kind === kind).map((span) => span.name);
+    assert.deepEqual(named("internal"), stored.flatMap((name) => [name, name]));
+    assert.deepEqual(named("client"), stored);
+  } finally {
+    await client.shutdown();
+  }
+});
+
+test("a span without a name or with an unknown kind runs its work, is counted and reported once", async (t) => {
+  const events: ExportErrorEvent[] = [];
+  const warnings: unknown[] = [];
+  t.mock.method(process, "emitWarning", (message: string, options: { code: string }) =>
+    warnings.push([options.code, message]),
+  );
+  const heard = capture("api", { onError: (event) => void events.push(event) });
+  const quiet = capture("api");
+  try {
+    for (const { client, spans } of [heard, quiet]) {
+      assert.equal(await client.span("", "internal", async () => 1), 1);
+      assert.equal(await client.span(undefined as never, "internal", async () => 2), 2);
+      assert.equal(await client.span("load", "INTERNAL" as never, async () => 3), 3);
+      assert.equal(client.spanSync("", "internal", () => 4), 4);
+      await client.flush();
+      assert.deepEqual(spans, []);
+      assert.equal(client.stats().droppedSpans.invalid, 4);
+      assert.equal(client.stats().dropped, 4);
+    }
+    assert.deepEqual(events.map(({ kind, code }) => [kind, code]), [["rejected", "span_refused"]]);
+    assert.deepEqual(warnings, [["PULSERILL_SDK_SPAN", events[0].message]]);
+  } finally {
+    await heard.client.shutdown();
+    await quiet.client.shutdown();
+  }
 });

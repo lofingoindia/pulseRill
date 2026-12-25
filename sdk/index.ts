@@ -293,7 +293,8 @@ type Packet = {
 /**
  * Why a recorded span was not delivered. `buffer_full` and `queue_full`: spans
  * came faster than export carried them; `too_large`: past the packet limit;
- * `too_long`: past one hour; `invalid`: an attribute could not be read;
+ * `too_long`: past one hour; `invalid`: an attribute could not be read, or the
+ * span had an empty name or an unknown kind;
  * `rejected`: the collector refused its whole packet; `expired`: its packet
  * ran out of attempts or time; `stopped`: it ended after shutdown began.
  */
@@ -387,14 +388,6 @@ const metricRejectReasons = new Set([
   "custom_series_limit",
   "series_limit",
 ]);
-/** Names that passed `safeCode`: instrumentation reuses a handful of constants. */
-const validCodes = new Set<string>();
-function validCode(name: string) {
-  if (validCodes.has(name)) return true;
-  if (!safeCode.test(name)) return false;
-  if (typeof name === "string" && validCodes.size < 1000) validCodes.add(name);
-  return true;
-}
 const credential = /^hm_[a-f0-9]{24}\.[A-Za-z0-9_-]{43}$/;
 const credentialRule =
   'token must be "hm_", 24 lowercase hex characters, "." and 43 base64url characters';
@@ -509,6 +502,8 @@ const failedFlushPauseMs = 1000;
  * fallback (no `url.path`, failing closed; the route label `unmatched`); nothing was dropped.
  * `rejected` with code `metric_refused` (once per metric) means `record()` got
  * an unknown metric or a label that is not allowed: that sample was dropped.
+ * `rejected` with code `span_refused` (once per client) means a span with an
+ * empty name or an unknown kind was not recorded; its work ran as usual.
  * `rejected` with code `queue_full` (once per client) means the export queue
  * or span buffer filled up and telemetry was dropped; see `stats()`.
  */
@@ -523,7 +518,7 @@ export type ExportErrorEvent = {
    * (at most 16). Add each to the service registration to have it stored.
    */
   rejectedLabels?: { metric: string; label: string; value: string | null }[];
-  /** `route_limit`, `callback_failed`, `metric_refused` and `queue_full` only: what happened, in words. */
+  /** `route_limit`, `callback_failed`, `metric_refused`, `span_refused` and `queue_full` only: what happened, in words. */
   message?: string;
 };
 // eslint-disable-next-line no-control-regex
@@ -693,6 +688,7 @@ export class MonitorClient {
     stopped: 0,
   };
   private warnedQueueFull = false;
+  private warnedSpanRefused = false;
   private readonly ordinaryCeiling: number;
   private readonly diagnosticCeiling: number;
   private readonly maxDiagnosticSeconds: number;
@@ -1376,6 +1372,11 @@ export class MonitorClient {
       return true;
     }
   }
+  /**
+   * Runs `work` inside a span and returns its result. `name` is any non-empty
+   * text (cut at 512 characters): keep it low-cardinality, such as
+   * `load user`, and put ids in attributes.
+   */
   async span<T>(
     name: string,
     kind: TraceSpan["kind"],
@@ -1396,8 +1397,7 @@ export class MonitorClient {
     fresh: boolean,
     facts?: SpanFacts,
   ): Promise<T> {
-    if (this.stopped || !validCode(name) || !spanKinds.has(kind))
-      return work();
+    if (this.stopped || !this.validSpan(name, kind)) return work();
     const stored = traceStorage.getStore();
     // A finished span's context can linger in timers and listeners created
     // inside it; it is never a parent again.
@@ -1608,7 +1608,7 @@ export class MonitorClient {
           spanId: context?.spanId ?? spanId(),
           parentId: context?.parentId,
           link: context?.link ?? message?.traceId ?? options.link,
-          name,
+          name: name.slice(0, maxV2Name),
           kind,
           start,
           durationMs,
@@ -1647,6 +1647,22 @@ export class MonitorClient {
         });
       }
     }
+  }
+  /** Whether a span can be recorded: any name but an empty one, and a known kind. Counts and reports a refusal. */
+  private validSpan(name: unknown, kind: TraceSpan["kind"]) {
+    if (typeof name === "string" && name && spanKinds.has(kind)) return true;
+    this.dropped++;
+    this.droppedSpans.invalid++;
+    if (!this.warnedSpanRefused) {
+      this.warnedSpanRefused = true;
+      this.notice(
+        "span_refused",
+        `PulseRill did not record a span: its name must be a non-empty string and its kind one of ${[...spanKinds].join(", ")}. ` +
+          "The work itself ran as usual. Later refusals are only counted, in stats().droppedSpans.invalid.",
+        "PULSERILL_SDK_SPAN",
+      );
+    }
+    return false;
   }
   /** Shared bounded sampled/error/slow admission; unsampled success allocates no span. */
   /** `budget` is the trace slot still to claim; a span() that reserved at start passes none. */
@@ -1700,8 +1716,7 @@ export class MonitorClient {
     work: () => T,
     attributes: Labels = {},
   ): T {
-    if (this.stopped || !validCode(name) || !spanKinds.has(kind))
-      return work();
+    if (this.stopped || !this.validSpan(name, kind)) return work();
     const active = liveContext();
     const parent =
       active?.app === this.options.app &&
@@ -1787,7 +1802,7 @@ export class MonitorClient {
           traceId: context.traceId,
           spanId: context.spanId,
           parentId: context.parentId,
-          name,
+          name: name.slice(0, maxV2Name),
           kind,
           start,
           durationMs,
@@ -2191,7 +2206,7 @@ export class MonitorClient {
     const start = Date.now(),
       monotonicStart = performance.now();
     try {
-      if (!validCode(name) || (family !== "db" && family !== "redis"))
+      if (typeof name !== "string" || !name || (family !== "db" && family !== "redis"))
         throw Error("Invalid leaf operation");
       const recorders = this.operationRecorders(family, labels);
       const active = liveContext();
@@ -2249,7 +2264,7 @@ export class MonitorClient {
               traceId: parent?.traceId ?? traceId(),
               spanId: spanId(),
               parentId: parent?.spanId,
-              name,
+              name: name.slice(0, maxV2Name),
               kind: family === "db" ? "database" : "client",
               start,
               durationMs,

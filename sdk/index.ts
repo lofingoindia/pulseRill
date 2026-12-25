@@ -406,13 +406,24 @@ function integerOption(name: string, value: number, min: number, max: number) {
 const loopResolutionMs = 20;
 const emptyOperationLabels: Labels = Object.freeze({});
 const ignoreOperation: OperationCompletion = () => {};
-/** A 4xx answer is the client's error, not the server span's. */
-const serverErrorResult = (response: Response) =>
-  response.status === 504
+/** The status a `request()` handler answered with; undefined when it returned no Response. */
+function responseStatus(response: unknown): number | undefined {
+  try {
+    const status = (response as { status?: unknown } | null | undefined)?.status;
+    return typeof status === "number" ? status : undefined;
+  } catch {
+    return undefined; // Never replace the handler's result with a getter's error.
+  }
+}
+/** A 4xx answer is the client's error, not the server span's; no answer is the server's. */
+const serverErrorResult = (response: unknown) => {
+  const status = responseStatus(response);
+  return status === 504
     ? "timeout"
-    : response.status >= 500
+    : status === undefined || status >= 500
       ? "server_error"
       : false;
+};
 /** Spans buffered before export; more are dropped and counted. */
 const maxBufferedSpans = 2048;
 /** Longest span protocol v2 accepts: a stream or long poll up to an hour keeps its span. */
@@ -1852,13 +1863,12 @@ export class MonitorClient {
               timedOut = false;
             try {
               const response = await handler(request, ...rest);
-              facts.status = status = response.status;
+              facts.status = status = responseStatus(response);
+              failed = status === undefined;
               return response;
             } catch (error) {
               failed = true;
-              timedOut =
-                (error as { name?: string })?.name === "TimeoutError" ||
-                (error as { code?: string })?.code === "ETIMEDOUT";
+              timedOut = failureClass(error) === "timeout";
               throw error;
             } finally {
               // One wall-clock reading for every series of this request.

@@ -274,6 +274,33 @@ test("request() passes a Next.js route handler's context through and takes a syn
   }
 });
 
+test("request() hands back any handler result or error unchanged and records it as a failure", async () => {
+  const { monitor, spans, metrics } = client();
+  const getter = { get: () => { throw new Error("getter"); } };
+  const unreadable = Object.defineProperty({}, "status", getter);
+  const failure = Object.defineProperties({}, { name: getter, code: getter });
+  try {
+    const handler = monitor.request("/x", async (request) => {
+      if (request.method === "DELETE") throw failure;
+      return (request.method === "PUT" ? unreadable : undefined) as never;
+    });
+    const call = (method: string) => handler(new Request("http://shop.test/x", { method }));
+    assert.equal(await call("GET"), undefined);
+    assert.equal(await call("PUT"), unreadable);
+    await assert.rejects(call("DELETE"), (error) => error === failure);
+    assert.equal(monitor.stats().dropped, 0);
+    await monitor.flush();
+    assert.deepEqual(spans.map((span) => span.status?.message), ["server_error", "server_error", "failed"]);
+    assert.deepEqual(
+      metrics.filter((metric) => metric.name === "http.requests").map((metric) => metric.labels?.outcome),
+      ["server_error", "server_error", "server_error"],
+    );
+    assert.equal(metrics.find((metric) => metric.name === "http.active")?.value, 0);
+  } finally {
+    await monitor.shutdown();
+  }
+});
+
 test("span() reads the attributes object when the span ends", async () => {
   const { monitor, spans } = client();
   try {

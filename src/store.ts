@@ -4375,7 +4375,9 @@ export class Store {
     }
     if (traces || keptTraces)
       chargeTraceStorage(this, scope, -bytes, -traces, keptBytes);
-    if (deleted < allowance)
+    // Not after keeping traces: those batches repeat until one frees enough,
+    // and this reads every resource that is still in use.
+    if (!keptTraces && deleted < allowance)
       deleted += this.run(
         "DELETE FROM span_resources WHERE id IN (SELECT r.id FROM span_resources r WHERE r.app=? AND r.environment=? AND r.last_used<? AND NOT EXISTS(SELECT 1 FROM spans s WHERE s.resource=r.id) LIMIT ?)",
         scope.app,

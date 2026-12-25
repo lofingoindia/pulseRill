@@ -36,11 +36,11 @@ A ledger charges every stored span, trace summary and cut mark with an estimate 
 Trace retention is **up to the configured hours, or less when the app's trace share is full**. A trace packet is never refused because the app's traces filled its share: old traces make room, healthy ones first. Maintenance evicts traces while the app's ledger is over the share:
 
 - Whole traces go, oldest first by their newest span: spans, summary, cut marks and missing-parent rows together, so a kept trace is never partial because of eviction.
-- **Failed traces stay longer.** When the turn of a trace with a failed span comes, it is kept, and the next healthy trace goes instead. The failed traces kept this way may take up to 20% of the share; past that the oldest of them go. So the app keeps every trace of its recent history and, from before it, failed traces only. With few failures those reach back to the configured hours; when most traces fail, the share holds the newest ones, as it would without this rule. The healthy history is shorter by what the kept failed traces take, at most a fifth.
+- **Failed traces stay longer.** When the turn of a trace with a failed span comes, it is kept, and the next healthy trace goes instead. The failed traces kept this way may take about 20% of the share; past that the oldest of them go. So the app keeps every trace of its recent history and, from before it, failed traces only. With few failures those reach back to the configured hours; when most traces fail, the share holds the newest ones, as it would without this rule. The healthy history is shorter by what the kept failed traces take, about a fifth at most.
 - A trace counts as failed when any of its stored spans failed, also when that span arrived later than the others. A kept trace that gets a new span is part of the recent history again.
 - Each batch comes from the environment whose oldest trace is furthest into its configured trace hours. The 20% is for all environments of the app together.
 - Traces received in the last hour are never evicted. If the last hour alone is more than the share, nothing older is kept, failed or not, and the app stays over it; the collector-wide guards (`storage_pressure`) still apply.
-- Batches of at most 64 traces, within the same 500-row, 20 ms maintenance pass as retention cleanup. Keeping a trace counts the rows it reads.
+- Batches of at most 64 traces, within the same 500-row, 20 ms maintenance pass as retention cleanup. Keeping a trace counts the rows it reads. A batch that keeps traces leaves unused resource rows to a later one that only deletes.
 
 The configured trace hours end failed and healthy traces alike.
 

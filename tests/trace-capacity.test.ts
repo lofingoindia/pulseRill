@@ -574,6 +574,58 @@ test("a pass that keeps failed traces is bounded, and the last hour is never evi
   }
 });
 
+test("a pass that keeps many failed traces looks for unused resources once, not once per trace", () => {
+  const f = singleApp();
+  try {
+    const end = Date.now(),
+      old = end - 10 * hour;
+    // The end of an outage: 200 small failed traces, the oldest of the app.
+    assert.equal(
+      f.send(
+        Array.from({ length: 200 }, () => f.fail(sdkTrace(old, 0))).flat(),
+        old,
+      ).rejectedSpans,
+      0,
+    );
+    // Healthy ones until the share is exceeded by the last of them: each
+    // batch of the pass is then one trace or two.
+    let sent = 0;
+    for (;;) {
+      const { committed, budget } = f.share();
+      if (committed > budget) break;
+      // At less than 4,000 bytes each, these fit; the last ones go singly.
+      const traces = Math.min(200, Math.ceil((budget - committed + 1) / 4000));
+      f.send(
+        Array.from({ length: traces }, () =>
+          sdkTrace(end - 2 * hour, 1, true),
+        ).flat(),
+        end - 2 * hour + sent,
+      );
+      sent += traces;
+    }
+    let scans = 0;
+    const run = f.store.run.bind(f.store);
+    f.store.run = (sql, ...params) => {
+      if (sql.startsWith("DELETE FROM span_resources")) scans++;
+      return run(sql, ...params);
+    };
+    f.store.transaction(() => evictTraceStorage(f.store, [f.scope], end, 500));
+    const { committed, budget } = f.share();
+    assert.ok(committed <= budget, "one pass brings the app within its share");
+    assert.deepEqual(
+      f.store.one(
+        "SELECT SUM(kept>0) AS kept,SUM(kept=0)<? AS evicted FROM trace_summaries",
+        sent,
+      ),
+      { kept: 200, evicted: 1 },
+    );
+    assert.equal(scans, 1);
+    assertLedger(f.store);
+  } finally {
+    f.destroy();
+  }
+});
+
 test("schema 19 keeps the failed traces that an existing schema 18 database holds", () => {
   const f = singleApp();
   try {

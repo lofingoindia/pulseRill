@@ -553,3 +553,20 @@ test("async retryDelayMs and eligibleAt callbacks never reach the host and count
   }
   assert.deepEqual(unhandled, []);
 });
+test("BullMQ worker instrumentation never rethrows an error the owner's one-time listener handled", async () => {
+  const f = capture("worker"),
+    worker = new EventEmitter(),
+    handled: Error[] = [],
+    failure = Error("connection lost");
+  worker.once("error", (error) => handled.push(error));
+  const observer = bullmqWorker(f.client, worker, identity);
+  try {
+    worker.emit("error", failure);
+    assert.deepEqual(handled, [failure]);
+    assert.equal((await f.metrics())["queue.worker_errors"].value, 1);
+  } finally {
+    observer.dispose();
+    assert.deepEqual(worker.eventNames(), []);
+    await f.client.shutdown();
+  }
+});

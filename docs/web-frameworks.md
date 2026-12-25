@@ -99,7 +99,7 @@ export default function handler(req: NextApiRequest, res: NextApiResponse) {
 }
 ```
 
-Server Actions have no request object to wrap. Run the action's body in a root server span (the name is letters, digits and `._:-`, no spaces):
+Server Actions have no request object to wrap. Run the action's body in a root server span (any name of 1 to 512 characters):
 
 ```ts
 "use server";

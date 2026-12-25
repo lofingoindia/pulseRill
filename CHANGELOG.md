@@ -14,7 +14,17 @@ Contains SDK version 1.1.0.
 - A tested [Fastify section](docs/web-frameworks.md#fastify): one `onRequest` hook names requests by the route Fastify matched.
 - `GET /v1/metrics` returns `total` for one counter or histogram: the whole range summed on the server, whatever the resolution of the points, with the window it covers. `compare=previous` adds `comparison`, the totals of two periods of the same length, one right after the other. `aggregate=route` adds `routes`, how many service/route pairs there are. See [the API reference](docs/api-reference.md#queries-and-pagination).
 - The operator command `backup DIR --copy-only` ends as soon as the files are copied, and `complete COPY` checks the copy and makes it a backup while the collector runs again. See [the offline operator commands](docs/upgrade-and-recovery.md#offline-operator-commands).
+- Alerts can go to a Slack or Discord channel: set `HM_ALERT_FORMAT` to `slack` or `discord` and `HM_ALERT_URL` to the channel's incoming webhook. A message names the service, its app and environment, the cause in words and since when. Neither `HM_ALERT_IPS` nor `HM_ALERT_TOKEN` is needed for `hooks.slack.com`, `discord.com` and `discordapp.com`: their addresses are looked up for each message and must be public. The JSON for a receiver of your own stays the default. See [alerts](docs/incident-runbook.md#alerts).
+- An alert links to its incident in the Console, as `url` in the JSON, when `HM_CONSOLE_ORIGIN` is a public `https://` address.
+- The operator command `test-alert` sends a test message the way an alert is sent, also while the collector runs, and prints whether the receiver accepted it. See [the deployment guide](deploy/README.md#alerts).
+- `npm run bench:abba`, a quick check for developers of whether a change made the SDK's hot path slower. It does not replace the overhead gate. See [the benchmark](bench/overhead/README.md#quick-check-while-developing).
+- [Making a release](docs/releasing.md) describes the steps up to the container image and the npm package. Neither is on a registry yet.
+- **Deployment**: the Compose file passes `HM_ALERT_FORMAT`, `HM_ALERT_URL`, `HM_ALERT_IPS` and `HM_ALERT_TOKEN` from `.env` to PulseRill. They had no effect there.
 - **SDK**: `stats().droppedSpans.invalid` also counts spans with an empty name or an unknown kind, and the SDK says so once, through `onError` (`span_refused`) or as a `PULSERILL_SDK_SPAN` warning. See [the SDK guide](docs/typescript-sdk.md).
+- **SDK**: `process.event_loop_max_ms` reports the longest event-loop stall of every 15 seconds as a histogram, with `runtimeMetrics: true`. `process.event_loop_ms` is a mean: a stall of half a second moved it by less than a millisecond. The SDK sends the new metric only to a collector that says it drops unknown names one by one, so a 1.0.0 collector keeps getting the other metrics. **Console**: new Node.js API services list it on the Performance page and in their Metrics tab; for an existing service, tick it in the service's settings. See [the SDK guide](docs/typescript-sdk.md).
+- **Console**: an incident links to the "Metrics" and the "Failed traces" of its service, from 15 minutes before it opened until five minutes after it was resolved (or until now). A route on the Performance page links to its traces in the same time range. The shared labels `unmatched` and `other` are not routes and have no link. When there are no failed traces, the page says what that can mean. See [the incident runbook](docs/incident-runbook.md).
+- **Console**: the Overview has a chart of the error rate over time, and the Overview tab of a service that reports requests shows requests, error rate and p95 as three charts. A time without requests is a gap, not 0%.
+- **Console**: drag over a chart to zoom the page to that time. The browser's Back button undoes it.
 
 ### Changed
 
@@ -39,16 +49,21 @@ Contains SDK version 1.1.0.
 - With `downsample=1`, the points of `GET /v1/metrics` start with the slot that holds `from`. That first, partly older slot was left out, up to several hours of a chart. Other reads return the same slots as before.
 - **Deployment**: `./pulserill.sh backup` stops PulseRill only while it copies the files and verifies the copy after starting it again. With a 1.4 GB database PulseRill did not answer for about 5 seconds instead of 19. Until it is verified the copy is named `unverified-pulserill-backup-<time>`, and `restore` refuses it; copies left by failed or interrupted backups are not removed automatically. `update` still waits for a verified backup before it changes anything. See [the deployment guide](deploy/README.md#backups).
 - OTLP: an `http.target` over 2048 characters keeps up to 2048 characters each of its path and its query, as a protocol v2 span does, instead of 2048 of both together.
+- After an alert receiver answers 429 with `Retry-After` in seconds, nothing is sent to it until that time is over, an hour at most. The alert was retried after a minute and others were sent meanwhile.
+- Alerts are sent with a `Content-Length` instead of chunked.
+- **Failed traces stay longer when an app's trace share is full.** The oldest healthy traces go first, and failed ones from before the recent history may take about 20% of the share, so a rare failure can be looked up until the configured trace hours end instead of disappearing with the healthy traces around it. When failed traces alone take more, the oldest of them go. The history of all traces is up to a fifth shorter in return; the last hour is still never removed. `GET /v1/capacity` reports how far back failed traces go in `traces.failedEffectiveHours`, and the Console shows it beside the trace history kept; `traces.oldestRetainedAt` and `effectiveHours` describe the history that holds every trace. The upgrade (schema 19) rebuilds one index and rewrites no stored trace. See [the trace share](docs/storage-capacity.md#trace-share-and-size-based-trace-retention).
 - **SDK**: span names may be any non-empty text, cut at 512 characters. Names with spaces or slashes, such as `load user`, used to be left out silently.
 - **SDK**: trace ids start with the second the trace started, so the collector writes to fewer places on disk. Anyone who sees an id can read that second. Sampling is unchanged, and the collector accepts any valid id as before. See [trace ids](docs/distributed-tracing.md#trace-ids).
 - **SDK**: the first trace leaves about a second after its first span instead of at the next 15-second flush.
 - **SDK**: `rabbitmqConsumer` passes the `null` that amqplib delivers when the broker cancels a consumer on to the handler. In TypeScript, a handler whose message parameter has no type annotation must now handle `null`; one annotated with a message type compiles as before. See [RabbitMQ](docs/rabbitmq.md).
+- **SDK**: the package has what npm needs to publish it (description, repository, public access), its README links to the documentation, and the release check compares the archive's files with its sources.
 - **Console**: trace pages and the Traces tab of a service show the end of a shortened trace id, not its start.
 - **Console**: the services tables and the head of a service's page say that their error rate and p95 cover the last five minutes, whatever range is selected.
 - **Console**: the change of a counter against the previous period is grey: more requests are neither better nor worse. Counters of errors, timeouts and failures stay red when they rise.
 - **Console**: every time is shown in your local time zone on the 24-hour clock. The tooltips of charts, data tables, the status history, incidents and traces also name the zone. Charts and the status history were in UTC while the rest was local, so an incident could not be matched to a chart. See [testing](console/docs/testing.md).
 - **Console**: a signed-in user may make 600 API requests a minute instead of 300, and pages and static files count against a budget of their own. Requests without a session keep 300 a minute per address. See [authentication](console/docs/authentication.md).
 - **Console**: signing in opens the page that was asked for, also after a session expired. It always opened the Overview, so a link from an alert was lost. After **Sign out** the next sign-in still starts at the Overview.
+- **Console**: the Overview lists services with a problem first and at most ten, with "All services" for the rest. The Services page still lists them all.
 
 ### Fixed
 
@@ -72,6 +87,8 @@ Contains SDK version 1.1.0.
 - **Deployment**: `./pulserill.sh backup` interrupted while PulseRill was stopping, stopped or being started again (Ctrl-C, also pressed repeatedly, or a lost SSH session) could leave it stopped without a message. It now starts PulseRill again and says so.
 - **Deployment**: `./pulserill.sh install` no longer recreates a running PulseRill while the verification of an interrupted backup is still running.
 - HTTP probes keep their interval after the collector's clock is turned back. They used to stop until the old time returned.
+- The collector no longer exits when an alert or an HTTP probe is due while its host has no route to the pinned address. The attempt fails and is retried.
+- The web framework guide's Next.js client and the worker guide now repeat the heartbeat. A service that copied them read Unknown. If you did, send it every 60 seconds.
 - **SDK**: a cancelled RabbitMQ consumer, a BullMQ worker whose error handler removed itself, or a process out of file descriptors could make the SDK throw into the host process.
 - **SDK**: a wall-clock correction could stop export for as long as the step, or expire the whole queue. Retries, packet ages and queue probe intervals now use the monotonic clock.
 - **SDK**: a request whose client left before the middleware ran was not recorded and stayed in `http.active` for good.
@@ -79,6 +96,7 @@ Contains SDK version 1.1.0.
 - **SDK**: `request()` returns whatever the handler returned, or rethrows its error, also when that is not a `Response`; such a request counts as failed.
 - **SDK**: changing an attributes object after a span ended no longer changes the span.
 - **SDK**: past 10,000 recent trace ids, each new trace no longer rescans the list of tracked ids.
+- **SDK**: metrics that a collector drops because it does not know them are reported through `onError` as `unknown_metric`, not as the generic `metric_rejected`.
 - **Console**: requests, errors, error rate, throughput and percentiles of a range could be far too low, more so with more services: with 40 services, "last hour" could show a third of the requests. They were added up from chart points, which get coarser with every service and left out the start of the range. They now come from `total`, all cover the same time, and say so when that differs from the range by 2% (and at least a minute) or more: "Recorded since …" when history starts later, "Recorded from … to …" when only coarser rows are left.
 - **Console**: "vs previous" showed a change for constant traffic, such as -66% for an hour of 40 services. It now compares two whole periods of the same length, names them in its tooltip, and is not shown when there is no history for both.
 - **Console**: the route table of the Performance page failed with more than 100 services and routes. It lists the 100 busiest and says so: "Top 100 of 240 by volume". Requests without a route are listed as "No route" instead of a blank name.
@@ -87,6 +105,10 @@ Contains SDK version 1.1.0.
 - **Console**: loading or reloading a page in the browser read all its data twice within a second.
 - **Console**: a tooltip in an application's environment list was always open and covered the environment's name.
 - **Console**: the names of the services in a trace's summary were printed over each other. Up to three names wrap; more are shown as a number, with all names in the timeline's legend.
+- **Console**: a long metric name in the Performance page's summary was cut off on a phone.
+- **Console**: the Overview no longer jumps while it loads. Its layout shift was up to 0.7 on a desktop screen and 0.8 on a phone; it is now below 0.02, also when the history starts inside the time range.
+- **Console**: a single value between two times without data was missing in a chart. It is drawn as a point.
+- **Console**: the "Custom range" dialog refused the time range of a link that reaches past now.
 
 ### Security
 

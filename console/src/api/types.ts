@@ -384,6 +384,8 @@ export type Capacity = Scope & {
     configuredHours: number;
     oldestRetainedAt: number | null;
     effectiveHours: number;
+    /** How far back failed traces are kept. Older collectors leave it out. */
+    failedEffectiveHours?: number;
     evictedTraces: number;
     lastEvictedAt: number | null;
     /** Spans and traces the collector refused (#224). Older collectors leave it out. */

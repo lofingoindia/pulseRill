@@ -49,6 +49,7 @@ import { queryWith } from "../../lib/navigation";
 import { filterLabel, filterValueLabel } from "../../lib/labels";
 import {
   durationPresets,
+  failedTraceHours,
   parseTraceId,
   serviceSlots,
   spanTime,
@@ -116,6 +117,7 @@ function TraceList({
     kept && kept.evictedTraces > 0 && kept.effectiveHours < kept.configuredHours
       ? kept
       : undefined;
+  const failedHours = shortened && failedTraceHours(shortened);
   const labels =
     registry.value?.data.services.filter(
       (value) => !service || value.service === service,
@@ -246,7 +248,7 @@ function TraceList({
               )}
               {shortened && (
                 <Tooltip
-                  content={`The oldest traces were removed to stay within this application's storage share: ${num(shortened.effectiveHours, " h")} of ${num(shortened.configuredHours, " h")} are kept.`}
+                  content={`The oldest traces were removed to stay within this application's storage share: ${num(shortened.effectiveHours, " h")} of ${num(shortened.configuredHours, " h")} are kept.${failedHours === undefined ? "" : ` Failed traces go back ${num(failedHours, " h")}.`}`}
                 >
                   <Link
                     className="tag warning retention-tag"

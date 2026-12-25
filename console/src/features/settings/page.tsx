@@ -24,6 +24,7 @@ import {
   Empty,
 } from "../../components/ui";
 import { bytes, num, date } from "../../lib/metrics";
+import { failedTraceHours } from "../../lib/traces";
 import CustomMetrics from "./custom-metrics";
 import { useTheme, type ThemePreference } from "../../app/theme";
 import "../../styles/pages/settings.css";
@@ -606,6 +607,7 @@ function CapacityView({ data }: { data: Settings }) {
   const traces = capacity.traces;
   const tracesShortened =
     traces.evictedTraces > 0 && traces.effectiveHours < traces.configuredHours;
+  const failedHours = failedTraceHours(traces);
   return (
     <>
       <div className="capacity-cards">
@@ -686,6 +688,8 @@ function CapacityView({ data }: { data: Settings }) {
             of {num(traces.configuredHours, " h")}
             {traces.evictedTraces > 0 &&
               ` · ${num(traces.evictedTraces)} oldest removed for space`}
+            {failedHours !== undefined &&
+              ` · failed traces go back ${num(failedHours, " h")}`}
           </small>
         </section>
         <section className="capacity-card">

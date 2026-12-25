@@ -1,5 +1,6 @@
-// Dropped spans by the trace list (#224). The collector's capacity response
-// is extended in the browser so each state can be shown on demand.
+// Dropped spans (#224) and the history kept, by the trace list. The
+// collector's capacity response is extended in the browser so each state can
+// be shown on demand.
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
 import type { TraceDrops } from "../../src/api/types.js";
@@ -18,6 +19,49 @@ async function withDrops(page: Page, dropped: TraceDrops | undefined) {
     await route.fulfill({ response, json: body });
   });
 }
+
+test("trace history: failed traces kept for longer are named, and only then", async ({
+  page,
+  monitor,
+}) => {
+  register(monitor, { service: "api", type: "api" });
+  await signIn(page);
+  let failedEffectiveHours: number | undefined = 31.4;
+  const shorten = (traces: Record<string, unknown>) =>
+    Object.assign(traces, {
+      effectiveHours: 2.5,
+      failedEffectiveHours,
+      evictedTraces: 81234,
+      lastEvictedAt: Date.now(),
+    });
+  await page.route(/\/console\/api\/(capacity|settings)\?/, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    shorten((body.data.capacity ?? body.data).traces);
+    await route.fulfill({ response, json: body });
+  });
+  const tag = page.getByRole("link", { name: /Trace history shortened/ }),
+    tip = page.getByRole("tooltip").filter({ hasText: "2.5 h of 48 h are kept." }),
+    card = page
+      .locator(".capacity-card")
+      .filter({ hasText: "Trace history kept" });
+  await page.goto(`/traces?${scope}`);
+  await tag.focus();
+  await expect(tip).toContainText("Failed traces go back 31.4 h.");
+  await tag.click();
+  await expect(card).toContainText("2.5 h");
+  await expect(card).toContainText("failed traces go back 31.4 h");
+  // As far back as the others, or not reported by an older collector.
+  for (failedEffectiveHours of [2.5, undefined]) {
+    await page.goto(`/traces?${scope}`);
+    await tag.focus();
+    await expect(tip).toBeVisible();
+    await expect(tip).not.toContainText("Failed traces");
+    await page.goto(`/settings?${scope}&section=capacity`);
+    await expect(card).toContainText("oldest removed for space");
+    await expect(card).not.toContainText("failed traces");
+  }
+});
 
 test("trace drops: nothing extra from an older collector", async ({
   page,

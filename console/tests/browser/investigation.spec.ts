@@ -602,3 +602,17 @@ test("investigation: the Overview lists problems first and stays put while it lo
   expect(Math.abs((await chart.boundingBox())!.y - place)).toBeLessThan(3);
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
+test("investigation: the Overview shows services and charts while the list of past incidents hangs", async ({
+  page,
+  monitor,
+}) => {
+  recordMinutes(monitor, "api", [{ requests: 10 }]);
+  await signIn(page);
+  await page.route("**/console/api/**/incidents?**", () => {
+    // Never answered.
+  });
+  await page.goto(`/overview?${scope}`);
+  await expect(page.locator(".service-link")).toHaveCount(1, { timeout: 5000 });
+  await expect(page.locator(".chart-row canvas").first()).toBeVisible();
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});

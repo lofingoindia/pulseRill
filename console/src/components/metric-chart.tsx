@@ -3,6 +3,7 @@ import { Clock3 } from "lucide-react";
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
 import type { Metrics } from "../api/types";
+import { useScope } from "../hooks/data";
 import { date, dayAndTime, graphSeries, num, timeOfDay } from "../lib/metrics";
 import { Empty, Notice, Table } from "./ui";
 import { useTheme } from "../app/theme";
@@ -69,7 +70,8 @@ export default function MetricChart({
   label: string;
   height?: number;
 }) {
-  const { theme } = useTheme();
+  const { theme } = useTheme(),
+    { update } = useScope();
   const ref = useRef<HTMLDivElement>(null),
     plotRef = useRef<uPlot | null>(null),
     series = useMemo(() => graphSeries(data, field), [data, field]);
@@ -78,7 +80,7 @@ export default function MetricChart({
   const from = Math.min(data.from, (series.times[0] ?? Infinity) * 1000);
   const tooltipId = useId();
   // What the plot reads while it lives: it outlasts any one set of data.
-  const latest = useRef({ data, from });
+  const latest = useRef({ data, from, update });
   // The inspected moment, not its position: positions shift on a refresh.
   const [cursor, setCursor] = useState<{
     time: number;
@@ -86,7 +88,9 @@ export default function MetricChart({
     width: number;
   } | null>(null);
   // The moment chosen with the keyboard; null while the pointer inspects.
-  const chosen = useRef<number | null>(null);
+  const chosen = useRef<number | null>(null),
+    // While the mouse drags a time range. Moving the cursor would move its end.
+    dragging = useRef(false);
   const at = cursor === null ? -1 : series.times.indexOf(cursor.time),
     index = at < 0 ? null : at;
   function inspect(next: number) {
@@ -102,8 +106,8 @@ export default function MetricChart({
   const names = JSON.stringify(series.series.map((value) => value.name)),
     empty = !series.times.length;
   useEffect(() => {
-    latest.current = { data, from };
-  }, [data, from]);
+    latest.current = { data, from, update };
+  }, [data, from, update]);
   useEffect(() => {
     if (!ref.current || empty) return;
     const host = ref.current;
@@ -138,7 +142,14 @@ export default function MetricChart({
         },
         legend: { show: false },
         cursor: {
-          drag: { x: false, y: false },
+          drag: { x: true, y: false, setScale: false, dist: 8 },
+          bind: {
+            // Not for the mouse events a browser makes up for a tap.
+            mousedown: (_plot, _target, press) => (event) => {
+              if (dragging.current) press(event);
+              return null;
+            },
+          },
           points: {
             size: 8,
             width: 2,
@@ -159,6 +170,27 @@ export default function MetricChart({
                       width: host.clientWidth,
                     },
               );
+            },
+          ],
+          // A dragged range becomes the range of the page.
+          setSelect: [
+            (plot) => {
+              const { left, width } = plot.select,
+                { data, update } = latest.current,
+                time = (at: number) => plot.posToVal(at, "x") * 1000;
+              plot.setSelect({ left: 0, top: 0, width: 0, height: 0 }, false);
+              const from = Math.max(data.from, time(left)),
+                to = Math.min(data.to, time(left + width));
+              // Less than a bucket shows nothing more: a slip of the hand.
+              if (to - from < data.resolution) return;
+              // Whole minutes, as the page shows and stores them.
+              update({
+                from: String(
+                  Math.max(data.from, Math.floor(from / 60000) * 60000),
+                ),
+                to: String(Math.min(data.to, Math.ceil(to / 60000) * 60000)),
+                range: "custom",
+              });
             },
           ],
         },
@@ -272,6 +304,21 @@ export default function MetricChart({
       )}
       <div
         className="chart-visual"
+        onPointerDown={(event) => {
+          const plot = plotRef.current?.over;
+          if (
+            event.pointerType !== "mouse" ||
+            event.button ||
+            !plot?.contains(event.target as Node)
+          )
+            return;
+          dragging.current = true;
+          // A drag that leaves the chart goes on until the button is up.
+          plot.setPointerCapture(event.pointerId);
+        }}
+        onLostPointerCapture={() => {
+          dragging.current = false;
+        }}
         onMouseMove={() => {
           chosen.current = null;
         }}
@@ -285,7 +332,9 @@ export default function MetricChart({
           tabIndex={0}
           aria-label={`${label}. ${data.points.length} points in ${data.resolution / 1000} second buckets. Use Left and Right arrows to inspect values.`}
           aria-describedby={index === null ? undefined : tooltipId}
-          onFocus={() => inspect(0)}
+          onFocus={() => {
+            if (!dragging.current) inspect(0);
+          }}
           onBlur={leave}
           onKeyDown={(event) => {
             if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key))

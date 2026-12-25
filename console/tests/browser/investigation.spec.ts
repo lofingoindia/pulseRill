@@ -1,7 +1,8 @@
 // The way from an alert to its cause: links that keep the service and the
 // time, charts that show when errors started, and zooming into that moment.
 import { randomUUID } from "node:crypto";
-import { test, expect, signIn, register } from "./fixtures.js";
+import type { Locator, Page } from "@playwright/test";
+import { test, expect, signIn, register, e2eOrigin } from "./fixtures.js";
 
 const minute = 60000,
   scope = "app=restaurant&environment=production";
@@ -62,6 +63,28 @@ function recordMinutes(
   });
   return { ...key, first };
 }
+const range = (page: Page) => {
+  const { searchParams } = new URL(page.url());
+  return {
+    from: Number(searchParams.get("from")),
+    to: Number(searchParams.get("to")),
+  };
+};
+/** Presses the mouse at one share of a chart's width and lets go at another. */
+async function drag(chart: Locator, from: number, to: number, below = 0) {
+  const page = chart.page(),
+    box = (await chart.locator(".u-over").boundingBox())!,
+    middle = box.y + box.height / 2;
+  await page.mouse.move(box.x + box.width * from, middle);
+  await page.mouse.down();
+  await page.mouse.move(
+    box.x + box.width * ((from + to) / 2),
+    middle + below / 2,
+    { steps: 3 },
+  );
+  await page.mouse.move(box.x + box.width * to, middle + below, { steps: 3 });
+  await page.mouse.up();
+}
 
 test("investigation: a chart draws the value between two times without data", async ({
   page,
@@ -98,4 +121,131 @@ test("investigation: a chart draws the value between two times without data", as
       return pixels;
     });
   await expect.poll(drawn).toBeGreaterThan(20);
+});
+
+test("investigation: dragging over a chart zooms the page to that time, and Back undoes it", async ({
+  page,
+  monitor,
+}) => {
+  const { first: from } = recordMinutes(
+    monitor,
+    "api",
+    Array.from({ length: 60 }, (_, index) => ({ requests: 10 + index })),
+  );
+  await signIn(page);
+  const to = from + 60 * minute,
+    url = `/performance?${scope}&metric=http.requests&from=${from}&to=${to}`;
+  await page.goto(url);
+  const chart = page.locator(".metric-chart").first(),
+    points = (count: number) =>
+      expect(chart).toHaveAttribute(
+        "aria-label",
+        new RegExp(`\\. ${count} points`),
+      );
+  await points(60);
+  // A click, and a hand that slips while clicking, only inspect.
+  await drag(chart, 0.5, 0.5);
+  await drag(chart, 0.5, 0.505);
+  expect(range(page)).toEqual({ from, to });
+  await expect(chart.locator(".u-select")).toHaveCSS("width", "0px");
+
+  await drag(chart, 0.25, 0.5);
+  await expect.poll(() => range(page).from).toBe(from + 15 * minute);
+  const zoomed = range(page);
+  expect([30 * minute, 31 * minute]).toContain(zoomed.to - from);
+  await points((zoomed.to - zoomed.from) / minute);
+  await expect(
+    page.getByRole("combobox", { name: "Time range" }),
+  ).toContainText("–");
+  await page.goBack();
+  await expect.poll(() => range(page)).toEqual({ from, to });
+  await points(60);
+
+  // From right to left, past the axis and below the chart.
+  await drag(chart, 0.25, -0.2, 260);
+  await expect.poll(() => range(page).to).toBeLessThan(to);
+  expect(range(page).from).toBe(from);
+  expect([15 * minute, 16 * minute]).toContain(range(page).to - from);
+  await page.goBack();
+  await points(60);
+  await drag(chart, 0.75, 1.5);
+  await expect.poll(() => range(page).from).toBe(from + 45 * minute);
+  expect(range(page).to).toBe(to);
+});
+
+test("investigation: a refresh while someone drags leaves the selection alone", async ({
+  page,
+  monitor,
+}) => {
+  recordMinutes(
+    monitor,
+    "api",
+    Array.from({ length: 60 }, () => ({ requests: 10 })),
+  );
+  await signIn(page);
+  await page.goto(`/performance?${scope}&metric=http.requests`);
+  const chart = page.locator(".metric-chart").first();
+  await expect(chart.locator("canvas")).toBeVisible();
+  const box = (await chart.locator(".u-over").boundingBox())!,
+    middle = box.y + box.height / 2,
+    selection = chart.locator(".u-select"),
+    before = Date.now();
+  await page.mouse.move(box.x + box.width * 0.25, middle);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.5, middle, { steps: 4 });
+  const width = await selection.evaluate((node) => node.clientWidth);
+  expect(width).toBeGreaterThan(100);
+  for (let i = 0; i < 2; i++) {
+    const read = page.waitForResponse("**/console/api/metrics?**");
+    await page
+      .getByRole("button", { name: "Refresh monitoring data" })
+      .evaluate((button) => (button as HTMLButtonElement).click());
+    await read;
+  }
+  await expect(page.locator(".updating")).toHaveCount(0);
+  expect(await selection.evaluate((node) => node.clientWidth)).toBe(width);
+  await page.mouse.up();
+  await expect(page).toHaveURL(/range=custom/);
+  const { from, to } = range(page);
+  // A quarter of the hour, in whole minutes, that began 45 minutes ago.
+  expect(to - from).toBeGreaterThanOrEqual(15 * minute);
+  expect(to - from).toBeLessThanOrEqual(17 * minute);
+  expect(Math.abs(before - 45 * minute - from)).toBeLessThan(2 * minute);
+});
+
+test("investigation: a tap on a chart inspects it and never zooms", async ({
+  browser,
+  monitor,
+}) => {
+  recordMinutes(
+    monitor,
+    "api",
+    Array.from({ length: 60 }, () => ({ requests: 10 })),
+  );
+  const context = await browser.newContext({
+    baseURL: e2eOrigin,
+    hasTouch: true,
+    viewport: { width: 390, height: 844 },
+  });
+  try {
+    const page = await context.newPage();
+    await signIn(page);
+    await page.goto(`/performance?${scope}&metric=http.requests`);
+    const chart = page.locator(".metric-chart").first(),
+      url = page.url();
+    await expect(chart.locator("canvas")).toBeVisible();
+    await chart.scrollIntoViewIfNeeded();
+    const box = (await chart.locator(".u-over").boundingBox())!;
+    for (const share of [0.8, 0.2])
+      await page.touchscreen.tap(
+        box.x + box.width * share,
+        box.y + box.height / 2,
+      );
+    await expect(
+      page.locator(".chart-visual").first().getByRole("tooltip"),
+    ).toBeVisible();
+    expect(page.url()).toBe(url);
+  } finally {
+    await context.close();
+  }
 });

@@ -567,7 +567,7 @@ export function truncate(value: string, length: number) {
 //   of an Authorization scheme (`Bearer ...`), JSON Web Tokens, the value of
 //   a credential-named argument (`--password=...`, `--password ...`) and of
 //   a credential-named JSON member (`{"password":...}`, as a key-value list
-//   attribute is stored);
+//   attribute is stored), a list of values too;
 // - in span and event names also the value of a credential-named `name=value`.
 // ---------------------------------------------------------------------------
 export const redacted = "[REDACTED]";
@@ -624,8 +624,9 @@ function namesSecret(name: string) {
     if (secretKeys.has(normalized.slice(index + 1))) return true;
   return false;
 }
+// Not the scheme of a URL (`Token postgresql://...`): its password would stay.
 const authorizationValue =
-  /\b(Bearer|Basic|Digest|Token|ApiKey)(\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
+  /\b(Bearer|Basic|Digest|Token|ApiKey)(\s+)[A-Za-z0-9._~+/=-]{8,}(?![A-Za-z0-9._~+/=-]|:\/\/)/gi;
 // The tail is optional, and checked in the replacement, so a run of "eyJ"
 // without one is passed over once instead of being scanned from every "eyJ".
 const webToken = /\beyJ[A-Za-z0-9_-]{4,}(\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*)?/g;
@@ -633,8 +634,14 @@ const webToken = /\beyJ[A-Za-z0-9_-]{4,}(\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*)?/g
 const secretArgument =
   /(^|\s)(--?)([A-Za-z][A-Za-z0-9_.-]*)(=|\s+(?=[^\s-]))(\S+)/g;
 // `"name": value` with a string or scalar value (nested objects are scanned
-// member by member).
-const secretMember = /"([^"\\]{1,128})"(\s*:\s*)("(?:[^"\\]|\\.)*"|[^\s,{}[\]]+)/g;
+// member by member), and with a list of those. One cut short runs to the end.
+// The first lookahead passes over a quote that ends a string. The one around a
+// string in a list keeps no way back into it: thousands of long strings would
+// overflow the stack.
+const secretMember =
+  /"(?!\s*[,:}\]])([^"\\]{1,128})"(\s*:\s*)(?:"(?:[^"\\]|\\.)*"?|[^\s,{}[\]]+)/g;
+const secretList =
+  /"(?!\s*[,:}\]])([^"\\]{1,128})"(\s*:\s*)\[(?:[^"{}[\]]|(?=("(?:[^"\\]|\\.)*"?))\3)*(\]?)/g;
 const namesSecretPath = (name: string) =>
   namesSecret(name.slice(name.lastIndexOf(".") + 1));
 /** Whether an argument is a bare credential-named flag (`--password`). */
@@ -643,21 +650,55 @@ const secretFlag = (argument: string) => {
   return !!flag && namesSecretPath(flag[1]);
 };
 /** Credentials inside free text (see the matcher above). */
-export function redactText(text: string) {
-  let value = text.includes("://") ? redactUrls(text) : text;
+export const redactText = (text: string) => redactParts(text, redactUrls);
+/** The same, with the credentials in its URL parts replaced by `urls`. */
+function redactParts(text: string, urls: (text: string) => string) {
+  if (!text.includes('"')) return redactPlain(text, urls);
+  // First, while the quotes are as sent: the other rules can take a quote with
+  // the secret before it, and a member's value has no end then.
+  let value = text.replace(secretMember, redactMember);
+  if (value.includes("["))
+    value = value.replace(secretList, (match, name, separator, _item, end, offset) =>
+      // Not a list with an object or a list in it, where the match stops.
+      end || offset + match.length === value.length
+        ? redactMember(match, name, separator)
+        : match,
+    );
+  // In JSON a URL or an argument ends with its string: at a quote without a
+  // backslash of its own. In any other text a quote can be part of it, so it
+  // runs on to the next whitespace.
+  return /:\/\/|-/.test(value) && isJson(value)
+    ? value
+        .split(/(?<=(?<!\\)(?:\\\\)*)"/)
+        .map((string) => redactPlain(string, urls))
+        .join('"')
+    : redactPlain(value, urls);
+}
+function isJson(text: string) {
+  if (!/^\s*[{[]/.test(text)) return false;
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+const redactMember = (match: string, name: string, separator: string) =>
+  namesSecretPath(name) ? `"${name}"${separator}"${redacted}"` : match;
+function redactPlain(text: string, urls: (text: string) => string) {
+  let value = text;
+  // Before the rules that run on to the next whitespace: these can take the
+  // word before a credential along and leave the credential.
   if (/bearer|basic|digest|token|apikey/i.test(value))
     value = value.replace(authorizationValue, `$1$2${redacted}`);
   if (value.includes("eyJ"))
     value = value.replace(webToken, (match, tail) => (tail ? redacted : match));
+  value = urls(value);
   if (value.includes("-"))
     value = value.replace(secretArgument, (match, start, dashes, name, separator) =>
       namesSecretPath(name)
         ? `${start}${dashes}${name}${separator}${redacted}`
         : match,
-    );
-  if (value.includes('"'))
-    value = value.replace(secretMember, (match, name, separator) =>
-      namesSecretPath(name) ? `"${name}"${separator}"${redacted}"` : match,
     );
   return value;
 }
@@ -682,53 +723,40 @@ const secretParameter = (name: string) =>
       ),
     ),
   );
-function redactQuery(query: string) {
-  return query
+/** The user info of a URL, up to its last "@", as URL parsers read it. */
+const redactUserInfo = (text: string) =>
+  text.includes("@")
+    ? text.replace(/:\/\/[^\s/?#]*@/g, `://${redacted}@`)
+    : text;
+/** Each parameter, from its credential name on or that of a further URL in it. */
+const redactQuery = (query: string) =>
+  query
     .split("&")
     .map((pair) => {
-      const separator = pair.indexOf("=");
-      if (separator > 0 && secretParameter(pair.slice(0, separator)))
-        return pair.slice(0, separator + 1) + redacted;
-      // The parameters of a further URL in this one (see redactUrls). A value
-      // ends at a quote and at the backslash of an escaped one: half an escape
-      // would end the JSON string around it early.
-      return pair.replace(/(?<=[?#]([^=?#]+)=)[^"\\?#]+/g, (value, name) =>
-        secretParameter(name) ? redacted : value,
-      );
+      if (!pair.includes("=")) return redactUserInfo(pair);
+      for (const { 0: name, index } of pair.matchAll(/(?<=^|[?#])[^=?#]+(?==)/g))
+        if (secretParameter(name))
+          return `${redactUserInfo(pair.slice(0, index))}${name}=${redacted}`;
+      return redactUserInfo(pair);
     })
     .join("&");
-}
-/**
- * The user info of every URL in a text. A quote ends it: what follows belongs to
- * the next JSON member.
- */
-const redactUserInfo = (text: string) =>
-  text.replace(/(?<=[a-z][a-z0-9+.-]*):\/\/[^\s/?#@"]*@/gi, `://${redacted}@`);
 /** Credentials inside every URL in a text (user info, credential parameters). */
-export function redactUrls(text: string) {
-  const value = text.replace(
-    // The scheme is a lookbehind, so a long run of its characters is scanned
-    // from "://" once instead of from every letter.
-    /(?<=[a-z][a-z0-9+.-]*):\/\/([^\s/?#@]*@)?([^\s?#]*)(\?[^\s#]*)?(#\S*)?/gi,
-    (
-      _match,
-      userinfo = "",
-      rest: string,
-      query = "",
-      fragment = "",
-    ) =>
-      "://" +
-      (userinfo ? redacted + "@" : "") +
-      rest +
-      // A fragment can carry parameters too (OAuth implicit grants).
-      [query, fragment]
-        .map((part) => (part ? part[0] + redactQuery(part.slice(1)) : ""))
-        .join(""),
-  );
-  // A match runs to the next whitespace, also over further URLs: in a list
-  // (`redis://a,redis://b`), compact JSON or a parameter.
-  return redactUserInfo(value);
-}
+export const redactUrls = (text: string) =>
+  text.includes("://")
+    ? text.replace(
+        // The scheme is a lookbehind, so a long run of its characters is
+        // scanned from "://" once instead of from every letter. A match also
+        // runs over further URLs, in a list (`http://a,http://b?x=1`) or in a
+        // parameter.
+        /(?<=[a-z][a-z0-9+.-]*)(:\/\/[^\s?#]*)(\?[^\s#]*)?(#\S*)?/gi,
+        (_match, start: string, query = "", fragment = "") =>
+          redactUserInfo(start) +
+          // A fragment can carry parameters too (OAuth implicit grants).
+          [query, fragment]
+            .map((part) => (part ? part[0] + redactQuery(part.slice(1)) : ""))
+            .join(""),
+      )
+    : text;
 function redactValue(key: string, value: AttributeValue): AttributeValue {
   if (namesSecretPath(key))
     return Array.isArray(value) ? value.map(() => redacted) : redacted;
@@ -742,12 +770,12 @@ function redactValue(key: string, value: AttributeValue): AttributeValue {
         )
       : value;
   if (typeof value !== "string") return value;
-  if (key === "url.query") return redactUserInfo(redactQuery(value));
+  if (key === "url.query") return redactParts(value, redactQuery);
   // A target is a path with an optional query.
   const query =
     key === "http.target" || key === "url.path" ? value.indexOf("?") : -1;
   return query >= 0
-    ? `${redactText(value.slice(0, query))}?${redactUserInfo(redactQuery(value.slice(query + 1)))}`
+    ? `${redactText(value.slice(0, query))}?${redactParts(value.slice(query + 1), redactQuery)}`
     : redactText(value);
 }
 /**

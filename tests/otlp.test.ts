@@ -1244,7 +1244,6 @@ test("secrets are redacted before storage, for OTLP and protocol v2 spans alike"
     "process.command_args": ["node", "app.js", "--db-password=[REDACTED]", "--port=3000"],
     "db.connection_string": "postgres://[REDACTED]@db.example:5432/orders?sslmode=require",
   });
-  // A target may be a whole URL (a proxy request).
   // A URL in a parameter: the same request reads the same under every key.
   for (const [key, start] of [
     ["url.query", ""],
@@ -1256,6 +1255,7 @@ test("secrets are redacted before storage, for OTLP and protocol v2 spans alike"
       normalizeAttributes({ [key]: `${start}next=https://u:p@b.example?token=1&q=2` }).attributes,
       { [key]: `${start}next=https://[REDACTED]@b.example?token=[REDACTED]&q=2` },
     );
+  // A target may be a whole URL (a proxy request).
   assert.deepEqual(normalizeAttributes({ "http.target": "http://u:p@h.example/p?token=1&q=2" }).attributes, {
     "http.target": "http://[REDACTED]@h.example/p?token=[REDACTED]&q=2",
   });
@@ -1492,6 +1492,14 @@ test("texts as long as a whole request are decoded in bounded time, whatever the
     assert.ok((span?.attributes as Record<string, string>).text.length <= 2048);
     assert.ok(user + system < 5e6, `${name}: ${user + system} microseconds of CPU`);
   }
+  // The same in the longest list, of strings short enough to be kept whole.
+  const values = Array(1024).fill({ stringValue: "\0".repeat(2048) });
+  const list = { key: "cookie", value: { arrayValue: { values } } };
+  const span = decodeOtlpSpan("json", {
+    ...otlpSpan(Date.now()),
+    attributes: [{ key: "headers", value: { kvlistValue: { values: [list] } } }],
+  });
+  assert.deepEqual(span?.attributes, { headers: '{"cookie":"[REDACTED]"}' });
 });
 
 test("OTLP JSON: a null field is an absent one; a null request or list element is malformed", async () => {

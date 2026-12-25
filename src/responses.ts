@@ -677,11 +677,12 @@ export function responseData(path: string, method: string) {
           "Metric entries (one series each) dropped from this packet; the rest were stored. 0 for an identical replay.",
       }),
       rejectedSamples: integer.meta({
-        description: "Samples in the dropped entries.",
+        description:
+          "Samples in the dropped entries; an unknown_metric entry without a count is one.",
       }),
       rejectReasons: z.record(z.string(), integer).meta({
         description:
-          "Dropped entries by reason: label_not_registered (a custom entry's label key or value that its definition does not declare; built-in labels need no registration), custom_sample_limit (past the metric's per-UTC-minute sample quota), custom_storage_reservation (the definition's estimated daily growth at the service's active instances is over HM_MAX_CUSTOM_DAILY_MB, for example after an extra instance; it fits again once instances stop sending), custom_series_limit (a new series past the definition's maxSeries) or series_limit (a new series, built-in or custom, past the service's or app's series ceiling; the ceilings and maxSeries count series written in the last hour). Empty when nothing was dropped.",
+          "Dropped entries by reason: label_not_registered (a custom entry's label key or value that its definition does not declare; built-in labels need no registration), custom_sample_limit (past the metric's per-UTC-minute sample quota), custom_storage_reservation (the definition's estimated daily growth at the service's active instances is over HM_MAX_CUSTOM_DAILY_MB, for example after an extra instance; it fits again once instances stop sending), custom_series_limit (a new series past the definition's maxSeries), series_limit (a new series, built-in or custom, past the service's or app's series ceiling; the ceilings and maxSeries count series written in the last hour) or unknown_metric (a built-in name this collector does not know, from a newer SDK). Empty when nothing was dropped.",
       }),
       rejectedMetricNames: z.array(z.string()).meta({
         description:

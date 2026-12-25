@@ -122,7 +122,30 @@ export const customMetricSchema = z
     buckets: z.array(count).min(2).max(17).optional(),
   })
   .strict();
-export const metricSchema = z.union([builtinMetricSchema, customMetricSchema]);
+/**
+ * An entry under a built-in name this release does not know, as a newer SDK
+ * may send. It is counted and dropped, so its labels and buckets are free; a
+ * known or `custom.` name never matches, so those stay as strict as above.
+ */
+export const unknownMetricSchema = builtinMetricSchema.extend({
+  name: z
+    .string()
+    .max(96)
+    .regex(
+      new RegExp(
+        `^(?!custom\\.)(?!(?:${metricNames.join("|").replaceAll(".", "\\.")})$)[a-z][a-z0-9_]*(?:\\.[a-z0-9_]+)+$`,
+      ),
+    ),
+  labels: z
+    .record(z.string().regex(/^[a-z][a-z0-9_]{0,31}$/), z.string().max(160))
+    .default({}),
+  buckets: z.array(count).optional(),
+});
+export const metricSchema = z.union([
+  builtinMetricSchema,
+  customMetricSchema,
+  unknownMetricSchema,
+]);
 export type Metric = z.infer<typeof metricSchema>;
 export function validateCustomDefinition(definition: CustomDefinition) {
   try {

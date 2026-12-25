@@ -1967,6 +1967,14 @@ export class Store {
         const custom = metric.name.startsWith("custom.")
           ? this.customDefinition(batch, metric.name)
           : undefined;
+        // A name only a newer SDK knows costs its own entry, not the packet.
+        if (
+          !metric.name.startsWith("custom.") &&
+          !Object.hasOwn(catalog, metric.name)
+        ) {
+          drop(metric.name, metric.count ?? 1, "unknown_metric");
+          continue;
+        }
         validateMetric(metric, custom);
         // Samples in the entry: a counter's delta, a histogram's count, one
         // gauge observation.

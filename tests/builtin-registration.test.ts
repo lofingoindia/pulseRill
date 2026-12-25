@@ -459,3 +459,60 @@ test("a sustained flood of distinct routes stays within the service and app ceil
     f.destroy();
   }
 });
+
+test("a built-in name only a newer SDK knows costs its own entries, not the packet; a malformed entry still refuses it", async () => {
+  const f = fixture();
+  const monitor = await createMonitor({
+    config: f.config,
+    store: f.store,
+    timers: false,
+    logger: false,
+  });
+  try {
+    let sequence = 0;
+    const packet = metricBatch();
+    const send = async (...extra: unknown[]) => {
+      const response = await monitor.app.inject({
+        method: "POST",
+        url: "/v1/ingest/metrics",
+        headers: { authorization: "Bearer " + f.ingest.token },
+        payload: {
+          ...packet,
+          sequence: ++sequence,
+          start: packet.start + sequence,
+          end: packet.start + sequence,
+          metrics: [{ name: "http.requests", value: 10, labels: {} }, ...extra],
+        },
+      });
+      return { status: response.statusCode, body: response.json() };
+    };
+    const points = () =>
+      f.store.one<{ points: number }>("SELECT points FROM source_ingest_quota")!.points;
+    const { status, body } = await send(
+      { name: "http.body_size", labels: { route: "/", size_class: "large" }, count: 3, sum: 9, buckets: [1, 2] },
+      { name: "nodejs.eventloop.delay", value: 2, labels: {} },
+    );
+    assert.equal(status, 200);
+    assert.deepEqual(
+      [body.data.rejectedMetrics, body.data.rejectedSamples, body.data.rejectReasons],
+      [2, 4, { unknown_metric: 2 }],
+    );
+    assert.deepEqual(body.data.rejectedMetricNames, ["http.body_size", "nodejs.eventloop.delay"]);
+    assert.deepEqual(f.store.all("SELECT DISTINCT metric FROM rollups"), [{ metric: "http.requests" }]);
+    assert.equal(points(), 1, "a dropped entry uses none of the source's points");
+    for (const malformed of [
+      { name: "http.requests", value: 1, labels: { size_class: "large" } },
+      { name: "http.body_size", value: "1", labels: {} },
+      { name: "http.body_size", value: 1, labels: {}, unit: "bytes" },
+      { name: "http.body_size", value: 1, labels: { route: 1 } },
+      { name: "Http.requests", value: 1, labels: {} },
+      { name: "requests", value: 1, labels: {} },
+      { name: "custom.Not_valid", value: 1, labels: {}, definitionRevision: 1 },
+    ])
+      assert.deepEqual(await send(malformed), { status: 400, body: { error: "invalid_request" } });
+    assert.equal(points(), 1);
+  } finally {
+    await monitor.close();
+    f.destroy();
+  }
+});

@@ -329,6 +329,56 @@
                             "definitionRevision"
                           ],
                           "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "maxLength": 96,
+                              "pattern": "^(?!custom\\.)(?!(?:http\\.requests|http\\.errors|http\\.timeouts|http\\.duration|http\\.active|db\\.operations|db\\.failures|db\\.duration|db\\.pool_wait|db\\.connections|db\\.pool_used|db\\.server_duration|redis\\.commands|redis\\.failures|redis\\.reconnects|redis\\.duration|redis\\.publisher_ready|redis\\.subscriber_ready|redis\\.clients|redis\\.memory|redis\\.evictions|redis\\.cache_hits|redis\\.cache_misses|worker\\.processed|worker\\.failed|worker\\.retries|worker\\.duration|worker\\.active|worker\\.backlog|worker\\.oldest_due_seconds|worker\\.terminal|worker\\.last_start|worker\\.last_success|worker\\.next_run|worker\\.cursor|queue\\.publish_attempts|queue\\.published|queue\\.publish_failed|queue\\.publish_uncertain|queue\\.confirmed|queue\\.publish_duration|queue\\.confirm_duration|queue\\.delivered|queue\\.redelivered|queue\\.processed|queue\\.failed|queue\\.processing_duration|queue\\.acks|queue\\.nacks|queue\\.requeues|queue\\.retries|queue\\.terminal|queue\\.backpressure|queue\\.blocked|queue\\.connection_ready|queue\\.channel_ready|queue\\.ready|queue\\.unacknowledged|queue\\.consumers|queue\\.terminal_ready|queue\\.memory_alarm|queue\\.disk_alarm|queue\\.broker_connections|queue\\.broker_channels|queue\\.broker_published_total|queue\\.broker_confirmed_total|queue\\.broker_delivered_total|queue\\.broker_redelivered_total|queue\\.broker_dead_lettered_total|queue\\.producer_age|queue\\.observation_dropped|queue\\.started|queue\\.stalled|queue\\.worker_errors|queue\\.progress_events|queue\\.clock_skew|queue\\.observed_active|queue\\.worker_ready|queue\\.last_progress|queue\\.waiting|queue\\.active|queue\\.delayed|queue\\.prioritized|queue\\.waiting_children|queue\\.paused_waiting|queue\\.paused|queue\\.completed_retained|queue\\.failed_retained|queue\\.metrics_completed_total|queue\\.metrics_failed_total|queue\\.queue_wait|queue\\.retry_delay|process\\.rss|process\\.heap|process\\.cpu_ms|process\\.event_loop_ms|process\\.uptime|sdk\\.dropped|sdk\\.flush_failed|operations\\.exceptions)$)[a-z][a-z0-9_]*(?:\\.[a-z0-9_]+)+$"
+                            },
+                            "labels": {
+                              "default": {},
+                              "type": "object",
+                              "propertyNames": {
+                                "type": "string",
+                                "pattern": "^[a-z][a-z0-9_]{0,31}$"
+                              },
+                              "additionalProperties": {
+                                "type": "string",
+                                "maxLength": 160
+                              }
+                            },
+                            "value": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1000000000000000
+                            },
+                            "count": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 1000000000000000
+                            },
+                            "sum": {
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1000000000000000
+                            },
+                            "buckets": {
+                              "type": "array",
+                              "items": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 1000000000000000
+                              }
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "labels"
+                          ],
+                          "additionalProperties": false
                         }
                       ]
                     }
@@ -448,7 +498,7 @@
                           "type": "integer",
                           "minimum": -9007199254740991,
                           "maximum": 9007199254740991,
-                          "description": "Samples in the dropped entries."
+                          "description": "Samples in the dropped entries; an unknown_metric entry without a count is one."
                         },
                         "rejectReasons": {
                           "type": "object",
@@ -457,7 +507,7 @@
                             "minimum": -9007199254740991,
                             "maximum": 9007199254740991
                           },
-                          "description": "Dropped entries by reason: label_not_registered (a custom entry's label key or value that its definition does not declare; built-in labels need no registration), custom_sample_limit (past the metric's per-UTC-minute sample quota), custom_storage_reservation (the definition's estimated daily growth at the service's active instances is over HM_MAX_CUSTOM_DAILY_MB, for example after an extra instance; it fits again once instances stop sending), custom_series_limit (a new series past the definition's maxSeries) or series_limit (a new series, built-in or custom, past the service's or app's series ceiling; the ceilings and maxSeries count series written in the last hour). Empty when nothing was dropped."
+                          "description": "Dropped entries by reason: label_not_registered (a custom entry's label key or value that its definition does not declare; built-in labels need no registration), custom_sample_limit (past the metric's per-UTC-minute sample quota), custom_storage_reservation (the definition's estimated daily growth at the service's active instances is over HM_MAX_CUSTOM_DAILY_MB, for example after an extra instance; it fits again once instances stop sending), custom_series_limit (a new series past the definition's maxSeries), series_limit (a new series, built-in or custom, past the service's or app's series ceiling; the ceilings and maxSeries count series written in the last hour) or unknown_metric (a built-in name this collector does not know, from a newer SDK). Empty when nothing was dropped."
                         },
                         "rejectedMetricNames": {
                           "type": "array",

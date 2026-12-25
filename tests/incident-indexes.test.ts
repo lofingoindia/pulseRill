@@ -68,6 +68,10 @@ test("incident retention, timeline and alert queue use indexes, not scans (#57)"
     for (const index of [0, 1, 2])
       assert.match(plans[`alertQueue${index}`].join(" | "), /INDEX alert_due \(delivered=\? AND due<\?\)/);
     assert.match(plans.alertQueue2.join(" | "), /SEARCH x USING (COVERING )?INDEX alert_attempts_at/);
+    // A recovery looks up the earlier alerts of its own incident; walking the
+    // pending alerts for each one takes quadratic time in the queue.
+    for (const index of [1, 2])
+      assert.match(plans[`alertQueue${index}`].join(" | "), /SEARCH e USING INDEX sqlite_autoindex_alerts_1 \(incident=\?\)/);
   } finally {
     f.destroy();
   }

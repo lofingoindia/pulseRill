@@ -49,11 +49,12 @@ function finishUnsendable(store: Store, now: number) {
 /**
  * The newest alert that may be sent now: a current outage goes before a
  * backlog. An app at five attempts in the last minute is passed over, and a
- * recovery waits for the earlier alerts of its incident.
+ * recovery waits for the earlier alerts of its incident. The unary + makes that
+ * check read the incident's own alerts, not every pending one (alert_due).
  */
 const nextDue = (store: Store, now: number) =>
   store.all<Pending>(
-    "SELECT a.id,a.incident,a.event,a.attempts,i.app,i.environment,i.service,i.status,i.reason,i.opened,i.resolved FROM alerts a JOIN incidents i ON i.id=a.incident WHERE a.delivered IS NULL AND a.due<=? AND i.app NOT IN (SELECT l.app FROM alert_attempts x JOIN alerts r ON r.id=x.alert JOIN incidents l ON l.id=r.incident WHERE x.at>? GROUP BY l.app HAVING COUNT(*)>=5) AND NOT (a.event='resolved' AND EXISTS(SELECT 1 FROM alerts e WHERE e.incident=a.incident AND e.id<a.id AND e.delivered IS NULL AND e.due<?)) ORDER BY a.due DESC,a.id DESC LIMIT 1",
+    "SELECT a.id,a.incident,a.event,a.attempts,i.app,i.environment,i.service,i.status,i.reason,i.opened,i.resolved FROM alerts a JOIN incidents i ON i.id=a.incident WHERE a.delivered IS NULL AND a.due<=? AND i.app NOT IN (SELECT l.app FROM alert_attempts x JOIN alerts r ON r.id=x.alert JOIN incidents l ON l.id=r.incident WHERE x.at>? GROUP BY l.app HAVING COUNT(*)>=5) AND NOT (a.event='resolved' AND EXISTS(SELECT 1 FROM alerts e WHERE e.incident=a.incident AND e.id<a.id AND +e.delivered IS NULL AND +e.due<?)) ORDER BY a.due DESC,a.id DESC LIMIT 1",
     now,
     now - 60000,
     never,

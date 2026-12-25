@@ -129,3 +129,29 @@ test("worker backlog and age never cross observer, stage or measured-interval id
     w.f.destroy();
   }
 });
+
+test("a healthy observer adds no evidence of another one's overdue worker or missing subscriber", () => {
+  const w = observers("worker"),
+    r = observers("redis");
+  const ready = (value: number): Metric[] => [
+    { name: "redis.subscriber_ready", value, labels: {} },
+  ];
+  try {
+    for (const [o, bad, good] of [
+      [w, worker(3, 3600), worker(0, 0)],
+      [r, ready(0), ready(1)],
+    ] as const) {
+      o.report("bad", o.now - 2000, bad);
+      o.report("healthy", o.now - 1000, good);
+      const first = o.evidence();
+      assert.equal(first.candidate, "Degraded");
+      o.report("healthy", o.now, good);
+      assert.equal(o.evidence().evidenceId, first.evidenceId);
+      o.report("bad", o.now, bad);
+      assert.ok(o.evidence().evidenceId > first.evidenceId);
+    }
+  } finally {
+    w.f.destroy();
+    r.f.destroy();
+  }
+});

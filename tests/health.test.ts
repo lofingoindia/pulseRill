@@ -145,3 +145,86 @@ test("alternating Healthy and Idle is one recovery and resolves the incident", (
     s.f.destroy();
   }
 });
+
+/**
+ * `count` instances with a heartbeat a minute each, spread over the minute:
+ * node-1 sends `failing` from its second one on, as often as listed, then
+ * Healthy again. Returns the ticks after its first failure at which the
+ * incident was opened and resolved.
+ */
+function oneFails(count: number, failing: HealthStatus[]) {
+  const s = simulate({ HM_MAX_INSTANCES: "10" });
+  try {
+    let opened: number | undefined, resolved: number | undefined;
+    for (let at = -4; at < 40; at++) {
+      for (let i = 0; i < count; i++) {
+        if ((at + 40 - i) % 4) continue;
+        const status = i === 0 && at >= 0 ? failing[at / 4] : undefined;
+        if (status) s.beat(status, "unavailable", "node-1");
+        else s.beat("Healthy", "connected", `node-${i + 1}`);
+      }
+      s.tick();
+      const [incident] = s.incidents();
+      if (incident) opened ??= at;
+      if (incident?.resolved) resolved ??= at;
+    }
+    assert.ok(s.incidents().length <= 1);
+    return { opened, resolved };
+  } finally {
+    s.f.destroy();
+  }
+}
+
+test("too few failing heartbeats open no incident, however many healthy instances keep reporting", () => {
+  for (const count of [1, 2, 3, 10])
+    for (const failing of [["Down"], ["Degraded"], ["Down", "Down"]] as HealthStatus[][])
+      assert.deepEqual(
+        oneFails(count, failing),
+        { opened: undefined, resolved: undefined },
+        `${failing} among ${count} instances`,
+      );
+});
+
+test("a lasting failure of one instance opens an incident at its third heartbeat, whatever the others report", () => {
+  for (const count of [1, 2, 3, 10]) {
+    const { opened, resolved } = oneFails(count, ["Down", "Degraded", "Down", "Down"]);
+    // Two minutes after its first failing heartbeat, as with one instance.
+    assert.equal(opened, 8, `${count} instances`);
+    // It reports Healthy from tick 16 on; every healthy heartbeat confirms that.
+    assert.ok(resolved! > 16 && resolved! <= 20, `${count} instances: ${resolved}`);
+  }
+});
+
+test("the failure of every instance is confirmed by all of them", () => {
+  const s = simulate({ HM_MAX_INSTANCES: "10" });
+  try {
+    for (let i = 1; i <= 10; i++) s.beat("Healthy", "connected", `node-${i}`);
+    s.tick();
+    for (let i = 1; i <= 10; i++) {
+      s.beat("Down", "unavailable", `node-${i}`);
+      if (i % 4 === 0) s.tick();
+    }
+    s.tick();
+    assert.equal(s.incidents().length, 1);
+  } finally {
+    s.f.destroy();
+  }
+});
+
+test("an instance that recovers leaves no new evidence for the one still failing", () => {
+  const s = simulate();
+  try {
+    s.beat("Down", "unavailable", "node-1");
+    s.tick();
+    s.beat("Down", "unavailable", "node-2");
+    s.tick();
+    for (let i = 0; i < 3; i++) {
+      s.beat("Healthy", "connected", "node-2");
+      s.tick();
+    }
+    assert.equal(s.state().streak, 2);
+    assert.deepEqual(s.incidents(), []);
+  } finally {
+    s.f.destroy();
+  }
+});

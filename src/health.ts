@@ -64,6 +64,11 @@ export function serviceEvidence(
     : "Unknown";
   let reason =
     fresh.find((o) => o.status === status)?.reason ?? "telemetry_stale";
+  // Only a new heartbeat behind the status is new evidence of it: a healthy
+  // instance must not confirm the failure of another one.
+  let confirming = fresh.filter(
+    (o) => condition(o.status) === condition(status),
+  );
   const rows = store.all<{
     metric: string;
     value: number;
@@ -123,6 +128,7 @@ export function serviceEvidence(
     workerGroups.set(key, group);
   }
   const workers = [...workerGroups.values()].map((group) => ({
+    instance: (group.backlog ?? group.age)!.instance,
     backlog: group.backlog?.value,
     // Backlog and age describe the same original observation, not two maxima.
     oldestDue:
@@ -131,20 +137,20 @@ export function serviceEvidence(
         : undefined,
     measured: group.backlog?.measured ?? group.age?.measured ?? 0,
   }));
-  const overdue = workers.find(
+  const overdue = workers.filter(
     (worker) =>
       (worker.backlog ?? 0) > 0 &&
       (worker.oldestDue ?? -1) >= policy.backlogAgeSeconds,
   );
   const representative =
-    overdue ??
+    overdue[0] ??
     workers.sort(
       (a, b) =>
         (b.backlog ?? -1) - (a.backlog ?? -1) || b.measured - a.measured,
     )[0];
   const backlog = representative?.backlog,
     oldestDue = representative?.oldestDue;
-  const missingSubscriber = gauges.some((row) => {
+  const missingSubscribers = gauges.filter((row) => {
     if (row.metric !== "redis.subscriber_ready" || row.value !== 0)
       return false;
     const observation = fresh.find((value) => value.instance === row.instance)!;
@@ -156,6 +162,8 @@ export function serviceEvidence(
       capabilities.some((value) => value.state === "available")
     );
   });
+  const reportedBy = (sources: { instance: string }[]) =>
+    fresh.filter((o) => sources.some((source) => source.instance === o.instance));
   if (fresh.length && (status === "Healthy" || status === "Idle")) {
     if (requests >= 100 && errors / requests >= policy.errorRate) {
       status = "Degraded";
@@ -163,12 +171,14 @@ export function serviceEvidence(
     } else if (samples >= 100 && p95 !== null && p95 >= policy.latencyMs) {
       status = "Degraded";
       reason = "api_latency";
-    } else if (overdue) {
+    } else if (overdue.length) {
       status = "Degraded";
       reason = "worker_backlog_overdue";
-    } else if (missingSubscriber) {
+      confirming = reportedBy(overdue);
+    } else if (missingSubscribers.length) {
       status = "Degraded";
       reason = "redis_subscriber_missing";
+      confirming = reportedBy(missingSubscribers);
     } else if (
       service.type === "worker" &&
       workers.length &&
@@ -182,7 +192,7 @@ export function serviceEvidence(
   return {
     candidate: status,
     reason,
-    evidenceId: observations.reduce((max, o) => Math.max(max, o.id), 0),
+    evidenceId: confirming.reduce((max, o) => Math.max(max, o.id), 0),
     freshness: observations.length
       ? now - Math.max(...observations.map((o) => o.measured))
       : null,
@@ -219,7 +229,8 @@ export function evaluateHealth(store: Store, now = Date.now()) {
         service.environment,
         service.service,
       );
-      const newEvidence = evidence.evidenceId !== previous?.evaluated;
+      const evaluated = previous?.evaluated ?? 0,
+        newEvidence = evidence.evidenceId > evaluated;
       const observed = condition(evidence.candidate);
       const streak =
         previous && condition(previous.candidate) === observed
@@ -251,7 +262,7 @@ export function evaluateHealth(store: Store, now = Date.now()) {
         streak,
         evidence.reason,
         changedAt,
-        evidence.evidenceId,
+        Math.max(evaluated, evidence.evidenceId),
       );
       const incident = store.one<Incident>(
         "SELECT * FROM incidents WHERE app=? AND environment=? AND service=? AND resolved IS NULL",

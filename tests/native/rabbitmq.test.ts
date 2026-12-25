@@ -57,7 +57,8 @@ test(
     };
     const monitorPassword = randomBytes(32).toString("hex");
     const history: { test: string; passed: boolean }[] = [];
-    let collectorClosed = false;
+    let collectorClosed = false,
+      erlangVersion: string | undefined;
     const run = async (name: string, work: () => Promise<void>) =>
       context.test(name, async () => {
         await work();
@@ -183,7 +184,9 @@ test(
       const report = rabbitmqAcknowledgements(worker, identity);
       await run("01 authenticated broker and AMQP connectivity", async () => {
         const response = await broker.request("/api/overview");
-        assert.equal((await response.json()).rabbitmq_version, "4.3.6");
+        const overview = await response.json();
+        assert.equal(overview.rabbitmq_version, "4.3.6");
+        erlangVersion = overview.erlang_version;
         assert.ok(connection.connection.serverProperties);
       });
       await run(
@@ -1084,7 +1087,7 @@ test(
         JSON.stringify(
           {
             brokerVersion: "4.3.6",
-            erlang: "28.5.0.7",
+            erlang: erlangVersion,
             amqplib: "2.2.0",
             native: true,
             passed: history.length === 26,

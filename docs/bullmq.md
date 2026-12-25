@@ -1,6 +1,6 @@
 # BullMQ integration
 
-The optional `@pulserill/sdk/bullmq` entry is implemented against **BullMQ 6.3.12** and **Node Redis 6.3.0**. Nine focused tests and **31 actual native checks** pass with **Redis 8.0.5**, including independent worker processes, worker crashes/stall recovery, Redis restart, retries/delays, flows, bulk jobs, v6 Job Schedulers and verified trace links. Sustained mixed-workload performance and Linux production qualification remain separate release gates.
+The optional `@pulserill/sdk/bullmq` entry is implemented against **BullMQ 6.3.12** and **Node Redis 6.3.0**. Its unit tests and **31 actual native checks** pass with **Redis 8.0.5**, including independent worker processes, worker crashes/stall recovery, Redis restart, retries/delays, flows, bulk jobs, v6 Job Schedulers and verified trace links. Sustained mixed-workload performance and Linux production qualification remain separate release gates.
 
 The SDK imports no BullMQ/Redis driver, creates no Queue, Worker, QueueEvents or Redis connection and owns no job execution policy. Applications provide their existing handles. The collector's BullMQ/Redis dependencies are development-only for native testing. SQL-backed scheduled work is observed separately (see [queues](queues.md)).
 
@@ -110,7 +110,7 @@ Owners using addBulk, FlowProducer or v6 Job Schedulers can call `bullmqMessageM
 
 ## Native test status
 
-Run the native suite from the repository root on Linux with `redis-server` (Redis 8) on `PATH`, or `REDIS_SERVER_PATH` set to the executable: `npm run test:bullmq`. It goes through `scripts/run-qualification.sh` with a fixed 1,200-second deadline and writes its report to `.local/qualification/messaging-adapters-bullmq.json`; the npm script takes no other options.
+Run the native suite from the repository root on Linux with `redis-server` (exactly Redis 8.0.5) on `PATH`, or `REDIS_SERVER_PATH` set to the executable: `npm run test:bullmq`. It goes through `scripts/run-qualification.sh` with a fixed 1,200-second deadline and writes its report to `.local/qualification/messaging-adapters-bullmq.json`; the npm script takes no other options.
 
 `npm run test:bullmq` runs **31 native child checks** (32 node:test results including the parent). It uses an isolated authenticated Redis owner with AOF/always fsync and actual BullMQ/Node Redis handles. A worker subprocess is killed only after it claims a real job; another worker reclaims it after the actual lease expires. Two other subprocesses consume concurrently. HTTP producer/independent receiver proofs, ACL denial, payload exclusion, locks, retries, delays, flows, bulk submission and Job Scheduler templates are checked through real execution and authenticated collector query APIs. The trace checks keep every root (`sampleRate: 1`), except in the independent worker process: it samples no roots of its own (`sampleRate: 0`), so its span shows that it follows the verified producer's decision.
 

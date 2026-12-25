@@ -79,7 +79,7 @@ Query each scope with its separate read token through `/v1/metrics`, `/v1/traces
 
 ## Reproduce native qualification
 
-From the repository root, on Linux with Docker (for RabbitMQ) and `redis-server` on `PATH` (or `REDIS_SERVER_PATH` set to a Redis 8 executable):
+From the repository root, on Linux with Docker (for RabbitMQ) and `redis-server` on `PATH` (or `REDIS_SERVER_PATH` set to the executable; exactly Redis 8.0.5):
 
 ```sh
 npm run build

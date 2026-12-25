@@ -338,7 +338,11 @@ test("a HEAD request opens no stream", { timeout: 10000 }, async (t) => {
   const headers = { cookie: user.cookie };
   // More than one session may hold.
   for (let i = 0; i < 5; i++) {
-    const head = await fetch(url, { method: "HEAD", headers, signal: controller.signal });
+    const head = await fetch(url, {
+      method: "HEAD",
+      headers,
+      signal: controller.signal,
+    });
     assert.equal(head.status, 404);
   }
   const response = await fetch(url, { headers, signal: controller.signal });

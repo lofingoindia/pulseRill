@@ -4,6 +4,7 @@ import http from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import { connect } from "node:net";
 import { setTimeout as pause } from "node:timers/promises";
+import { gzipSync } from "node:zlib";
 import { fixture } from "./fixture.js";
 import { attrs, nanos, otlpRequest, spanId, traceId } from "./otlp-encode.js";
 import { createStorageRuntime } from "../src/storage-runtime.js";
@@ -48,7 +49,8 @@ async function started(env: NodeJS.ProcessEnv = {}, mount: { release?: SharedArr
     /** Every slot and byte is back, nothing failed and storage answers. */
     async recovered() {
       let { execution } = await runtime.snapshot();
-      for (const until = Date.now() + 5000; execution.pending && Date.now() < until; ) {
+      const busy = () => execution.pending || execution.uploading;
+      for (const until = Date.now() + 5000; busy() && Date.now() < until; ) {
         await pause(10);
         ({ execution } = await runtime.snapshot());
       }
@@ -245,9 +247,7 @@ test("requests that outlive their callers do not cost the storage channel its co
     for (let i = 0; i < 24; i++)
       await new Promise<void>((resolve) => {
         const socket = connect(r.port, "127.0.0.1", () =>
-          socket.write(
-            "POST /console/auth/login HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n",
-          ),
+          socket.write("POST /console/auth/login HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n"),
         );
         socket.on("close", () => resolve());
         setTimeout(() => socket.destroy(), 20);
@@ -418,7 +418,10 @@ test("stalled uploads share a budget: past it the oldest is refused, and a sende
       await until(async () => (await uploading()) === held);
     }
     assert.ok(held <= uploadBytes && held > uploadBytes - 100);
-    assert.deepEqual(stalled.map((upload) => upload.answer()), ["", "", "", "", ""]);
+    assert.deepEqual(
+      stalled.map((upload) => upload.answer()),
+      ["", "", "", "", ""],
+    );
     // An exporter's requests of about 400 KB each.
     const values = Object.fromEntries(
       Array.from({ length: 14 }, (_, i) => ["k" + i, "x".repeat(2000)]),
@@ -458,7 +461,10 @@ test("stalled uploads share a budget: past it the oldest is refused, and a sende
     assert.match(head, /^HTTP\/1\.1 503 /);
     assert.match(head, /\r\nretry-after: 1\r\n/i);
     assert.deepEqual(JSON.parse(body), { error: "storage_capacity" });
-    assert.deepEqual(stalled.slice(1).map((upload) => upload.answer()), ["", "", "", ""]);
+    assert.deepEqual(
+      stalled.slice(1).map((upload) => upload.answer()),
+      ["", "", "", ""],
+    );
     assert.equal(await uploading(), held - (native - 1 - uploadFreeBytes));
     // It may still send the rest: its connection is not reset, but goes on.
     stalled[0].socket.write("xGET /readyz HTTP/1.1\r\nHost: x\r\n\r\n");
@@ -515,3 +521,163 @@ test("a body counts against the upload budget only while the front keeps it", as
     await r.close();
   }
 });
+
+for (const proxies of ["", "127.0.0.0/8"])
+  test(`malformed header values are answered like any others${proxies && ", also from a trusted proxy"}`, async () => {
+    const r = await started({ HM_TRUSTED_PROXIES: proxies });
+    try {
+      for (const [lines, expected] of [
+        // What the parser itself refuses.
+        ["Content-Length: 5", 400],
+        ["Transfer-Encoding: gzip", 400],
+        ["Authorization: Bearer a\0b", 400],
+        ["no colon", 400],
+        // What only means something to a handler.
+        ["Host: y", 401],
+        ["Content-Type: @@", 415],
+        ["Content-Type:", 415],
+        ["Content-Encoding: gzip, gzip", 401],
+        ["Authorization: Bearer \xe9\xff", 401],
+        ["Authorization:", 401],
+        ["Cookie: \x80=\xff; =; ;;", 401],
+        ["Set-Cookie: a\r\nSet-Cookie: b", 401],
+        ["Trailer: x\r\nTE: trailers", 401],
+        // What the front sets for itself, or takes a caller's address from.
+        ["X-Pulserill-Request: 1\r\nX-Pulserill-Transport: a", 401],
+        ["X-Forwarded-For: 1.2.3.4, \xe9\r\nX-Forwarded-For: ::ffff", 401],
+      ] as const) {
+        const type = lines.startsWith("Content-Type") ? "" : "Content-Type: application/json\r\n";
+        const answer = await r.send(
+          `POST /v1/traces HTTP/1.1\r\nHost: x\r\nConnection: close\r\n${type}Content-Length: 2\r\n${lines}\r\n\r\n{}`,
+        );
+        assert.equal(status(answer), expected, `${lines}: ${answer}`);
+      }
+      await r.recovered();
+    } finally {
+      await r.close();
+    }
+  });
+
+/** mulberry32: a seed names the same requests on every run. */
+function random(seed: number) {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const hostileBodies = [
+  "",
+  "{",
+  "null",
+  "[]",
+  "{}",
+  '{"__proto__":{"a":1}}',
+  "\0".repeat(500),
+  "[".repeat(100000),
+  "x".repeat(300000),
+  gzipSync("{}"),
+  gzipSync("{}").subarray(0, 12),
+  gzipSync(Buffer.alloc(6e6)),
+  Buffer.from([0x0a, 0xff, 0xff, 0xff, 0xff, 0x0f]),
+].map((body) => Buffer.from(body));
+
+/** One connection: its bytes, cut short or not, in how many parts, and when it ends. */
+function hostileConnection(rng: () => number, tokens: string[]) {
+  const chance = (p: number) => rng() < p;
+  const pick = <T>(values: readonly T[]) => values[Math.floor(rng() * values.length)];
+  const request = () => {
+    const body = pick(hostileBodies);
+    const path = pick([
+      "/v1/ingest/metrics",
+      "/v1/ingest/traces",
+      "/v1/traces",
+      "/v1/%74races",
+      "/v1/traces/" + "a".repeat(32),
+      "/v1/stream",
+      "/v1/strea%6d",
+      "/v1/settings",
+      "/readyz",
+      "/%zz",
+      "//",
+      "*",
+      "http://x/v1/traces",
+      "/\xe9",
+    ]);
+    const query = pick(["", "?app=restaurant&environment=test", "?x=%ff", "?" + "a=1&".repeat(50)]);
+    const method = pick(["GET", "GET", "POST", "POST", "HEAD", "PUT", "OPTIONS", "TRACE", "NOPE"]);
+    const chunked = chance(0.25);
+    const length = body.length + (chance(0.05) ? 10 : chance(0.05) ? -3 : 0);
+    const maybe = (p: number, ...lines: string[]) => (chance(p) ? lines : []);
+    const head = [
+      `${method} ${path}${query} HTTP/1.${chance(0.05) ? 0 : 1}`,
+      "Host: x",
+      ...maybe(0.8, "Authorization: Bearer " + pick(tokens)),
+      ...maybe(
+        0.85,
+        "Content-Type: " +
+          pick(["application/json", "application/json", "application/x-protobuf", "@@", ""]),
+      ),
+      ...maybe(0.3, "Content-Encoding: " + pick(["gzip", "br", "gzip, gzip"])),
+      ...maybe(0.1, "Expect: " + pick(["100-continue", "x"])),
+      ...maybe(0.05, "Connection: upgrade", "Upgrade: websocket"),
+      ...maybe(0.05, "X-Pulserill-Request: 1", "X-Pulserill-Transport: a"),
+      ...maybe(0.05, "X-Forwarded-For: 1.2.3.4, \xe9"),
+      ...maybe(0.05, "Cookie: " + "a".repeat(16000 + Math.floor(rng() * 400))),
+      ...maybe(0.05, "Content-Length: 5"),
+      ...maybe(0.1, "Connection: close"),
+      ...(chunked ? ["Transfer-Encoding: chunked"] : maybe(0.95, "Content-Length: " + length)),
+      "",
+      "",
+    ].join("\r\n");
+    const chunk = body.length ? [body.length.toString(16) + "\r\n", body, "\r\n"] : [];
+    const parts = chunked ? [...chunk, chance(0.9) ? "0\r\n\r\n" : "zz\r\n"] : [body];
+    return Buffer.concat([Buffer.from(head, "latin1"), ...parts.map((part) => Buffer.from(part))]);
+  };
+  const data = Buffer.concat(
+    Array.from({ length: chance(0.2) ? 1 + Math.floor(rng() * 6) : 1 }, request),
+  );
+  return {
+    data: data.subarray(0, chance(0.15) ? Math.floor(rng() * data.length) : data.length),
+    parts: chance(0.1) ? 5 : 1,
+    lifetime: pick([0, 1, 5, 20, 100, 200]),
+    reset: chance(0.3),
+  };
+}
+
+for (const seed of [1, 2, 3])
+  test(`whatever bytes arrive, the process stays up and every slot comes back (seed ${seed})`, async () => {
+    const r = await started();
+    try {
+      const rng = random(seed);
+      const tokens = [r.f.ingest.token, r.f.read.token, "bad"];
+      let answered = 0;
+      for (let round = 0; round < 10; round++) {
+        await Promise.all(
+          Array.from({ length: 40 }, async () => {
+            const { data, parts, lifetime, reset } = hostileConnection(rng, tokens);
+            const socket = connect(r.port, "127.0.0.1");
+            const closed = new Promise((resolve) => socket.on("close", resolve));
+            // The collector may close first; that is an answer too.
+            socket.on("error", () => {});
+            socket.on("data", () => answered++);
+            const part = Math.ceil(data.length / parts);
+            for (let sent = 0; sent < data.length; sent += part) {
+              socket.write(data.subarray(sent, sent + part));
+              if (parts > 1) await pause(3);
+            }
+            await pause(lifetime);
+            if (reset) socket.resetAndDestroy();
+            else socket.destroy();
+            await closed;
+          }),
+        );
+        await r.recovered();
+      }
+      assert.ok(answered > 100, `${answered} answers`);
+    } finally {
+      await r.close();
+    }
+  });

@@ -287,6 +287,9 @@ export async function createMonitor(
     consoleActors = new WeakSet<FastifyRequest>(),
     clients = new Set<Client>();
   app.server.maxConnections = config.maxConnections;
+  // The front has applied Node's limit of 1000 header lines, then added its
+  // own: a second limit here would cut those off.
+  if (options.transport) app.server.maxHeadersCount = 0;
   // Trace quota drops (#224), already limited to one line a minute per scope
   // and reason.
   store.warn = (fields, message) => app.log.warn(fields, message);

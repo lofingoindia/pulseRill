@@ -1,0 +1,167 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import { syncBuiltinESMExports } from "node:module";
+import { connect } from "node:net";
+import { setTimeout as pause } from "node:timers/promises";
+import { fixture } from "./fixture.js";
+import { createStorageRuntime } from "../src/storage-runtime.js";
+
+// Requests no ordinary client sends, over raw sockets. Whatever arrives, the
+// process stays up, every storage slot comes back and other callers are served.
+
+/** A storage runtime with the fixture routes, and how to call it byte by byte. */
+async function started(env: NodeJS.ProcessEnv = {}) {
+  const f = fixture({ NODE_ENV: "test", HM_REQUESTS_PER_MINUTE: "1000", ...env });
+  f.store.close();
+  const runtime = await createStorageRuntime({
+    config: f.config,
+    timers: false,
+    background: false,
+    mount: {
+      module: new URL("./storage-runtime-mount.js", import.meta.url).href,
+      options: {},
+    },
+  });
+  const failures: string[] = [];
+  runtime.app.server.on("storageFailure", (reason: string) => failures.push(reason));
+  const endpoint = await runtime.app.listen({ host: "127.0.0.1", port: 0 });
+  const port = Number(new URL(endpoint).port);
+  return {
+    f,
+    runtime,
+    endpoint,
+    port,
+    settings: "/v1/settings?" + new URLSearchParams(f.scope),
+    /** Sends bytes on a connection of their own; resolves with all it answers. */
+    send(data: string) {
+      return new Promise<string>((resolve, reject) => {
+        let answer = "";
+        const socket = connect(port, "127.0.0.1", () => socket.write(data, "latin1"));
+        socket.setTimeout(8000, () => socket.destroy(Error("no answer")));
+        socket.on("data", (chunk) => (answer += chunk.toString("latin1")));
+        socket.on("error", reject);
+        socket.on("close", () => resolve(answer));
+      });
+    },
+    /** Every slot and byte is back, nothing failed and storage answers. */
+    async recovered() {
+      let { execution } = await runtime.snapshot();
+      for (const until = Date.now() + 5000; execution.pending && Date.now() < until; ) {
+        await pause(10);
+        ({ execution } = await runtime.snapshot());
+      }
+      assert.deepEqual(failures, []);
+      assert.deepEqual(
+        [execution.active, execution.pending, execution.bytes, execution.failed],
+        [0, 0, 0, false],
+      );
+      const ready = await fetch(endpoint + "/readyz");
+      await ready.body?.cancel();
+      assert.equal(ready.status, 200);
+    },
+    async close() {
+      await runtime.close();
+      f.destroy();
+    },
+  };
+}
+const status = (answer: string) => Number(answer.split(" ")[1]);
+/** Replaces the call the front reaches the storage owner with, until `undo`. */
+function upstream(replacement: typeof http.request) {
+  const original = http.request;
+  const set = (value: typeof http.request) => {
+    http.request = value;
+    syncBuiltinESMExports();
+  };
+  set(replacement);
+  return { undo: () => set(original) };
+}
+
+test("a request whose headers the public listener accepts is served, with the headers the front adds", async () => {
+  const r = await started();
+  try {
+    const { active } = r.runtime.limits;
+    const seen = new Set<number>();
+    // Around Node's 16 KiB limit, more requests than there are storage slots.
+    for (let padding = 15900; padding <= 16400; padding += 20) {
+      const answer = await r.send(
+        `GET ${r.settings} HTTP/1.1\r\nHost: x\r\nCookie: ${"a".repeat(padding)}\r\nConnection: close\r\n\r\n`,
+      );
+      // Only the public listener's own 431 is sent before any hook runs.
+      const refusedByFront = !answer.includes("x-content-type-options");
+      assert.equal(status(answer), refusedByFront ? 431 : 401, `${padding}: ${answer}`);
+      seen.add(status(answer));
+    }
+    assert.deepEqual([...seen].sort(), [401, 431], "both sides of the limit were tried");
+    // Node reads at most 1000 header lines; three are named here.
+    const lines = Array.from({ length: 997 }, (_, i) => `h${i}: 1\r\n`).join("");
+    for (let i = 0; i <= active; i++) {
+      const answer = await r.send(
+        `GET ${r.settings} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nAuthorization: Bearer ${r.f.read.token}\r\n${lines}\r\n`,
+      );
+      assert.equal(status(answer), 200, answer);
+    }
+    await r.recovered();
+  } finally {
+    await r.close();
+  }
+});
+
+test("an Expect header is the front's to answer and never reaches the storage owner", async () => {
+  const r = await started();
+  try {
+    // HTTP/1.0 has no expectations: the header means nothing there.
+    for (let i = 0; i <= r.runtime.limits.active; i++)
+      assert.equal(
+        status(await r.send(`GET ${r.settings} HTTP/1.0\r\nHost: x\r\nExpect: x\r\n\r\n`)),
+        401,
+      );
+    const continued = await r.send(
+      `POST /v1/ingest/metrics HTTP/1.1\r\nHost: x\r\nConnection: close\r\nExpect: 100-continue\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}`,
+    );
+    assert.match(continued, /^HTTP\/1\.1 100 Continue\r\n\r\nHTTP\/1\.1 401 /);
+    await r.recovered();
+  } finally {
+    await r.close();
+  }
+});
+
+test("an answer the private HTTP parser gives, without any handler, returns its storage slot", async () => {
+  const r = await started();
+  // No request reaches that parser in such a shape any more, so make one.
+  const { request } = http;
+  const patched = upstream(((options: http.RequestOptions, callback: () => void) =>
+    request(
+      { ...options, headers: { ...(options.headers as object), expect: "x" } },
+      callback,
+    )) as typeof http.request);
+  try {
+    for (let i = 0; i <= r.runtime.limits.active; i++)
+      assert.equal((await fetch(r.endpoint + "/fixture/client")).status, 417);
+    patched.undo();
+    await r.recovered();
+  } finally {
+    patched.undo();
+    await r.close();
+  }
+});
+
+test("an answer lost after the storage owner reported its work done is refused, not left open", async () => {
+  const r = await started();
+  try {
+    for (const [method, error] of [
+      ["GET", "storage_unavailable"],
+      ["POST", "storage_outcome_unknown"],
+    ]) {
+      const response = await fetch(r.endpoint + "/fixture/lost-answer", {
+        method,
+        signal: AbortSignal.timeout(5000),
+      });
+      assert.deepEqual([response.status, await response.json()], [503, { error }]);
+    }
+    await r.recovered();
+  } finally {
+    await r.close();
+  }
+});

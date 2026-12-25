@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type { Store } from "../src/store.js";
 import { metricsSchema } from "../src/protocol.js";
 import { setTimeout as pause } from "node:timers/promises";
+import { parentPort } from "node:worker_threads";
 
 // Only the owned test explicitly loads this module. No production fault route.
 export async function mountConsole(
@@ -48,6 +49,17 @@ export async function mountConsole(
   app.post("/fixture/exit-soon", { config: { pulserill: true } }, async () => {
     await pause(150);
     process.exit(2);
+  });
+  // Reports its work done, then loses the connection its answer would take.
+  app.route({
+    method: ["GET", "POST"],
+    url: "/fixture/lost-answer",
+    config: { pulserill: true },
+    handler: async (request) => {
+      parentPort!.postMessage({ settled: request.headers["x-pulserill-request"] });
+      await pause(100);
+      request.raw.socket.destroy();
+    },
   });
   // Holds the storage thread, as slow storage work does.
   app.post("/fixture/busy", { config: { pulserill: true } }, async () => {

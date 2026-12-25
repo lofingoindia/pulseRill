@@ -3,7 +3,12 @@ import Fastify, {
   type FastifyReply,
   type FastifyRequest,
 } from "fastify";
-import { Agent, request as httpRequest, type ClientRequest } from "node:http";
+import {
+  Agent,
+  maxHeaderSize,
+  request as httpRequest,
+  type ClientRequest,
+} from "node:http";
 import { randomBytes } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import type { EventEmitter } from "node:events";
@@ -48,6 +53,9 @@ const authRoutes = [
 ] as const;
 const hopHeaders = new Set([
   "connection",
+  // Answered by the public listener; the private one would refuse an unknown
+  // expectation itself (417).
+  "expect",
   "keep-alive",
   "proxy-authenticate",
   "proxy-authorization",
@@ -240,8 +248,13 @@ export async function createStorageRuntime(
     ),
     {
       workerData: { ...options, config, secret } satisfies StorageWorkerOptions,
-      // Not the --import and --require options of the main thread.
-      execArgv: source ? ["--import", "tsx"] : [],
+      // Not the --import and --require options of the main thread. The header
+      // limit is the public listener's doubled, so whatever that accepts plus
+      // the headers added in dispatch() fits the private listener too.
+      execArgv: [
+        `--max-http-header-size=${2 * maxHeaderSize}`,
+        ...(source ? ["--import", "tsx"] : []),
+      ],
     },
   );
   const app = Fastify({
@@ -550,6 +563,10 @@ export async function createStorageRuntime(
       (response) => {
         item.responseStarted = true;
         clearTimeout(item.timer);
+        // The owner answers when its storage work is done, so the end of the
+        // answer returns the permit. The owner's own report usually comes
+        // first, but there is none when no handler ran (a 4xx from the parser).
+        response.once("close", () => settle(item));
         if (item.detached || item.reply.raw.destroyed) {
           response.resume();
           return;
@@ -588,13 +605,15 @@ export async function createStorageRuntime(
       },
     ));
     upstream.on("error", (error: NodeJS.ErrnoException) => {
-      if (item.state === "settled" || item.responseStarted || stopping) return;
+      if (item.responseStarted) return;
       respond(
         item,
         item.request.method === "GET" || item.request.method === "HEAD"
           ? "storage_unavailable"
           : "storage_outcome_unknown",
       );
+      // Settled: the owner is done with this request, only its answer is lost.
+      if (item.state === "settled" || stopping) return;
       // Losing the private owner channel before response headers leaves its
       // execution state unknown. Fail the entire runtime closed; never enqueue
       // replacement work or wait indefinitely for a worker exit notification.

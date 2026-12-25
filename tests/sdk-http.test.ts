@@ -779,6 +779,43 @@ for (const [name, express] of frameworks)
   });
 
 for (const [name, express] of frameworks)
+  test(`${name}: a client that left before the middleware ran is recorded and leaves no request active`, async () => {
+    const { monitor, spans, metrics } = client();
+    const app = express();
+    // A session lookup that outlives the client: "close" comes before the middleware.
+    app.use(async (_req: unknown, res: ServerResponse, next: Handler) => {
+      leaving.destroy();
+      if (!res.destroyed) await once(res, "close");
+      next();
+    });
+    app.use(monitor.middleware());
+    const answered = new Promise<void>((resolve) =>
+      app.get("/orders/:id", (_req: unknown, res: ServerResponse) => {
+        res.end();
+        resolve();
+      }),
+    );
+    const server = await listen(app.listen(0, "127.0.0.1") as Server);
+    const leaving = connect(Number(new URL(server.origin).port), "127.0.0.1");
+    leaving.write("GET /orders/7 HTTP/1.1\r\nHost: shop.test\r\n\r\n");
+    try {
+      await answered;
+      await settle();
+      await monitor.flush();
+      assert.deepEqual(
+        spans.map((span) => [span.name, span.attributes["pulserill.aborted"], span.status]),
+        [["GET /orders/:id", true, undefined]],
+      );
+      const values = Object.fromEntries(metrics.map((metric) => [metric.name, metric.value]));
+      assert.equal(values["http.requests"], 1);
+      assert.equal(values["http.active"], 0);
+    } finally {
+      await monitor.shutdown();
+      await server.close();
+    }
+  });
+
+for (const [name, express] of frameworks)
   test(`${name}: HTTP metrics need no route registration: templates, method and status class; CORS preflight and 404 as "unmatched", routes past the cap as "other" (#180)`, async () => {
     const events: ExportErrorEvent[] = [];
     const { monitor, spans, metrics } = client({ onError: (event) => void events.push(event) });

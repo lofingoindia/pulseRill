@@ -2038,11 +2038,16 @@ export class MonitorClient {
           };
           response.once("finish", () => end(false));
           response.once("close", () => end(!response.writableFinished));
+          // Over before this middleware ran (an earlier one outlived the client
+          // or answered): neither event comes any more, so end it here, once
+          // the router has named the route.
+          const over = response.destroyed || response.writableFinished;
           try {
             next?.();
           } catch (error) {
             thrown = { error };
           }
+          if (over) end(!response.writableFinished);
         });
       this.runSpan(
         "http.request",
@@ -3515,6 +3520,8 @@ export type NodeRequest = {
 export type NodeResponse = {
   statusCode: number;
   writableFinished?: boolean;
+  /** Whether its connection is already gone. */
+  destroyed?: boolean;
   /** Whether the status line was sent (the status is then the client's answer). */
   headersSent?: boolean;
   /** The error the server destroyed the response with, if any. */

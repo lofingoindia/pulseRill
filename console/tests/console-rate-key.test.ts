@@ -24,7 +24,7 @@ test("signed-in users in one IPv6 /64 each get their own Console budget", async 
   // Exhaust the owner's budget (sign-in steps before MFA completes count
   // against the address, not the owner).
   let status = 200;
-  for (let i = 0; i < 301 && status === 200; i++)
+  for (let i = 0; i < 601 && status === 200; i++)
     status = (await get(h, owner.cookie, "2001:db8:1:2::a")).statusCode;
   assert.equal(status, 429);
   assert.equal(
@@ -72,7 +72,7 @@ test("an MFA-pending session counts against its address, not the verified user's
   // The pending session's address is exhausted, also for cookie-less requests.
   assert.equal((await get(h, "", "2001:db8:7:7::2")).statusCode, 429);
   // The fully signed-in owner, elsewhere, still has its whole budget.
-  for (let i = 0; i < 300; i++)
+  for (let i = 0; i < 600; i++)
     assert.equal(
       (await get(h, owner.cookie, "2001:db8:8:8::1")).statusCode,
       200,

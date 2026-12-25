@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { actorSignature } from "../../src/actor.js";
 import { harness, holdMinute } from "./harness.js";
 
@@ -32,9 +35,9 @@ test("signed-in users have their own request budget, shared by all their session
       .statusCode,
     429,
   );
-  // Signed-in users in the same /64 are not affected. Each user has 300,
+  // Signed-in users in the same /64 are not affected. Each user has 600,
   // shared by all of their sessions, so more sessions buy no more requests.
-  for (let i = 0; i < 300; i++)
+  for (let i = 0; i < 600; i++)
     assert.equal(
       (await session(i % 2 ? first.cookie : second.cookie, "2001:db8:5:5::1"))
         .statusCode,
@@ -54,6 +57,42 @@ test("signed-in users have their own request budget, shared by all their session
   );
   // Another /64 has its own address budget.
   assert.equal((await session(undefined, "2001:db8:5:6::1")).statusCode, 401);
+});
+
+test("pages and assets do not use up a signed-in user's API budget, and stay limited", async (t) => {
+  holdMinute(t);
+  const root = mkdtempSync(join(tmpdir(), "pulserill-rate-"));
+  mkdirSync(join(root, "assets"));
+  writeFileSync(join(root, "index.html"), "<title>Console</title>");
+  writeFileSync(join(root, "assets", "app.js"), "");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const h = await harness(t, { staticDir: root }),
+    user = await h.login();
+  const get = async (url: string, cookie?: string) =>
+    (
+      await h.app.inject({
+        url,
+        remoteAddress: "2001:db8:5:7::1",
+        headers: cookie ? { cookie } : {},
+      })
+    ).statusCode;
+  // The API's budget is whole after as many page loads as are allowed, and
+  // pages still open once it is spent.
+  for (let i = 0; i < 599; i++)
+    assert.equal(
+      await get(i % 2 ? "/overview" : "/assets/app.js", user.cookie),
+      200,
+    );
+  for (let i = 0; i < 600; i++)
+    assert.equal(await get("/console/auth/session", user.cookie), 200);
+  assert.equal(await get("/console/auth/session", user.cookie), 429);
+  assert.equal(await get("/overview", user.cookie), 200);
+  assert.equal(await get("/assets/app.js", user.cookie), 429);
+  // Without a session they count against the address, with everything else.
+  for (let i = 0; i < 300; i++)
+    assert.equal(await get(i % 2 ? "/login" : "/assets/app.js"), 200);
+  assert.equal(await get("/login"), 429);
+  assert.equal(await get("/console/auth/session"), 429);
 });
 
 test("thousands of distinct clients never lock every client out of the Console (#66)", async (t) => {

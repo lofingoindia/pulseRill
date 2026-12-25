@@ -33,7 +33,7 @@ Contains SDK version 1.1.0.
 - The guides recommend `compression: "gzip"` when the collector is on another host. The default stays uncompressed.
 - The collector takes bursts. 128 requests may wait or run at once instead of 32, ingest waits up to 1.5 seconds for its turn instead of 250 ms, and at most four trace packets are stored at the same time, so heartbeats, metrics and the Console are served in between. When many processes send at once, as after a restart, most of them used to get `503 storage_capacity` and pause. Memory for waiting requests is bounded as before (8 MiB). See [testing and performance](docs/testing-and-performance.md).
 - A built-in metric name the collector does not know, from an SDK newer than it, costs only its own entries, reported as `unknown_metric` in `rejectReasons`. The whole packet was refused with 400. See [error codes](docs/error-codes.md).
-- An idle collector runs its maintenance every ten seconds instead of every second, and writes about a quarter as much to the disk. See [storage and retention](docs/storage-retention.md).
+- An idle collector runs its maintenance every ten seconds instead of every second, and writes about a third as much to the disk. See [storage and retention](docs/storage-retention.md).
 - The collector stays smaller under load: a burst of large trace exports peaked at about 260 MB instead of 380 MB in our measurement, for about a tenth more CPU.
 - `GET /v1/metrics?aggregate=route` returns the busiest `limit` rows, busiest first, instead of `413 query_series_too_large` when there are more. `bucket` and `resolution` of its rows are the start and length of the window they cover.
 - With `downsample=1`, the points of `GET /v1/metrics` start with the slot that holds `from`. That first, partly older slot was left out, up to several hours of a chart. Other reads return the same slots as before.
@@ -46,7 +46,7 @@ Contains SDK version 1.1.0.
 - **Console**: trace pages and the Traces tab of a service show the end of a shortened trace id, not its start.
 - **Console**: the services tables and the head of a service's page say that their error rate and p95 cover the last five minutes, whatever range is selected.
 - **Console**: the change of a counter against the previous period is grey: more requests are neither better nor worse. Counters of errors, timeouts and failures stay red when they rise.
-- **Console**: every time is shown in your local time zone on the 24-hour clock. Tooltips, data tables, the status history, incidents and traces also name the zone. Charts and the status history were in UTC while the rest was local, so an incident could not be matched to a chart. See [testing](console/docs/testing.md).
+- **Console**: every time is shown in your local time zone on the 24-hour clock. The tooltips of charts, data tables, the status history, incidents and traces also name the zone. Charts and the status history were in UTC while the rest was local, so an incident could not be matched to a chart. See [testing](console/docs/testing.md).
 - **Console**: a signed-in user may make 600 API requests a minute instead of 300, and pages and static files count against a budget of their own. Requests without a session keep 300 a minute per address. See [authentication](console/docs/authentication.md).
 - **Console**: signing in opens the page that was asked for, also after a session expired. It always opened the Overview, so a link from an alert was lost. After **Sign out** the next sign-in still starts at the Overview.
 

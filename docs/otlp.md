@@ -116,7 +116,7 @@ A services credential is meant for a Collector that forwards many services. It c
 
 The collector counts the server spans of `POST /v1/traces` as requests, so a service that sends only traces has a request rate, an error rate, a latency and a health status. It adds them to the metrics the PulseRill SDK sends (`http.requests`, `http.errors`, `http.timeouts` and `http.duration`), in the minute the span ended. The Console draws these when they are among the metrics of the service (Services, the service, Settings).
 
-- Each stored span of kind `SERVER` is one request, HTTP or not (gRPC, for example). A span that was refused, or stored by an earlier attempt of the same export, is not counted. If a proxy or a framework adds a second server span to a request under the same `service.name`, both count.
+- Each stored span of kind `SERVER` is one request, HTTP or not (gRPC, for example). A span that was refused, or stored by an earlier attempt of the same export, is not counted. One that was stored and then deleted because its trace is too deep stays counted. If a proxy or a framework adds a second server span to a request under the same `service.name`, both count.
 - A 5xx answer is an error, and 504 also a timeout. A 4xx answer is not an error. Without a status of 400 or more, a span with status `ERROR` is one.
 - The labels are the method and the outcome. There is no route, so the Performance page shows these requests as "No route", and no instance: the counts are those of the service.
 - **A service that sends `http.requests` itself, as the PulseRill SDK does, is not counted from its traces**, because its spans are the same requests. This is decided for the whole service: do not mix instances that send the metric with instances that send only traces. Counting from traces stops with the first such packet and starts an hour after the last one. The SDK sends the metric only when there were requests, so for a service with both, the first requests after more than an hour without any count twice in charts and totals; health does not count them twice.
@@ -127,7 +127,7 @@ What health makes of them, over the last five minutes:
 
 | The service | Status |
 | --- | --- |
-| sends heartbeats, or a probe checks it | as before, and Degraded when its requests fail or are slow ([thresholds](incident-runbook.md)) |
+| sends heartbeats, or a probe checks it | as before, and Degraded when its requests fail or are slow ([thresholds](incident-runbook.md)). Each new heartbeat is an observation, so with one an hour that takes up to two hours |
 | never sent a heartbeat, and its requests fail or are slow | Degraded, with an incident after three observations (one a minute) |
 | never sent a heartbeat, and fewer than half of its requests fail, or fewer than the threshold from 100 requests on | Healthy (`requests_served`) |
 | never sent a heartbeat, and has only a few requests, most of them failed | Unknown (`too_few_requests`) |

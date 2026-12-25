@@ -71,7 +71,7 @@ for form in 's/^(PULSERILL_(IMAGE|DATA_VOLUME)=.*)/\1 # pinned/' 's/^(PULSERILL_
   check "status reads .env like Compose after $form" grep -q "image $RC (.*, volume $ID-data\$" <<<"$out"
 done
 sed -E 's/^(PULSERILL_(IMAGE|DATA_VOLUME))=/export \1 = /' "$WORK/env.plain" > "$DEPLOY/.env"
-check "backup (stop, back up, start) with such a .env" ops backup
+check "backup (stop, copy, start, verify) with such a .env" ops backup
 cp -p "$WORK/env.plain" "$DEPLOY/.env"
 BK1="$(ls -d "$DEPLOY"/backups/pulserill-backup-* | tail -1)"
 check "backup holds database, keys and manifest" bash -c "docker run --rm -v '$DEPLOY/backups:/b:ro' --user 1000 --entrypoint sh '$RC' -c 'ls -la /b/$(basename "$BK1") /b/$(basename "$BK1")/.console-private && test -f /b/$(basename "$BK1")/manifest.json && test -f /b/$(basename "$BK1")/.console-private/secrets.json'"

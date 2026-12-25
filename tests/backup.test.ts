@@ -421,9 +421,22 @@ case " $* " in
     [ ! -e "$FAKE/old-release" ] || set -- "$1" "$2"
     HM_DATA_DIR="$FAKE/data" "$NODE" "$OPERATOR" "$1" "$FAKE/deploy$2" "\${@:3}" | sed "s|$FAKE/deploy||" ;;
   " rm -f pulserill-copy-"*) event "remove the copying container" ;;
-  *" compose stop "*) event stop ;;
-  *" compose up "*) event up ;;
+  *" compose stop "*)
+    # Interrupting the command does not end the stop in the container.
+    if [ -e "$FAKE/slow-stop" ]; then rm "$FAKE/slow-stop"; event stopping; exec sleep 60; fi
+    event stop ;;
+  *" compose up "*)
+    [ ! -e "$FAKE/slow-up" ] || "$NODE" -e "$SLOW_UP" || exit
+    event up ;;
 esac
+`;
+
+// Compose handles SIGINT itself, also when its caller ignores it.
+const slowUp = `
+  const fs = require("node:fs");
+  process.on("SIGINT", () => process.exit(130));
+  fs.appendFileSync(process.env.FAKE + "/events", "starting\\n");
+  setInterval(() => fs.existsSync(process.env.FAKE + "/slow-up") || process.exit(0), 100);
 `;
 
 function deployment() {
@@ -445,6 +458,7 @@ function deployment() {
         FAKE: root,
         NODE: process.execPath,
         OPERATOR: resolve("dist/src/operator.js"),
+        SLOW_UP: slowUp,
       },
       stdio: ["ignore", "ignore", "pipe"],
       detached: true, // A process group of its own, to interrupt as a terminal does.
@@ -544,6 +558,47 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
       f.allocation.cleanup();
     }
   });
+
+test("pulserill.sh backup interrupted while the collector stops waits for that before it starts it again", linux, async () => {
+  const f = deployment();
+  try {
+    writeFileSync(join(f.root, "slow-stop"), "");
+    const { child, done } = f.start("backup");
+    while (child.exitCode === null && f.events().length < 1) await delay(20);
+    process.kill(-child.pid!, "SIGINT");
+    const { code, stderr } = await done;
+    assert.deepEqual(f.events(), ["stopping", "remove the copying container", "stop", "up"]);
+    assert.equal(code, 1);
+    assert.doesNotMatch(stderr, /ERROR/);
+  } finally {
+    f.allocation.cleanup();
+  }
+});
+
+test("pulserill.sh backup interrupted again while it starts the collector still starts it", linux, async () => {
+  const f = deployment();
+  try {
+    for (const name of ["hang", "slow-up"]) writeFileSync(join(f.root, name), "");
+    const { child, done } = f.start("backup");
+    while (child.exitCode === null && f.events().length < 2) await delay(20);
+    process.kill(-child.pid!, "SIGINT");
+    while (child.exitCode === null && f.events().at(-1) !== "starting") await delay(20);
+    process.kill(-child.pid!, "SIGINT");
+    rmSync(join(f.root, "slow-up"));
+    const { code, stderr } = await done;
+    assert.deepEqual(f.events(), [
+      "stop",
+      "backup /backups --copy-only",
+      "remove the copying container",
+      "starting",
+      "up",
+    ]);
+    assert.equal(code, 1);
+    assert.doesNotMatch(stderr, /ERROR/);
+  } finally {
+    f.allocation.cleanup();
+  }
+});
 
 test("pulserill.sh update keeps the collector stopped until its backup is verified", linux, async () => {
   const f = deployment();

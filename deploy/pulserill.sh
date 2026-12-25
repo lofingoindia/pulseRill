@@ -94,6 +94,7 @@ bootstrapped() {
 
 # Runs an offline operator command with the collector stopped. Backups are
 # mounted outside the data volume.
+operator_name="" # set for one call: the name of its container
 operator() { # operator IMAGE VOLUME ARGS...
   local img="$1" vol="$2"; shift 2
   PULSERILL_IMAGE="$img" PULSERILL_DATA_VOLUME="$vol" \
@@ -234,15 +235,21 @@ case "$cmd" in
     # Ctrl-C, a lost SSH session (then nothing can be printed either). The
     # copying container can outlive its command and would still own the data.
     copier="pulserill-copy-$$"
+    # Docker's commands handle Ctrl-C themselves, so ignoring it here is not
+    # enough: a second one would end them. In a session of their own they never
+    # get it. An interrupted stop still goes on in the container, and until it
+    # has exited "up" would leave it as it is: wait for that first.
     start_again() {
-      set +e; trap '' INT TERM HUP PIPE
+      trap '' INT TERM HUP PIPE; set +e
       log "starting PulseRill again"
-      docker rm -f "$copier" >/dev/null 2>&1
-      compose up -d >/dev/null 2>&1 || log "ERROR: PulseRill is stopped; start it with 'docker compose up -d'"
+      setsid -w docker rm -f "$copier" >/dev/null 2>&1
+      [ -n "$stopped" ] || setsid -w docker compose stop pulserill >/dev/null 2>&1
+      setsid -w docker compose up -d >/dev/null 2>&1 || log "ERROR: PulseRill is stopped; start it with 'docker compose up -d'"
     }
+    stopped=""
     trap start_again EXIT
     trap 'exit 1' INT TERM HUP PIPE
-    compose stop pulserill
+    compose stop pulserill; stopped=1
     out="$(operator_name="$copier" operator "$img" "$(volume)" backup /backups --copy-only)" || die "backup failed; nothing was changed"
     healthy=1; wait_healthy 120 || { healthy=""; log "ERROR: PulseRill did not become healthy after the copy"; }
     trap - EXIT INT TERM HUP PIPE

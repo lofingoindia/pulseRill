@@ -176,7 +176,10 @@ const service = registrationSchema
   .passthrough();
 const point = scopeSchema
   .extend({
-    service: z.string(),
+    service: z.string().nullable().meta({
+      description:
+        "The service measured, or null when the point sums every service: with aggregate=all and no `service` filter.",
+    }),
     instance: z.string().nullable().meta({
       description:
         "The instance measured, or null when the point sums every instance: a counter or histogram read without an `instance` filter. Gauges are never merged.",

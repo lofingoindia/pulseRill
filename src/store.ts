@@ -133,6 +133,10 @@ export type Rollup = {
 };
 /** A rollup of a read; instance null: summed over every instance. */
 type MergedRollup = Omit<Rollup, "instance"> & { instance: string | null };
+/** A row of an aggregated read; service null: summed over every service. */
+type AggregateRow = Omit<Rollup, "service" | "estimated_bytes"> & {
+  service: string | null;
+};
 export type State = {
   app: string;
   environment: string;
@@ -3357,7 +3361,7 @@ export class Store {
   /** A row merged over instances and labels, as a point of the answer. */
   private mergedPoint(
     query: Query,
-    row: Omit<Rollup, "estimated_bytes">,
+    row: AggregateRow,
     boundaries: readonly number[],
   ) {
     const counts = JSON.parse(row.buckets) as number[];
@@ -3408,11 +3412,14 @@ export class Store {
           422,
           "aggregation_requires_counter_or_histogram",
         );
-      const slot = `bucket/${query.resolution}`;
+      const slot = `bucket/${query.resolution}`,
+        // One series of all services, unless the query names one.
+        merged = query.aggregate === "all" && !query.service,
+        series = merged ? slot : `service,${slot}`;
       // Counted first, from the index alone: a chart tries resolutions until
       // its points fit, and the sums below read every row.
       const { points } = this.one<{ points: number }>(
-        `SELECT COUNT(*) AS points FROM (SELECT DISTINCT service,${slot} FROM rollups WHERE ${where.join(" AND ")} LIMIT ?)`,
+        `SELECT COUNT(*) AS points FROM (SELECT DISTINCT ${series} FROM rollups WHERE ${where.join(" AND ")} LIMIT ?)`,
         ...params,
         query.limit + 1,
       )!;
@@ -3426,8 +3433,8 @@ export class Store {
         { length: boundaries.length + 1 },
         (_, i) => `SUM(COALESCE(json_extract(buckets,'$[${i}]'),0))`,
       ).join(",");
-      const rows = this.all<Rollup>(
-        `SELECT app,environment,service,'' AS instance,metric,'{}' AS labels,${query.resolution} AS resolution,(${slot})*${query.resolution} AS bucket,SUM(value) AS value,SUM(count) AS count,SUM(sum) AS sum,json_array(${bucketSums}) AS buckets,MAX(measured) AS measured,MAX(received) AS received FROM rollups WHERE ${where.join(" AND ")} GROUP BY app,environment,service,metric,${slot} ORDER BY bucket,service`,
+      const rows = this.all<AggregateRow>(
+        `SELECT app,environment,${merged ? "NULL AS service" : "service"},'' AS instance,metric,'{}' AS labels,${query.resolution} AS resolution,(${slot})*${query.resolution} AS bucket,SUM(value) AS value,SUM(count) AS count,SUM(sum) AS sum,json_array(${bucketSums}) AS buckets,MAX(measured) AS measured,MAX(received) AS received FROM rollups WHERE ${where.join(" AND ")} GROUP BY app,environment,metric,${series} ORDER BY bucket,service`,
         ...params,
       );
       return rows.map((row) => this.mergedPoint(query, row, boundaries));

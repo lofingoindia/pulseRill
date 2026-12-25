@@ -13,9 +13,10 @@ const clock = Math.floor(Date.now() / hour) * hour - 40 * minute;
 async function recorded(
   t: TestContext,
   hours: number,
-  metrics: (index: number) => Metric[] = (index) => [
+  metrics: (index: number, service: string) => Metric[] = (index) => [
     { name: "http.requests", labels: {}, value: index + 1 },
   ],
+  others: string[] = [],
 ) {
   t.mock.method(Date, "now", () => clock);
   const f = fixture();
@@ -25,24 +26,43 @@ async function recorded(
     f.destroy();
   });
   const start = clock - hours * hour,
-    boot = randomUUID();
+    boot = randomUUID(),
+    sources = [{ service: "api", credential: f.credential }];
+  for (const service of others) {
+    f.store.register({
+      ...f.store.service({ ...f.scope, service: "api" })!,
+      service,
+      displayName: service,
+    });
+    const { token } = f.store.issue({
+      role: "ingest",
+      owner: "tests",
+      scopes: [f.scope],
+      service,
+    });
+    sources.push({
+      service,
+      credential: f.store.authenticate("Bearer " + token),
+    });
+  }
   f.store.transaction(() => {
-    for (let index = 0; index < hours * 60; index++)
-      f.store.ingestMetrics(
-        {
-          version: 1,
-          ...f.scope,
-          service: "api",
-          instance: "node-1",
-          boot,
-          sequence: index + 1,
-          start: start + index * minute,
-          end: start + (index + 1) * minute - 1,
-          metrics: metrics(index),
-        },
-        f.credential,
-        start + (index + 1) * minute,
-      );
+    for (const { service, credential } of sources)
+      for (let index = 0; index < hours * 60; index++)
+        f.store.ingestMetrics(
+          {
+            version: 1,
+            ...f.scope,
+            service,
+            instance: "node-1",
+            boot,
+            sequence: index + 1,
+            start: start + index * minute,
+            end: start + (index + 1) * minute - 1,
+            metrics: metrics(index, service),
+          },
+          credential,
+          start + (index + 1) * minute,
+        );
   });
   monitor = await createMonitor({
     store: f.store,
@@ -92,9 +112,12 @@ async function recorded(
         points: {
           bucket: number;
           resolution: number;
-          service: string;
+          service: string | null;
+          instance: string | null;
           value: number;
           count: number;
+          sum: number;
+          buckets: number[];
           p95: number | null;
           labels: Record<string, string>;
         }[];
@@ -315,5 +338,98 @@ test("aggregate=route returns the busiest routes first and says how many there a
     (await h.read(from, clock, { aggregate: "route", metric: "http.errors" }))
       .routes,
     0,
+  );
+});
+
+test("aggregate=all merges the services of the query into one series, slot by slot", async (t) => {
+  const services = ["api", "web", "worker"];
+  const h = await recorded(
+    t,
+    7,
+    (index, service) => {
+      const nth = services.indexOf(service) + 1,
+        count = nth * (index % 5);
+      return [
+        // The worker is silent for minutes on end, and api alone reports most.
+        ...(nth < 3 || index % 20 > 12
+          ? [
+              {
+                name: "http.requests" as const,
+                labels: { route: index % 2 ? "/health" : "/orders/:id" },
+                value: index + nth,
+              },
+            ]
+          : []),
+        {
+          name: "http.duration",
+          labels: {},
+          count,
+          sum: count * 7 * nth,
+          buckets: Array.from({ length: 13 }, (_, i) =>
+            i === nth ? count : 0,
+          ),
+        },
+      ];
+    },
+    services.slice(1),
+  );
+  type Answer = Awaited<ReturnType<typeof h.read>>;
+  const figures = (point: Answer["points"][number]) => [
+    point.value,
+    point.count,
+    point.sum,
+    ...point.buckets,
+  ];
+  const check = async (length: number, resolution: number, limit = "250") => {
+    // Neither end is the start of a slot.
+    const from = clock - length - 12345,
+      to = clock - 10 * minute - 12345;
+    for (const metric of ["http.requests", "http.duration"]) {
+      const read = (extra: Record<string, string>) =>
+        h.read(from, to, { metric, limit, ...extra });
+      const all = await read({ aggregate: "all" }),
+        sums = new Map<number, number[]>();
+      assert.equal(all.resolution, resolution);
+      for (const service of services) {
+        const own = await read({ aggregate: "1", service });
+        assert.equal(own.resolution, resolution);
+        for (const point of own.points)
+          sums.set(
+            point.bucket,
+            figures(point).map(
+              (n, i) => n + (sums.get(point.bucket)?.[i] ?? 0),
+            ),
+          );
+        // Of one service, it is the same answer.
+        assert.deepEqual(await read({ aggregate: "all", service }), {
+          ...own,
+          aggregation: "all",
+        });
+      }
+      assert.deepEqual(
+        all.points.map((point) => [point.bucket, figures(point)]),
+        [...sums].sort(([a], [b]) => a - b),
+      );
+      for (const { service, instance } of all.points)
+        assert.deepEqual([service, instance], [null, null]);
+      assert.deepEqual(all.total, (await read({ aggregate: "1" })).total);
+    }
+  };
+  await check(hour, minute);
+  // Three lines of an hour do not fit into 100 points, one does.
+  assert.equal(
+    (await h.read(clock - hour, clock, { aggregate: "1", limit: "100" }))
+      .resolution,
+    5 * minute,
+  );
+  await check(hour, minute, "100");
+  h.keep(minute, hour);
+  await check(2 * hour, 5 * minute);
+  h.keep(5 * minute, 2 * hour);
+  await check(6 * hour, hour);
+  await check(6 * hour, 2 * hour, "5");
+  await assert.rejects(
+    h.read(clock - hour, clock, { metric: "http.active", aggregate: "all" }),
+    /aggregation_requires_counter_or_histogram/,
   );
 });

@@ -4897,6 +4897,7 @@
               "type": "string",
               "enum": [
                 "1",
+                "all",
                 "route"
               ]
             }
@@ -6027,6 +6028,7 @@
               "type": "string",
               "enum": [
                 "1",
+                "all",
                 "route"
               ]
             }
@@ -7157,6 +7159,7 @@
               "type": "string",
               "enum": [
                 "1",
+                "all",
                 "route"
               ]
             }
@@ -7707,6 +7710,7 @@
               "type": "string",
               "enum": [
                 "1",
+                "all",
                 "route"
               ]
             }
@@ -9037,6 +9041,7 @@
               "type": "string",
               "enum": [
                 "1",
+                "all",
                 "route"
               ]
             }
@@ -10157,6 +10162,7 @@
               "type": "string",
               "enum": [
                 "1",
+                "all",
                 "route"
               ]
             }
@@ -11277,6 +11283,7 @@
               "type": "string",
               "enum": [
                 "1",
+                "all",
                 "route"
               ]
             }
@@ -12397,6 +12404,7 @@
               "type": "string",
               "enum": [
                 "1",
+                "all",
                 "route"
               ]
             }
@@ -13524,6 +13532,7 @@
               "type": "string",
               "enum": [
                 "1",
+                "all",
                 "route"
               ]
             }
@@ -13673,7 +13682,11 @@
                                 "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$"
                               },
                               "service": {
-                                "type": "string"
+                                "description": "The service measured, or null when the point sums every service: with aggregate=all and no `service` filter.",
+                                "type": [
+                                  "null",
+                                  "string"
+                                ]
                               },
                               "instance": {
                                 "description": "The instance measured, or null when the point sums every instance: a counter or histogram read without an `instance` filter. Gauges are never merged.",
@@ -14505,6 +14518,7 @@
               "type": "string",
               "enum": [
                 "1",
+                "all",
                 "route"
               ]
             }
@@ -15090,6 +15104,7 @@
               "type": "string",
               "enum": [
                 "1",
+                "all",
                 "route"
               ]
             }
@@ -15676,6 +15691,7 @@
               "type": "string",
               "enum": [
                 "1",
+                "all",
                 "route"
               ]
             }
@@ -16276,6 +16292,7 @@
               "type": "string",
               "enum": [
                 "1",
+                "all",
                 "route"
               ]
             }
@@ -16960,6 +16977,7 @@
               "type": "string",
               "enum": [
                 "1",
+                "all",
                 "route"
               ]
             }
@@ -17525,6 +17543,7 @@
               "type": "string",
               "enum": [
                 "1",
+                "all",
                 "route"
               ]
             }
@@ -18303,6 +18322,7 @@
               "type": "string",
               "enum": [
                 "1",
+                "all",
                 "route"
               ]
             }
@@ -19410,6 +19430,7 @@
               "type": "string",
               "enum": [
                 "1",
+                "all",
                 "route"
               ]
             }
@@ -21935,6 +21956,7 @@
               "type": "string",
               "enum": [
                 "1",
+                "all",
                 "route"
               ]
             }
@@ -23443,6 +23465,7 @@
               "type": "string",
               "enum": [
                 "1",
+                "all",
                 "route"
               ]
             }
@@ -24689,6 +24712,7 @@
               "type": "string",
               "enum": [
                 "1",
+                "all",
                 "route"
               ]
             }
@@ -27749,6 +27773,7 @@
               "type": "string",
               "enum": [
                 "1",
+                "all",
                 "route"
               ]
             }
@@ -30206,6 +30231,7 @@
               "type": "string",
               "enum": [
                 "1",
+                "all",
                 "route"
               ]
             }
@@ -31569,6 +31595,7 @@
               "type": "string",
               "enum": [
                 "1",
+                "all",
                 "route"
               ]
             }

@@ -73,7 +73,7 @@ const querySchema = z
       .optional(),
     boundary: z.enum(["public", "internal", "local", "legacy"]).optional(),
     captureReason: captureReasonSchema.optional(),
-    aggregate: z.enum(["1", "route"]).optional(),
+    aggregate: z.enum(["1", "all", "route"]).optional(),
     downsample: z.literal("1").optional(),
     compare: z.literal("previous").optional(),
     event: code.optional(),

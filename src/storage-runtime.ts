@@ -28,6 +28,8 @@ type Work = {
   reply: FastifyReply;
   payload: Buffer;
   bytes: number;
+  /** The caller's address: its socket no longer has one once it is closed. */
+  ip: string;
   state: "queued" | "running" | "settled";
   detached: boolean;
   responseStarted?: boolean;
@@ -508,7 +510,16 @@ export async function createStorageRuntime(
         }
       }
       if (!item) return;
+      start(item);
+    }
+  }
+  /** Dispatches a request, or refuses one that cannot be sent at all. */
+  function start(item: Work) {
+    try {
       dispatch(item);
+    } catch {
+      respond(item, "storage_not_started");
+      settle(item);
     }
   }
   function dispatch(item: Work) {
@@ -549,7 +560,7 @@ export async function createStorageRuntime(
     headers["x-pulserill-transport"] = secret;
     headers["x-pulserill-request"] = item.id;
     headers["x-pulserill-deadline"] = String(Date.now() + requestMs);
-    headers["x-forwarded-for"] = item.request.ip;
+    headers["x-forwarded-for"] = item.ip;
     headers["content-length"] = String(item.payload.byteLength);
     const upstream = (item.upstream = httpRequest(
       {
@@ -635,6 +646,9 @@ export async function createStorageRuntime(
     reply: FastifyReply,
     auth = false,
   ) => {
+    const { ip } = request;
+    // The caller reset its connection: nobody is left to answer.
+    if (!ip || reply.raw.destroyed) return reply.hijack();
     if (failed || stopping)
       return refuse(request, reply, 503, "storage_unavailable");
     if (!backendPort) {
@@ -675,6 +689,7 @@ export async function createStorageRuntime(
       reply,
       payload,
       bytes,
+      ip,
       state: "queued",
       detached: false,
       otlp: isOtlpExport(request.method, request.url),
@@ -685,7 +700,7 @@ export async function createStorageRuntime(
       reply.raw.once("close", () => {
         item.detached = true;
       });
-      dispatch(item);
+      start(item);
       return reply;
     }
     item.timer = setTimeout(() => {

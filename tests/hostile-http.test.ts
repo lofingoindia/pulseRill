@@ -165,3 +165,53 @@ test("an answer lost after the storage owner reported its work done is refused, 
     await r.close();
   }
 });
+
+test("callers that reset their connection cost neither the process nor a storage slot", async () => {
+  // Behind a trusted proxy the caller's address is worked out another way.
+  for (const env of [{}, { HM_TRUSTED_PROXIES: "127.0.0.1" }]) {
+    const r = await started(env);
+    try {
+      const reset = () =>
+        new Promise<void>((resolve) => {
+          const socket = connect(r.port, "127.0.0.1", () =>
+            socket.write(`GET ${r.settings} HTTP/1.1\r\nHost: x\r\n\r\n`, () =>
+              socket.resetAndDestroy(),
+            ),
+          );
+          socket.on("error", () => {});
+          socket.on("close", () => resolve());
+        });
+      for (let i = 0; i < 200; i++) await reset();
+      await Promise.all(
+        Array.from({ length: 40 }, async () => {
+          for (let i = 0; i < 10; i++) await reset();
+        }),
+      );
+      await r.recovered();
+    } finally {
+      await r.close();
+    }
+  }
+});
+
+test("a request the front cannot send to the storage owner is refused and returns its storage slot", async () => {
+  const r = await started();
+  const patched = upstream(() => {
+    throw Error("cannot send");
+  });
+  try {
+    for (const path of [r.settings, "/console/auth/login"])
+      for (let i = 0; i <= r.runtime.limits.active; i++) {
+        const response = await fetch(r.endpoint + path, { method: "POST" });
+        assert.deepEqual(
+          [response.status, await response.json()],
+          [503, { error: "storage_not_started" }],
+        );
+      }
+    patched.undo();
+    await r.recovered();
+  } finally {
+    patched.undo();
+    await r.close();
+  }
+});

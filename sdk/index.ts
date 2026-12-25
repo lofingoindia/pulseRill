@@ -471,6 +471,14 @@ function errorType(failure: unknown): string | undefined {
   }
   return undefined;
 }
+/** A caller's attributes as they are when the span ends: the object may be reused before the export. */
+function snapshot(attributes: Labels = {}): Labels {
+  try {
+    return { ...attributes };
+  } catch {
+    return attributes; // A getter that throws: the export counts the span as invalid.
+  }
+}
 /** The method fetch() sends: it uppercases these six, and sends any other as given. */
 function fetchMethod(method: unknown = "GET") {
   if (typeof method !== "string") return "_OTHER";
@@ -1613,7 +1621,7 @@ export class MonitorClient {
           start,
           durationMs,
           error,
-          attributes: options.attributes ?? {},
+          attributes: snapshot(options.attributes),
           boundary,
           captureReason: retainedReason,
           ...(message && (kind === "worker" || kind === "consumer")
@@ -1807,7 +1815,7 @@ export class MonitorClient {
           start,
           durationMs,
           error,
-          attributes,
+          attributes: snapshot(attributes),
           boundary: "local",
           captureReason,
           ...(context.traceState ? { traceState: context.traceState } : {}),

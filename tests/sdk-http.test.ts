@@ -321,6 +321,21 @@ test("span() reads the attributes object when the span ends", async () => {
   }
 });
 
+test("an attributes object reused after its span ended exports each span's own values", async () => {
+  const { monitor, spans } = client();
+  try {
+    const attributes = { "order.id": 0 };
+    for (attributes["order.id"] = 1; attributes["order.id"] < 3; attributes["order.id"]++) {
+      await monitor.span("async", "internal", async () => {}, { attributes });
+      monitor.spanSync("sync", "internal", () => {}, attributes as never);
+    }
+    await monitor.flush();
+    assert.deepEqual(spans.map((span) => span.attributes["order.id"]), [1, 1, 2, 2]);
+  } finally {
+    await monitor.shutdown();
+  }
+});
+
 test("an AbortSignal timeout is a timeout and a refused fetch is unavailable", async () => {
   const { monitor, spans } = client();
   const silent = await serve(monitor.middleware(), () => {});

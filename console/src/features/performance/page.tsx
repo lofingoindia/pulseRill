@@ -1,6 +1,7 @@
 import { Field } from "../../components/form";
 import { Select } from "../../components/select";
 import { lazy, Suspense, useState } from "react";
+import { Link } from "react-router-dom";
 import { ChartNoAxesCombined } from "lucide-react";
 import { useScope, useResource } from "../../hooks/data";
 import type {
@@ -29,6 +30,7 @@ import {
   perMinute,
   period,
 } from "../../lib/metrics";
+import { queryWith } from "../../lib/navigation";
 import { EvidenceNote } from "../../components/workspace";
 import "../../styles/pages/performance.css";
 import { Tooltip } from "../../components/tooltip";
@@ -411,17 +413,33 @@ export default function PerformancePage() {
                 columns={[
                   {
                     title: "Route",
-                    render: (value) => (
-                      <span className="route-name">
-                        <strong className="mono">
-                          {value.labels.method ? `${value.labels.method} ` : ""}
-                          {value.labels.route ||
-                            value.labels.operation ||
-                            "No route"}
-                        </strong>
-                        <small>{value.service}</small>
-                      </span>
-                    ),
+                    render: (value) => {
+                      const name = (
+                        <span className="route-name">
+                          <strong className="mono">
+                            {value.labels.method
+                              ? `${value.labels.method} `
+                              : ""}
+                            {value.labels.route ||
+                              value.labels.operation ||
+                              "No route"}
+                          </strong>
+                          <small>{value.service}</small>
+                        </span>
+                      );
+                      return value.labels.route ? (
+                        <Tooltip content="Traces of this route">
+                          <Link
+                            className="route-link"
+                            to={`/traces?${queryWith(params, { service: value.service, route: value.labels.route })}`}
+                          >
+                            {name}
+                          </Link>
+                        </Tooltip>
+                      ) : (
+                        name
+                      );
+                    },
                   },
                   {
                     title: "Volume",

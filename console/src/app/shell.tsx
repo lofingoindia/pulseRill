@@ -455,7 +455,8 @@ export default function Shell() {
                 to = Number(params.get("to"));
               setRangeDefaults(
                 from > 0 && to > from
-                  ? { from, to }
+                  ? // The range of an open incident reaches past now.
+                    { from, to: Math.min(to, now) }
                   : { from: now - 86400000, to: now },
               );
               rangeOpening.next();

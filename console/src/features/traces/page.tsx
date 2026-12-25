@@ -98,7 +98,7 @@ function TraceList({
 }: {
   dropsToastedRef: RefObject<boolean>;
 }) {
-  const { params, update, service } = useScope(),
+  const { params, update, service, query } = useScope(),
     selected = Object.fromEntries(
       [...filterKeys, "cursor"]
         .filter((key) => params.has(key))
@@ -183,6 +183,10 @@ function TraceList({
   const rows = traces.value?.data ?? [];
   const longest = Math.max(1, ...rows.map((value) => value.duration));
   const failedOnly = params.get("status") === "error";
+  // The range of an older incident can start before the traces still kept.
+  const expired =
+    kept &&
+    Number(query.from) < (capacity.at ?? 0) - kept.effectiveHours * 3600000;
   const detailQuery = params.toString();
   return (
     <div className="workspace-page traces-page">
@@ -380,9 +384,11 @@ function TraceList({
               title={
                 older
                   ? "No matches among the newest traces searched"
-                  : active.length
-                    ? "No traces match these filters"
-                    : "No traces yet"
+                  : failedOnly && active.length === 1
+                    ? "No failed traces in this time range"
+                    : active.length
+                      ? "No traces match these filters"
+                      : "No traces yet"
               }
               icon={<Route size={20} />}
               action={
@@ -404,9 +410,14 @@ function TraceList({
             >
               {older
                 ? "One search reads up to 100,000 traces. Older ones in this time range have not been searched yet."
-                : active.length
-                  ? "Try a longer time range or fewer filters."
-                  : "Traces appear when an instrumented service samples a request or job. Sampling means some operations are never recorded."}
+                : failedOnly && active.length === 1
+                  ? "A service can also be slow or stop reporting without a failed request, and sampling leaves some requests out."
+                  : active.length
+                    ? "Try a longer time range or fewer filters."
+                    : "Traces appear when an instrumented service samples a request or job. Sampling means some operations are never recorded."}
+              {active.length > 0 &&
+                expired &&
+                ` Traces are kept for ${num(kept.effectiveHours, " h")}, and this range starts before that.`}
             </Empty>
           )}
         </DataState>

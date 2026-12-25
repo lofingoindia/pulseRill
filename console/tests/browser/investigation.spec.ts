@@ -10,7 +10,9 @@ import {
   expect,
   signIn,
   register,
+  ingest,
   settled,
+  selectOption,
   e2eOrigin,
 } from "./fixtures.js";
 
@@ -137,6 +139,120 @@ async function look(page: Page, name: string) {
   await page.emulateMedia({ colorScheme: "light", reducedMotion: null });
   await page.setViewportSize({ width: 1440, height: 1000 });
 }
+
+test("investigation: an incident opens its service's metrics and failed traces at the time it happened", async ({
+  page,
+  monitor,
+}) => {
+  const key = recordMinutes(monitor, "api", [{ requests: 10 }]);
+  for (let observation = 0; observation < 3; observation++) {
+    await ingest(monitor.origin, key.token, "api", "heartbeat", {
+      status: "Down",
+      reason: "unavailable",
+      capabilities: [],
+      dependencies: [],
+    });
+    monitor.evaluate();
+  }
+  const incident = monitor.store.one<{ id: number; opened: number }>(
+    "SELECT id,opened FROM incidents WHERE service='api'",
+  )!;
+  await signIn(page);
+  const open = () =>
+    page.goto(`/incidents/${incident.id}?${scope}&range=24h&status=open`);
+  await open();
+  const metrics = page.getByRole("link", { name: "Metrics", exact: true }),
+    failed = page.getByRole("link", { name: "Failed traces", exact: true });
+  await expect(failed).toBeVisible();
+  await look(page, "incident");
+  await metrics.click();
+  await expect(page).toHaveURL(/\/services\/api\?/);
+  const seen = range(page);
+  expect(seen.from).toBe(incident.opened - 15 * minute);
+  // Still open: up to now, and a little on for the minutes to come.
+  expect(Math.abs(seen.to - Date.now() - 5 * minute)).toBeLessThan(minute);
+  await expect(panel(page, "Error rate").getByRole("img")).toBeVisible();
+  // Its end has not come yet; the range dialog takes it as now.
+  await selectOption(page, "Time range", "custom");
+  await page.getByRole("button", { name: "Apply range" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  const resolved = incident.opened + 10 * minute;
+  monitor.store.db
+    .prepare("UPDATE incidents SET resolved=? WHERE id=?")
+    .run(resolved, incident.id);
+  await open();
+  await expect(page.locator(".lifecycle")).toHaveText("Resolved");
+  await failed.click();
+  await expect(page).toHaveURL(/\/traces\?/);
+  expect(range(page)).toEqual({
+    from: incident.opened - 15 * minute,
+    to: resolved + 5 * minute,
+  });
+  const { searchParams } = new URL(page.url());
+  expect(searchParams.get("service")).toBe("api");
+  await expect(
+    page.getByRole("button", { name: "Failed only", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    page.getByText("No failed traces in this time range"),
+  ).toBeVisible();
+  await expect(page.locator(".empty")).toContainText(
+    "stop reporting without a failed request",
+  );
+  await expect(page.locator(".empty")).not.toContainText("Traces are kept");
+  await look(page, "no-failed-traces");
+
+  // An incident from before the traces that are still kept.
+  const old = Date.now() - 60 * 24 * 60 * minute;
+  monitor.store.db
+    .prepare("UPDATE incidents SET opened=?,resolved=? WHERE id=?")
+    .run(old, old + minute, incident.id);
+  await open();
+  await failed.click();
+  await expect(page.locator(".empty")).toContainText(
+    /Traces are kept for \d+ h, and this range starts before that\./,
+  );
+});
+
+test("investigation: a route on the Performance page leads to its traces in the same range", async ({
+  page,
+  monitor,
+}) => {
+  const key = recordMinutes(monitor, "api", [{ requests: 10 }]);
+  await ingest(monitor.origin, key.token, "api", "metrics", {
+    metrics: [{ name: "http.requests", labels: {}, value: 1 }],
+  });
+  await ingest(monitor.origin, key.token, "api", "traces", {
+    version: 2,
+    resource: { attributes: { "service.name": "api" } },
+    spans: ["/orders", "/other"].map((route, index) => ({
+      traceId: String(index + 1).repeat(32),
+      spanId: String(index + 1).repeat(16),
+      name: `GET ${route}`,
+      kind: "server",
+      start: Date.now() - 1000,
+      durationMs: 20,
+      attributes: { "http.route": route },
+    })),
+  });
+  await signIn(page);
+  const from = Date.now() - 30 * minute,
+    to = Date.now() + minute;
+  await page.goto(
+    `/performance?${scope}&metric=http.requests&from=${from}&to=${to}`,
+  );
+  const routes = panel(page, "Services and routes");
+  await expect(routes.getByText("No route")).toBeVisible();
+  // What has no route cannot be looked up by it.
+  await expect(routes.getByRole("link")).toHaveCount(1);
+  await look(page, "performance-routes");
+  await routes.getByRole("link", { name: "/orders" }).click();
+  await expect(page).toHaveURL(/\/traces\?/);
+  expect(range(page)).toEqual({ from, to });
+  await expect(page.locator(".trace-link")).toHaveCount(1);
+  await expect(page.locator(".trace-link strong")).toHaveText("GET /orders");
+});
 
 test("investigation: a chart draws the value between two times without data", async ({
   page,

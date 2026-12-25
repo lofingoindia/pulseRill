@@ -164,6 +164,17 @@
     font-size: 12.5px;
     font-weight: 600;
   }
+  .route-link {
+    display: inline-block;
+    color: var(--pr-text);
+  }
+  .route-link:hover {
+    text-decoration: none;
+  }
+  .route-link:hover strong {
+    color: var(--pr-accent-text);
+    text-decoration: underline;
+  }
   .volume-cell {
     display: grid;
     gap: 5px;

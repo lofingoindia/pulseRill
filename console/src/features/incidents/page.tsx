@@ -3,8 +3,10 @@ import { useParams, Link } from "react-router-dom";
 import {
   ArrowLeft,
   BellRing,
+  ChartNoAxesCombined,
   CircleCheck,
   History,
+  Route,
   TriangleAlert,
 } from "lucide-react";
 import { useScope, useResource } from "../../hooks/data";
@@ -43,6 +45,12 @@ const lifecycle = (incident: Incident) =>
       : "Open";
 const lasted = (incident: Incident) =>
   duration((incident.resolved ?? Date.now()) - incident.opened);
+/** The time range of an incident, with what led up to it and the recovery. */
+const around = (incident: Incident) => ({
+  from: String(incident.opened - 15 * 60000),
+  to: String((incident.resolved ?? Date.now()) + 5 * 60000),
+  range: "custom",
+});
 
 function Lifecycle({ incident }: { incident: Incident }) {
   const value = lifecycle(incident);
@@ -282,10 +290,26 @@ function IncidentDetail({ id }: { id: string }) {
             : "Loading incident…"
         }
         action={
-          canAcknowledge && (
-            <button className="button primary" onClick={() => setAck(true)}>
-              <BellRing size={15} /> Acknowledge incident
-            </button>
+          incident && (
+            <>
+              <Link
+                className="button secondary"
+                to={`/services/${encodeURIComponent(incident.service)}?${queryWith(params, around(incident))}`}
+              >
+                <ChartNoAxesCombined size={15} aria-hidden="true" /> Metrics
+              </Link>
+              <Link
+                className="button secondary"
+                to={`/traces?${queryWith(params, { ...around(incident), service: incident.service, status: "error" })}`}
+              >
+                <Route size={15} aria-hidden="true" /> Failed traces
+              </Link>
+              {canAcknowledge && (
+                <button className="button primary" onClick={() => setAck(true)}>
+                  <BellRing size={15} /> Acknowledge incident
+                </button>
+              )}
+            </>
           )
         }
       />

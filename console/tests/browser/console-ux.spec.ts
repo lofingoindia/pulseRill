@@ -8,6 +8,7 @@ import {
 } from "./fixtures.js";
 import { testPassword } from "../harness.js";
 import AxeBuilder from "@axe-core/playwright";
+import { randomUUID } from "node:crypto";
 import type { Page } from "@playwright/test";
 
 // Serious and critical axe findings only; minor/moderate are tracked elsewhere.
@@ -915,6 +916,62 @@ test("ux: nothing the Console draws needs an inline style or anything else its s
   await page.goto(`/settings?${scope}&section=metrics`);
   await page.getByRole("button", { name: "Register definition" }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
+});
+
+test("ux: a chart draws the one hourly point that holds a short past range", async ({
+  page,
+  monitor,
+}) => {
+  const key = register(monitor, {
+    service: "api",
+    type: "api",
+    metricNames: ["http.requests"],
+  });
+  const { store } = monitor,
+    hour = Math.floor(Date.now() / 3600000) * 3600000 - 86400000,
+    from = hour + 1200000,
+    to = from + 900000;
+  store.ingestMetrics(
+    {
+      version: 1,
+      app: "restaurant",
+      environment: "production",
+      service: "api",
+      instance: "one",
+      boot: randomUUID(),
+      sequence: 1,
+      start: from,
+      end: from + 1000,
+      metrics: [{ name: "http.requests", labels: {}, value: 9 }],
+    },
+    store.authenticate(`Bearer ${key.token}`),
+    from + 1000,
+  );
+  // As after eviction or their own retention.
+  store.run("DELETE FROM rollups WHERE resolution<3600000");
+  await signIn(page);
+  await page.goto(
+    `/performance?app=restaurant&environment=production&metric=http.requests&from=${from}&to=${to}`,
+  );
+  const canvas = page.locator(".metric-chart canvas").first();
+  await expect(canvas).toBeVisible();
+  // Grid and labels are grey: a saturated pixel belongs to the series.
+  await expect
+    .poll(() =>
+      canvas.evaluate((node: HTMLCanvasElement) => {
+        const { data } = node
+          .getContext("2d")!
+          .getImageData(0, 0, node.width, node.height);
+        let coloured = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          const [r, g, b, alpha] = data.subarray(i, i + 4);
+          if (alpha > 200 && Math.max(r, g, b) - Math.min(r, g, b) > 60)
+            coloured++;
+        }
+        return coloured;
+      }),
+    )
+    .toBeGreaterThan(5);
 });
 
 test("ux: what someone inspects in a chart stays, with current values, when the data refreshes", async ({

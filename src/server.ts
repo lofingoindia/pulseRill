@@ -932,6 +932,7 @@ export async function createMonitor(
     q.limit = Number(
       (request.query as InputQuery).limit ?? config.maxQueryPoints,
     );
+    q.resolution = store.retainedResolution(q, q.from, q.resolution);
     let points: ReturnType<Store["metrics"]>;
     while (true) {
       try {

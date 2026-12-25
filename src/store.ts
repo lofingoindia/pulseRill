@@ -3328,6 +3328,13 @@ export class Store {
       !(query.downsample && metricKind)
     )
       throw new MonitorError(422, "long_range_requires_aggregate");
+    // A chart starts with the slot that holds `from`, or a short range over
+    // hourly rows would be empty. Other reads take only the buckets that start
+    // in the range, so consecutive ranges never count one twice.
+    const stored = Math.min(query.resolution, 3600000),
+      from = query.downsample
+        ? Math.floor(query.from / stored) * stored
+        : query.from;
     const where = [
       "app=?",
       "environment=?",
@@ -3338,8 +3345,8 @@ export class Store {
     const params: Param[] = [
       query.app,
       query.environment,
-      Math.min(query.resolution, 3600000),
-      query.from,
+      stored,
+      from,
       query.to,
     ];
     for (const key of ["service", "instance", "metric"] as const)
@@ -3499,6 +3506,46 @@ export class Store {
         overflow: counts.at(-1) ?? 0,
       };
     });
+  }
+  /**
+   * Where a resolution's history starts: at its oldest bucket, or at the next
+   * one when size-based eviction (#190), which can stop after any row, may
+   * have left that bucket incomplete. Infinity without rows.
+   */
+  private historyStart(scope: Scope, resolution: number) {
+    const oldest =
+      this.one<{ bucket: number }>(
+        "SELECT bucket FROM rollups WHERE app=? AND environment=? AND resolution=? ORDER BY bucket LIMIT 1",
+        scope.app,
+        scope.environment,
+        resolution,
+      )?.bucket ?? Infinity;
+    const evicted =
+      this.one<{ last_evicted: number | null }>(
+        "SELECT last_evicted FROM metric_storage_status WHERE app=? AND environment=?",
+        scope.app,
+        scope.environment,
+      )?.last_evicted ?? 0;
+    return oldest < evicted - evictionFloorMs ? oldest + resolution : oldest;
+  }
+  /**
+   * The finest resolution, `resolution` or coarser, that still reaches back
+   * to `from`, give or take one slot: a full share evicts the finest rows
+   * first. When none does, the one that reaches back furthest.
+   */
+  retainedResolution(scope: Scope, from: number, resolution: number) {
+    for (const coarser of [300000, 3600000]) {
+      if (coarser <= resolution) continue;
+      const start = this.historyStart(scope, resolution);
+      if (start <= from + resolution) break;
+      // In whole coarser slots, so a new installation stays at one minute.
+      if (
+        this.historyStart(scope, coarser) <
+        Math.floor(start / coarser) * coarser
+      )
+        resolution = coarser;
+    }
+    return resolution;
   }
   traces(scope: Scope, traceId: string) {
     const spans = this.all<SpanRow & { producerRetained: string | null }>(

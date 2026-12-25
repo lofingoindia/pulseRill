@@ -81,9 +81,11 @@ export default function MetricChart({
   const ref = useRef<HTMLDivElement>(null),
     plotRef = useRef<uPlot | null>(null),
     series = useMemo(() => graphSeries(data, field), [data, field]);
+  // A range inside one hourly slot has a single point, from before its start.
+  const from = Math.min(data.from, (series.times.at(-1) ?? Infinity) * 1000);
   const tooltipId = useId();
   // What the plot reads while it lives: it outlasts any one set of data.
-  const latest = useRef({ series, from: data.from, to: data.to });
+  const latest = useRef({ series, from, to: data.to });
   // The inspected moment, not its position: positions shift on a refresh.
   const [cursor, setCursor] = useState<{
     time: number;
@@ -96,7 +98,8 @@ export default function MetricChart({
     index = at < 0 ? null : at;
   function inspect(next: number) {
     chosen.current = series.times[next];
-    if (plotRef.current) point(plotRef.current, chosen.current, data);
+    if (plotRef.current)
+      point(plotRef.current, chosen.current, { from, to: data.to });
   }
   function leave() {
     chosen.current = null;
@@ -106,8 +109,8 @@ export default function MetricChart({
   const names = JSON.stringify(series.series.map((value) => value.name)),
     empty = !series.times.length;
   useEffect(() => {
-    latest.current = { series, from: data.from, to: data.to };
-  }, [series, data.from, data.to]);
+    latest.current = { series, from, to: data.to };
+  }, [series, from, data.to]);
   useEffect(() => {
     if (!ref.current || empty) return;
     const host = ref.current;
@@ -232,9 +235,9 @@ export default function MetricChart({
         ...series.series.map((value) => value.values),
       ]);
       if (chosen.current !== null && series.times.includes(chosen.current))
-        point(plot, chosen.current, { from: data.from, to: data.to });
+        point(plot, chosen.current, { from, to: data.to });
     }, true);
-  }, [series, data.from, data.to, names, empty, unit, height, theme]);
+  }, [series, from, data.to, names, empty, unit, height, theme]);
   if (!data.points.length)
     return (
       <Empty title="No data in this range" icon={<Clock3 size={20} />}>

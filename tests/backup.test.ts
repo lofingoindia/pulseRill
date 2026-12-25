@@ -425,6 +425,9 @@ case " $* " in
     # Interrupting the command does not end the stop in the container.
     if [ -e "$FAKE/slow-stop" ]; then rm "$FAKE/slow-stop"; event stopping; exec sleep 60; fi
     event stop ;;
+  # The oneoff labels of the collector and of a verification that still runs.
+  *" compose ps -a"*) printf 'False\\nTrue\\n' ;;
+  *" compose rm "*) event "remove the collector" ;;
   *" compose up "*)
     [ ! -e "$FAKE/slow-up" ] || "$NODE" -e "$SLOW_UP" || exit
     event up ;;
@@ -595,6 +598,17 @@ test("pulserill.sh backup interrupted again while it starts the collector still 
     ]);
     assert.equal(code, 1);
     assert.doesNotMatch(stderr, /ERROR/);
+  } finally {
+    f.allocation.cleanup();
+  }
+});
+
+test("pulserill.sh install leaves the collector alone while a backup is still being verified", linux, async () => {
+  const f = deployment();
+  try {
+    const { code, stderr } = await f.run("install");
+    assert.equal(code, 0, stderr);
+    assert.deepEqual(f.events(), ["up"]);
   } finally {
     f.allocation.cleanup();
   }

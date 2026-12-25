@@ -120,7 +120,8 @@ healthy_now() { compose exec -T pulserill node -e "fetch('http://127.0.0.1:4187/
 wait_healthy() {
   # A command killed while Compose was replacing the container leaves two, and
   # the next `up` fails on them. All data is in the volume, so start afresh.
-  [ "$(compose ps -aq pulserill 2>/dev/null | wc -l)" -le 1 ] || compose rm -sf pulserill >/dev/null 2>&1 || true
+  # Containers of `compose run`, such as one still verifying a backup, do not count.
+  [ "$(compose ps -a pulserill --format '{{.Label "com.docker.compose.oneoff"}}' 2>/dev/null | grep -c False)" -le 1 ] || compose rm -sf pulserill >/dev/null 2>&1 || true
   compose up -d --wait --wait-timeout "$1" >/dev/null 2>&1 || return 1
   local id started limit deadline body code phase next=$((SECONDS + 30))
   id="$(compose ps -q pulserill)" || return 1

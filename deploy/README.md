@@ -75,8 +75,8 @@ The last hour of an app's traces is never evicted, so keep an hour of the busies
 | --- | --- |
 | `./pulserill.sh install [DOMAIN]` | First install (see above); on an installed system it only starts PulseRill |
 | `./pulserill.sh status` | Configured image and its version, data volume, container state, running version, readiness |
-| `./pulserill.sh backup` | Stops PulseRill (a few seconds), writes `backups/pulserill-backup-<time>/`, starts it again |
-| `./pulserill.sh update IMAGE` | Backs up with the current release, checks the new release can read the backup, switches `.env` to `IMAGE`, waits for health. If the new release does not become healthy it restores the backup with the old release into a new volume automatically |
+| `./pulserill.sh backup` | Stops PulseRill, copies the database and keys, starts it again, then verifies the copy and names it `backups/pulserill-backup-<time>/`. See [Backups](#backups) |
+| `./pulserill.sh update IMAGE` | Backs up with the current release, checks the new release can read the backup, switches `.env` to `IMAGE`, waits for health. PulseRill is down from the backup until the new release is healthy. If the new release does not become healthy it restores the backup with the old release into a new volume automatically |
 | `./pulserill.sh rollback` | Undoes the last update, also an interrupted one: restores its pre-update backup with the previous image into a new volume |
 | `./pulserill.sh restore BACKUP [IMAGE]` | Verifies the backup, then restores it into a **new** volume and runs it. The previous volume is kept |
 
@@ -84,11 +84,19 @@ Settings come from `.env` only: `./pulserill.sh` ignores `PULSERILL_*` and Compo
 
 Only one of the changing commands (all but `status`) runs at a time; a second one, for example a cron backup during an update, is refused.
 
-A backup is a directory with the SQLite database (a consistent copy, including committed WAL), the Console's private keys (`.console-private/`; without them the Owner's MFA and the Console credentials are unusable) and `manifest.json` with the release version, schema versions and SHA-256 checksums. It is created under a temporary name and renamed only when complete. **Backups contain secrets.** Backups belong to uid 1000 (the container user) and are readable only by it and root; the group of the `deploy/` directory may list `backups/` but not read inside a backup. Copy each backup off the host encrypted, for example as root `sudo tar -C backups -czf - pulserill-backup-<time> | age -r <recipient> > backup.tar.gz.age`.
+`update` and `restore` keep the configuration they replaced in `.env.previous` (the newest change wins). A `restore` (including the one inside `update` and `rollback`) switches `.env` to the restored volume only for its health check: if the restored installation does not become healthy, it puts `.env` back and starts the previous installation again. PulseRill stays stopped instead when there is no working installation to go back to: after the automatic rollback of a failed update, after a `rollback` begun while PulseRill was not healthy, and after a `restore` on a host that does not have the data volume named in `.env` (disaster recovery).
+
+### Backups
+
+PulseRill is stopped only while the files are copied, which takes longer the larger the database and the slower the disk: with a 1.4 GB database on a fast local disk it did not answer for about 5 seconds. Verifying the copy (a full SQLite integrity check and the checksums) takes several times as long, minutes for a database of several GB, and runs beside PulseRill, using CPU and disk. `update` keeps PulseRill stopped for the verification too, because it needs a verified backup of the exact state it replaces.
+
+A backup is a directory with the SQLite database (a consistent copy, including committed WAL), the Console's private keys (`.console-private/`; without them the Owner's MFA and the Console credentials are unusable) and `manifest.json` with the release version, schema versions and SHA-256 checksums. Only a verified backup has the name `pulserill-backup-<time>`. Until then the copy is called `unverified-pulserill-backup-<time>` and has no manifest, so `restore` refuses it. If `backup` fails while verifying, it says so and exits 1, PulseRill keeps running and the copy keeps that name; damage found in the copy is probably in the live database too, so keep your earlier backups. Interrupting the verification does not stop its container, which still finishes the backup. Any other `unverified-` directory is left from a failed or interrupted backup and can be deleted.
+
+If `backup` fails or is interrupted (Ctrl-C, a lost SSH session) while PulseRill is stopped, it starts PulseRill again. Only when the script itself is killed with `kill -9` or the host goes down in those seconds does PulseRill stay stopped; `docker compose up -d` starts it.
+
+**Backups contain secrets.** Backups belong to uid 1000 (the container user) and are readable only by it and root; the group of the `deploy/` directory may list `backups/` but not read inside a backup. Copy each backup off the host encrypted, for example as root `sudo tar -C backups -czf - pulserill-backup-<time> | age -r <recipient> > backup.tar.gz.age`.
 
 Schedule backups with cron, for example daily at 03:17: `17 3 * * * cd /path/to/pulseRill/deploy && ./pulserill.sh backup >> backup.log 2>&1`.
-
-`update` and `restore` keep the configuration they replaced in `.env.previous` (the newest change wins). A `restore` (including the one inside `update` and `rollback`) switches `.env` to the restored volume only for its health check: if the restored installation does not become healthy, it puts `.env` back and starts the previous installation again. PulseRill stays stopped instead when there is no working installation to go back to: after the automatic rollback of a failed update, after a `rollback` begun while PulseRill was not healthy, and after a `restore` on a host that does not have the data volume named in `.env` (disaster recovery).
 
 ### Updating
 

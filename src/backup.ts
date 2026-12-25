@@ -20,7 +20,7 @@ import {
 } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
-import { join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { migrations } from "./migrations.js";
 import { ownDataDirectory } from "./store.js";
 import { version } from "./version.js";
@@ -31,10 +31,12 @@ import { ExpectedError } from "./expected-error.js";
 // (without them the Owner's MFA and the Console credentials cannot be used)
 // and a manifest with checksums. Neither command migrates or writes the
 // source database, so the release being replaced and the release replacing
-// it produce the same backup.
+// it produce the same backup. Only the copy needs the collector stopped;
+// checking it takes most of the time and reads nothing but the copy.
 
 const database = "monitor.sqlite";
 const privateDirectory = ".console-private";
+const unverified = "unverified-"; // Marks a finished copy that nothing has checked yet.
 const allowedFile = /^(monitor\.sqlite|\.console-private\/[A-Za-z0-9._-]{1,64})$/;
 
 type BackupManifest = {
@@ -116,24 +118,25 @@ function inside(child: string, parent: string) {
   return path === "" || (!path.startsWith("..") && !path.startsWith(sep));
 }
 
-/** Backs up a stopped installation into a new directory under `parent`. */
-export async function createBackup(dataDir: string, parent: string) {
+/** Refused while a collector runs, and nothing can start until the lock is closed. */
+function ownForBackup(dataDir: string, parent: string) {
   if (!existsSync(join(dataDir, database)))
     throw new ExpectedError(`No PulseRill database in ${dataDir}`);
   if (!existsSync(parent) || !statSync(parent).isDirectory())
     throw new ExpectedError(`Backup destination ${parent} is not a directory`);
   if (inside(parent, dataDir))
     throw new ExpectedError("Write backups outside the data directory");
-  // Refused while a collector runs, and nothing can start until we finish.
-  const lock = ownDataDirectory(dataDir);
+  return ownDataDirectory(dataDir);
+}
+
+/** Copies the database and the keys; only a complete copy gets the returned name. */
+async function copyFiles(dataDir: string, parent: string) {
   const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
   const name = `pulserill-backup-${stamp}`;
-  const final = join(parent, name);
+  const copied = join(parent, unverified + name);
   const partial = join(parent, `.partial-${name}-${randomUUID().slice(0, 8)}`);
-  if (existsSync(final)) {
-    lock.close();
-    throw new ExpectedError(`${final} already exists`);
-  }
+  for (const path of [join(parent, name), copied])
+    if (existsSync(path)) throw new ExpectedError(`${path} already exists`);
   try {
     mkdirSync(partial, { mode: 0o700 });
     secure(partial, 0o700);
@@ -157,11 +160,11 @@ export async function createBackup(dataDir: string, parent: string) {
     try {
       copy.pragma("trusted_schema = OFF");
       copy.pragma("journal_mode = DELETE");
+      if (schemaOf(copy).core !== schema.core)
+        throw new ExpectedError("Backup schema changed while copying");
     } finally {
       copy.close();
     }
-    const copied = integrity(join(partial, database));
-    if (copied.core !== schema.core) throw new ExpectedError("Backup schema changed while copying");
     const files: string[] = [database];
     const keys = join(dataDir, privateDirectory);
     if (existsSync(keys)) {
@@ -174,36 +177,84 @@ export async function createBackup(dataDir: string, parent: string) {
         files.push(file);
       }
     }
-    const manifest: BackupManifest = {
-      format: 1,
-      product: "pulserill",
-      version,
-      createdAt: new Date().toISOString(),
-      schema,
-      files: {},
-    };
     for (const file of files) {
-      const path = join(partial, file);
-      secure(path, 0o600);
-      sync(path);
-      manifest.files[file] = { bytes: statSync(path).size, sha256: sha256(path) };
+      secure(join(partial, file), 0o600);
+      sync(join(partial, file));
     }
-    writeFileSync(join(partial, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n", {
-      mode: 0o600,
-    });
-    sync(join(partial, "manifest.json"));
-    if (existsSync(join(partial, privateDirectory))) sync(join(partial, privateDirectory));
+    if (files.length > 1) sync(join(partial, privateDirectory));
     sync(partial);
-    // Only a complete backup ever carries the final name.
-    renameSync(partial, final);
+    renameSync(partial, copied);
     sync(parent);
-    return { path: final, manifest };
+    return copied;
   } catch (error) {
     rmSync(partial, { recursive: true, force: true });
     throw error;
+  }
+}
+
+/** Backs up a stopped installation into a new directory under `parent`. */
+export async function createBackup(dataDir: string, parent: string) {
+  const lock = ownForBackup(dataDir, parent);
+  try {
+    const copy = await copyFiles(dataDir, parent);
+    try {
+      return completeBackup(copy);
+    } catch (error) {
+      rmSync(copy, { recursive: true, force: true });
+      throw error;
+    }
   } finally {
     lock.close();
   }
+}
+
+/**
+ * The part of a backup that needs the installation stopped. The copy is not a
+ * backup, and is refused by restore, until `completeBackup` has checked it.
+ */
+export async function copyForBackup(dataDir: string, parent: string) {
+  const lock = ownForBackup(dataDir, parent);
+  try {
+    return await copyFiles(dataDir, parent);
+  } finally {
+    lock.close();
+  }
+}
+
+/** Checks a finished copy and makes it a backup; one that fails keeps its name. */
+export function completeBackup(copy: string) {
+  const name = basename(copy);
+  if (!name.startsWith(unverified))
+    throw new ExpectedError(`${copy} is not a copy made by backup --copy-only`);
+  const schema = integrity(join(copy, database));
+  const keys = join(copy, privateDirectory);
+  const files = [
+    database,
+    ...(existsSync(keys) ? readdirSync(keys).map((entry) => `${privateDirectory}/${entry}`) : []),
+  ];
+  const manifest: BackupManifest = {
+    format: 1,
+    product: "pulserill",
+    version,
+    // When the copy was made: the backup holds nothing received after it.
+    createdAt: statSync(join(copy, database)).mtime.toISOString(),
+    schema,
+    files: {},
+  };
+  for (const file of files) {
+    const path = join(copy, file);
+    manifest.files[file] = { bytes: statSync(path).size, sha256: sha256(path) };
+  }
+  writeFileSync(join(copy, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n", {
+    mode: 0o600,
+  });
+  sync(join(copy, "manifest.json"));
+  sync(copy);
+  // Only a verified backup ever carries the final name.
+  const path = join(dirname(copy), name.slice(unverified.length));
+  renameSync(copy, path);
+  sync(dirname(copy));
+  return { path, manifest };
 }
 
 /** Checks a backup completely without changing anything. */

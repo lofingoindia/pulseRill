@@ -1,9 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import Database from "better-sqlite3";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -14,12 +17,13 @@ import {
   truncateSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, delimiter, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fixtureDirectory } from "./owned-directory.js";
 import { configuration } from "../src/config.js";
 import { Store } from "../src/store.js";
 import { migrations } from "../src/migrations.js";
-import { createBackup, restoreBackup, verifyBackup } from "../src/backup.js";
+import { completeBackup, copyForBackup, createBackup, restoreBackup, verifyBackup } from "../src/backup.js";
 
 const digest = (path: string) =>
   createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -254,6 +258,19 @@ for (const mode of ["current", "WAL-mode"] as const)
     }
   });
 
+/** Breaks an index, which only a check of the whole database finds. */
+function damage(file: string) {
+  const db = new Database(file);
+  const { rootpage } = db
+    .prepare("SELECT rootpage FROM sqlite_schema WHERE name='rollups_query'")
+    .get() as { rootpage: number };
+  const pageSize = db.pragma("page_size", { simple: true }) as number;
+  db.close();
+  const bytes = readFileSync(file);
+  bytes.fill(0xff, (rootpage - 1) * pageSize, (rootpage - 1) * pageSize + 8);
+  writeFileSync(file, bytes);
+}
+
 test("a damaged database is refused even when its checksum matches, and a file beside it changes nothing", async () => {
   const f = installation();
   try {
@@ -264,15 +281,7 @@ test("a damaged database is refused even when its checksum matches, and a file b
     writeFileSync(file + "-wal", "not a write-ahead log");
     verifyBackup(path);
     rmSync(file + "-wal");
-    const db = new Database(file);
-    const { rootpage } = db
-      .prepare("SELECT rootpage FROM sqlite_schema WHERE name='rollups_query'")
-      .get() as { rootpage: number };
-    const pageSize = db.pragma("page_size", { simple: true }) as number;
-    db.close();
-    const bytes = readFileSync(file);
-    bytes.fill(0xff, (rootpage - 1) * pageSize, (rootpage - 1) * pageSize + 8);
-    writeFileSync(file, bytes);
+    damage(file);
     const manifest = JSON.parse(readFileSync(join(path, "manifest.json"), "utf8"));
     manifest.files["monitor.sqlite"].sha256 = digest(file);
     writeFileSync(join(path, "manifest.json"), JSON.stringify(manifest));
@@ -341,5 +350,222 @@ test("a database file over 2 GiB is checksummed (no whole-file read)", () => {
     assert.throws(() => verifyBackup(dir), /not a database/);
   } finally {
     allocation.cleanup();
+  }
+});
+
+test("a copy is completed while the collector runs again, and is no backup before", async () => {
+  const f = installation();
+  try {
+    const copy = await copyForBackup(f.data, f.backups);
+    const target = join(f.allocation.directory, "restored");
+    const live = new Store(f.config);
+    try {
+      assert.match(basename(copy), /^unverified-pulserill-backup-\d{8}T\d{6}Z$/);
+      assert.throws(() => restoreBackup(target, copy), /not a complete PulseRill backup/);
+      assert.equal(existsSync(target), false);
+      // Received after the copy, so not part of the backup.
+      live.revoke(live.issue({ role: "read", owner: "later", scopes: [f.scope] }).id);
+      const copiedAt = statSync(join(copy, "monitor.sqlite")).mtime.toISOString();
+      const { path, manifest } = completeBackup(copy);
+      assert.equal(manifest.createdAt, copiedAt);
+      assert.deepEqual(readdirSync(f.backups), [basename(path)]);
+      assert.equal("unverified-" + basename(path), basename(copy));
+      assert.deepEqual(verifyBackup(path), manifest);
+      assert.deepEqual(Object.keys(manifest.files), ["monitor.sqlite", ".console-private/secrets.json"]);
+      assert.throws(() => completeBackup(path), /not a copy made by backup --copy-only/);
+      restoreBackup(target, path);
+    } finally {
+      live.close();
+    }
+    const restored = new Database(join(target, "monitor.sqlite"), { readonly: true });
+    try {
+      assert.equal(restored.prepare("SELECT count(*) FROM credentials").pluck().get(), 1);
+    } finally {
+      restored.close();
+    }
+  } finally {
+    f.allocation.cleanup();
+  }
+});
+
+test("a copy that fails its check stays marked and is refused by restore", async () => {
+  const f = installation();
+  try {
+    damage(join(f.data, "monitor.sqlite"));
+    const copy = await copyForBackup(f.data, f.backups);
+    assert.throws(() => completeBackup(copy), /Backup database (failed integrity_check|cannot be read)/);
+    assert.deepEqual(readdirSync(f.backups), [basename(copy)]);
+    assert.throws(() => verifyBackup(copy), /not a complete PulseRill backup/);
+    // In one step nothing is left, as nothing else has run meanwhile.
+    rmSync(copy, { recursive: true });
+    await assert.rejects(createBackup(f.data, f.backups), /Backup database/);
+    assert.deepEqual(readdirSync(f.backups), []);
+  } finally {
+    f.allocation.cleanup();
+  }
+});
+
+// Stands in for Docker under deploy/pulserill.sh: records what the script asks
+// for, runs the real operator command for `compose run`, and answers the rest
+// as a healthy container would.
+const fakeDocker = `#!/usr/bin/env bash
+set -o pipefail
+event() { echo "$*" >> "$FAKE/events"; }
+case " $* " in
+  *" config --images "*) cat > /dev/null; exec cat "$5" ;;
+  *" operator.js "* | *"/operator.js "*)
+    while [[ "$1" != */operator.js ]]; do shift; done
+    shift
+    event "$*"
+    [ ! -e "$FAKE/hang" ] || exec sleep 60
+    [ ! -e "$FAKE/old-release" ] || set -- "$1" "$2"
+    HM_DATA_DIR="$FAKE/data" "$NODE" "$OPERATOR" "$1" "$FAKE/deploy$2" "\${@:3}" | sed "s|$FAKE/deploy||" ;;
+  " rm -f pulserill-copy-"*) event "remove the copying container" ;;
+  *" compose stop "*) event stop ;;
+  *" compose up "*) event up ;;
+esac
+`;
+
+function deployment() {
+  const f = installation();
+  const root = f.allocation.directory;
+  const deploy = join(root, "deploy");
+  mkdirSync(join(deploy, "backups"), { recursive: true });
+  cpSync("deploy/pulserill.sh", join(deploy, "pulserill.sh"));
+  writeFileSync(join(deploy, ".env"), "PULSERILL_IMAGE=pulserill:old\n");
+  mkdirSync(join(root, "bin"));
+  writeFileSync(join(root, "bin", "docker"), fakeDocker, { mode: 0o700 });
+  const events = () =>
+    existsSync(join(root, "events")) ? readFileSync(join(root, "events"), "utf8").trimEnd().split("\n") : [];
+  const start = (...args: string[]) => {
+    const child = spawn(join(deploy, "pulserill.sh"), args, {
+      env: {
+        ...process.env,
+        PATH: join(root, "bin") + delimiter + process.env.PATH,
+        FAKE: root,
+        NODE: process.execPath,
+        OPERATOR: resolve("dist/src/operator.js"),
+      },
+      stdio: ["ignore", "ignore", "pipe"],
+      detached: true, // A process group of its own, to interrupt as a terminal does.
+      timeout: 30000,
+    });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    return { child, done: once(child, "close").then(([code]) => ({ code, stderr })) };
+  };
+  const backups = () => readdirSync(join(deploy, "backups"));
+  return { ...f, root, deploy, events, start, run: (...args: string[]) => start(...args).done, backups };
+}
+
+const linux = { skip: process.platform !== "linux" && "pulserill.sh needs a Linux host" };
+
+test("pulserill.sh backup starts the collector again before it verifies the copy", linux, async () => {
+  const f = deployment();
+  try {
+    const { code, stderr } = await f.run("backup");
+    const [name] = f.backups();
+    assert.deepEqual(f.events(), [
+      "stop",
+      "backup /backups --copy-only",
+      "up",
+      `complete /backups/unverified-${name}`,
+    ]);
+    assert.equal(code, 0, stderr);
+    assert.ok(stderr.endsWith(`done: ${join(f.deploy, "backups", name)}\n`), stderr);
+    assert.deepEqual(f.backups(), [name]);
+    verifyBackup(join(f.deploy, "backups", name));
+  } finally {
+    f.allocation.cleanup();
+  }
+});
+
+test("pulserill.sh backup accepts the complete backup of a release without --copy-only", linux, async () => {
+  const f = deployment();
+  try {
+    writeFileSync(join(f.root, "old-release"), "");
+    const { code, stderr } = await f.run("backup");
+    assert.deepEqual(f.events(), ["stop", "backup /backups --copy-only", "up"]);
+    assert.equal(code, 0, stderr);
+    const [name] = f.backups();
+    assert.ok(stderr.endsWith(`done: ${join(f.deploy, "backups", name)}\n`), stderr);
+    verifyBackup(join(f.deploy, "backups", name));
+  } finally {
+    f.allocation.cleanup();
+  }
+});
+
+test("pulserill.sh backup reports a copy that fails its check and leaves the collector running", linux, async () => {
+  const f = deployment();
+  try {
+    damage(join(f.data, "monitor.sqlite"));
+    const { code, stderr } = await f.run("backup");
+    assert.equal(code, 1);
+    const [name] = f.backups();
+    assert.match(name, /^unverified-pulserill-backup-/);
+    assert.deepEqual(f.events(), ["stop", "backup /backups --copy-only", "up", `complete /backups/${name}`]);
+    assert.match(stderr, /ERROR: Backup database/);
+    assert.ok(stderr.includes(`NOT a backup: ${join(f.deploy, "backups", name)}`), stderr);
+    assert.doesNotMatch(stderr, /done:/);
+    assert.throws(() => verifyBackup(join(f.deploy, "backups", name)), /not a complete PulseRill backup/);
+  } finally {
+    f.allocation.cleanup();
+  }
+});
+
+test("pulserill.sh backup starts the collector again when the copy fails", linux, async () => {
+  const f = deployment();
+  try {
+    mkdirSync(join(f.data, ".console-private", "unexpected"));
+    const { code, stderr } = await f.run("backup");
+    assert.equal(code, 1);
+    assert.match(stderr, /Unexpected entry in \.console-private[^]*backup failed/);
+    assert.deepEqual(f.events(), ["stop", "backup /backups --copy-only", "remove the copying container", "up"]);
+    assert.deepEqual(f.backups(), []);
+  } finally {
+    f.allocation.cleanup();
+  }
+});
+
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
+  test(`pulserill.sh backup interrupted by ${signal} while it copies starts the collector again`, linux, async () => {
+    const f = deployment();
+    try {
+      writeFileSync(join(f.root, "hang"), "");
+      const { child, done } = f.start("backup");
+      while (child.exitCode === null && f.events().length < 2) await delay(20);
+      child.stderr.destroy(); // The terminal is gone too: nothing can be printed.
+      process.kill(-child.pid!, signal);
+      const { code } = await done;
+      assert.deepEqual(f.events(), ["stop", "backup /backups --copy-only", "remove the copying container", "up"]);
+      assert.equal(code, 1);
+      assert.deepEqual(f.backups(), []);
+    } finally {
+      f.allocation.cleanup();
+    }
+  });
+
+test("pulserill.sh update keeps the collector stopped until its backup is verified", linux, async () => {
+  const f = deployment();
+  try {
+    damage(join(f.data, "monitor.sqlite"));
+    const failed = await f.run("update", "pulserill:new");
+    assert.equal(failed.code, 1);
+    assert.match(failed.stderr, /ERROR: Backup database[^]*pre-update backup failed; nothing was changed/);
+    assert.deepEqual(f.events(), ["stop", "backup /backups", "up"]);
+    assert.match(readFileSync(join(f.deploy, ".env"), "utf8"), /^PULSERILL_IMAGE=pulserill:old$/m);
+    assert.deepEqual(f.backups(), []);
+  } finally {
+    f.allocation.cleanup();
+  }
+  const g = deployment();
+  try {
+    const { code, stderr } = await g.run("update", "pulserill:new");
+    assert.equal(code, 0, stderr);
+    const [name] = g.backups();
+    assert.deepEqual(g.events(), ["stop", "backup /backups", `verify /backups/${name}`, "up"]);
+    assert.match(readFileSync(join(g.deploy, ".env"), "utf8"), /^PULSERILL_IMAGE=pulserill:new$/m);
+  } finally {
+    g.allocation.cleanup();
   }
 });

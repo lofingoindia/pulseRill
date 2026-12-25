@@ -27,7 +27,7 @@ say "SDK archive $(basename "$TGZ") sha256 $(sha256sum "$TGZ" | cut -d' ' -f1) b
 cp "$REPO/examples/orders-backend/package.json" "$REPO/examples/orders-backend/server.mjs" "$CONSUMER/"
 check "SDK installs from its archive with no registry access" docker run --rm --network none -v "$CONSUMER:/w" -w /w "$NODE_IMAGE" \
   npm install --offline --no-audit --no-fund "./$(basename "$TGZ")"
-check "installed package holds only its build output" bash -c "cd '$CONSUMER/node_modules/@pulserill/sdk' && ls -A | sort | tr '\n' ' ' | grep -qx 'dist package.json '"
+check "installed package holds only its build output, README and licence" bash -c "cd '$CONSUMER/node_modules/@pulserill/sdk' && ls -A | LC_ALL=C sort | tr '\n' ' ' | grep -qx 'LICENSE README.md dist package.json '"
 check "consumer resolves the package entry points" docker run --rm --network none -v "$CONSUMER:/w" -w /w "$NODE_IMAGE" \
   node -e "Promise.all(['@pulserill/sdk','@pulserill/sdk/adapters','@pulserill/sdk/metrics'].map(m=>import(m))).then(([m])=>{if(typeof m.MonitorClient!=='function')process.exit(1)})"
 

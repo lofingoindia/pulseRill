@@ -234,8 +234,9 @@ function IncidentList() {
         <p>
           An incident opens after a service fails the configured number of
           consecutive health checks, and resolves only after it recovers for the
-          configured number of checks. Acknowledging records that someone is
-          looking; it does not change health or close the incident.
+          configured number of checks or its ingestion is suspended.
+          Acknowledging records that someone is looking; it does not change
+          health or close the incident.
         </p>
       </EvidenceNote>
     </div>
@@ -371,7 +372,7 @@ function IncidentDetail({ id }: { id: string }) {
                       </dd>
                     </div>
                     <div>
-                      <dt>Recovered</dt>
+                      <dt>Resolved</dt>
                       <dd>
                         {incident.resolved
                           ? date(incident.resolved)
@@ -476,7 +477,8 @@ function IncidentDetail({ id }: { id: string }) {
       <EvidenceNote title="About acknowledgment">
         <Notice>
           Acknowledging records operator attention with your name and reason.
-          Only recovery observations resolve an incident.
+          Only recovery observations, or suspending the service's ingestion,
+          resolve an incident.
         </Notice>
       </EvidenceNote>
     </div>

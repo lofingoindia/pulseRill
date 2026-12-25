@@ -55,7 +55,11 @@ export function serviceEvidence(
     .filter((o): o is Observation => !!o);
   const freshnessMs =
     Math.max(policy.staleSeconds, service.expectedCadenceSeconds * 2) * 1000;
-  const fresh = observations.filter((o) => now - o.measured <= freshnessMs);
+  // A disabled source is refused, so what it sent before says nothing any more.
+  const { enabled } = store.sourcePolicy(service).policy;
+  const fresh = enabled
+    ? observations.filter((o) => now - o.measured <= freshnessMs)
+    : [];
   let status: HealthStatus = fresh.length
     ? fresh.reduce(
         (worst, o) => (rank[o.status] > rank[worst] ? o.status : worst),
@@ -63,7 +67,8 @@ export function serviceEvidence(
       )
     : "Unknown";
   let reason =
-    fresh.find((o) => o.status === status)?.reason ?? "telemetry_stale";
+    fresh.find((o) => o.status === status)?.reason ??
+    (enabled ? "telemetry_stale" : "source_disabled");
   // Only a new heartbeat behind the status is new evidence of it: a healthy
   // instance must not confirm the failure of another one.
   let confirming = fresh.filter(
@@ -270,6 +275,13 @@ export function evaluateHealth(store: Store, now = Date.now()) {
         service.environment,
         service.service,
       );
+      // Nothing can recover a disabled source: its incident ends, and history
+      // says why instead of claiming a recovery.
+      const closing = !store.sourcePolicy(service).policy.enabled
+        ? "source_disabled"
+        : observed === "working" && streak >= policy.recoveryObservations
+          ? "resolved"
+          : undefined;
       if (status === "Down" || status === "Degraded") {
         if (!incident) {
           const id = Number(
@@ -323,11 +335,7 @@ export function evaluateHealth(store: Store, now = Date.now()) {
             );
           changed = true;
         }
-      } else if (
-        incident &&
-        (status === "Healthy" || status === "Idle") &&
-        streak >= policy.recoveryObservations
-      ) {
+      } else if (incident && closing) {
         store.run(
           "UPDATE incidents SET resolved=?,updated=? WHERE id=?",
           now,
@@ -335,9 +343,10 @@ export function evaluateHealth(store: Store, now = Date.now()) {
           incident.id,
         );
         store.run(
-          "INSERT INTO incident_events(incident,at,code) VALUES(?,?,'resolved')",
+          "INSERT INTO incident_events(incident,at,code) VALUES(?,?,?)",
           incident.id,
           now,
+          closing,
         );
         if (policy.alertsEnabled)
           store.run(

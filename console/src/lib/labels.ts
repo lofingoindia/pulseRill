@@ -100,6 +100,7 @@ export const reasonLabels: Record<string, string> = {
   http_probe_failed: "HTTP check failed",
   http_probe_succeeded: "HTTP check passed",
   redis_subscriber_missing: "Redis subscriber missing",
+  source_disabled: "Ingestion suspended",
   worker_backlog_overdue: "Jobs overdue",
   worker_idle: "Worker idle",
 };

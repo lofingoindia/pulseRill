@@ -228,3 +228,32 @@ test("an instance that recovers leaves no new evidence for the one still failing
     s.f.destroy();
   }
 });
+
+test("disabling a source ends its incident without calling it a recovery, and re-enabling starts afresh", () => {
+  const s = simulate();
+  const enable = (enabled: boolean) =>
+    s.f.store.run("UPDATE services SET policy=?", JSON.stringify({ enabled }));
+  try {
+    for (let i = 0; i < 3; i++) s.observe("Down", "unavailable");
+    assert.equal(s.incidents()[0].resolved, null);
+    enable(false);
+    s.tick();
+    const [incident] = s.incidents();
+    assert.ok(incident.resolved);
+    assert.deepEqual([incident.status, incident.reason], ["Down", "unavailable"]);
+    assert.deepEqual(s.events(), ["opened", "source_disabled"]);
+    assert.deepEqual(s.alerts(), ["opened", "resolved"]);
+    const { status, reason } = s.state();
+    assert.deepEqual([status, reason], ["Unknown", "source_disabled"]);
+    s.tick();
+    enable(true);
+    // Its last Down heartbeat is still fresh, but the failure must confirm itself again.
+    s.tick();
+    s.observe("Down", "unavailable");
+    assert.equal(s.incidents().length, 1);
+    s.observe("Down", "unavailable");
+    assert.equal(s.incidents().length, 2);
+  } finally {
+    s.f.destroy();
+  }
+});

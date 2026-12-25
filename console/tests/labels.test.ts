@@ -7,6 +7,7 @@ import {
   filterValueLabels,
   queueStateLabel,
   alertOutcomeLabel,
+  reasonLabel,
 } from "../src/lib/labels.js";
 
 test("humanize turns identifiers into sentence case", () => {
@@ -104,4 +105,8 @@ test("an alert's outcome says whether it was sent, is retried or will not be sen
     alertOutcomeLabel("accepted", false),
     "Accepted by the receiver",
   );
+});
+
+test("a suspended source reads the same as in its settings", () => {
+  assert.equal(reasonLabel("source_disabled"), "Ingestion suspended");
 });

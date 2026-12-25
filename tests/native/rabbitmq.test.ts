@@ -778,29 +778,57 @@ test(
       await run(
         "20 native malformed or unsigned message trace metadata cannot join a producer trace",
         async () => {
-          const traced = source("untrusted-consumer", 0.1);
-          context.mock.method(Math, "random", () => 0);
-          try {
-            live.sendToQueue("orders", Buffer.alloc(8), {
-              headers: {
-                traceparent:
-                  "00-" + "a".repeat(32) + "-" + "b".repeat(16) + "-01",
-                "x-monitor-message-proof": "invalid",
-              },
+          const traced = source("untrusted-consumer", 1),
+            receiver = new MessageTraceTrust(traced.options, {
+              peers: [
+                {
+                  ...identity,
+                  service: "traced-publisher",
+                  key: randomBytes(32).toString("hex"),
+                },
+              ],
             });
+          const parent = (digit: string) =>
+            `00-${digit.repeat(32)}-${"b".repeat(16)}-01`;
+          for (const headers of [
+            { traceparent: parent("a") },
+            { traceparent: parent("c"), "x-monitor-message-proof": "invalid" },
+            { traceparent: "malformed", "x-monitor-message-proof": "invalid" },
+          ]) {
+            live.sendToQueue("orders", Buffer.alloc(8), { headers });
             await live.waitForConfirms();
             const message = await live.get("orders", { noAck: false });
             assert.ok(message);
-            await rabbitmqConsumer(traced, identity, async () => true)(message);
+            await rabbitmqConsumer(traced, identity, async () => true, {
+              trust: receiver,
+            })(message);
             live.ack(message);
-            await traced.flush();
-            const traces = await traceSpans("untrusted-consumer");
-            assert.ok(traces.length);
-            assert.equal(traces[0].link, null);
-            assert.notEqual(traces[0].trace, "a".repeat(32));
-          } finally {
-            context.mock.restoreAll();
           }
+          await traced.flush();
+          const spans = await traceSpans("untrusted-consumer");
+          assert.equal(spans.length, 3);
+          // Each starts its own trace and names no producer. A readable context is
+          // kept as an OpenTelemetry link only.
+          assert.equal(new Set(spans.map((span) => span.trace)).size, 3);
+          for (const span of spans) {
+            assert.equal(/^(a{32}|c{32})$/.test(span.trace), false);
+            assert.equal(span.parent, null);
+            assert.equal(span.boundary, "public");
+            assert.equal(span.link, null);
+            assert.equal(span.producerLink, null);
+          }
+          assert.deepEqual(
+            spans
+              .map((span) =>
+                span.otel.links.map((link) => [link.traceId, link.spanId]),
+              )
+              .sort((one, two) => String(one).localeCompare(String(two))),
+            [
+              [],
+              [["a".repeat(32), "b".repeat(16)]],
+              [["c".repeat(32), "b".repeat(16)]],
+            ],
+          );
         },
       );
       await run(

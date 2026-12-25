@@ -184,7 +184,7 @@ function incidentMessage(alert: Pending, url?: string): Message {
         `Cause: ${escape(causeInWords(alert.reason))}`,
         alert.resolved
           ? `From ${utc(alert.opened)} to ${utc(alert.resolved)}`
-          : `Since ${utc(alert.opened)}`,
+          : `Incident opened ${utc(alert.opened)}`,
       ];
     },
   };

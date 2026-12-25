@@ -109,7 +109,7 @@ test("Slack gets one plain message at an address that was looked up and checked,
   assert.equal(sent[0].headers["content-type"], "application/json");
   assert.ok(Number(sent[0].headers["content-length"]) > 0);
   assert.deepEqual(sent[0].body, {
-    text: "Down: api (shop / production)\nCause: HTTP check failed\nSince 2026-01-02 03:04 UTC",
+    text: "Down: api (shop / production)\nCause: HTTP check failed\nIncident opened 2026-01-02 03:04 UTC",
     mrkdwn: false,
     unfurl_links: false,
   });
@@ -122,7 +122,7 @@ test("Discord gets one plain message, is asked to confirm it and told who sends 
   assert.equal(sent[0].url, "/api/webhooks/1/secret-path?thread_id=7&wait=true");
   assert.match(sent[0].headers["user-agent"]!, /^DiscordBot \(https:\/\/[^ ,]+, \d+\.\d+\.\d+\)$/);
   assert.deepEqual(sent[0].body, {
-    content: "Down: api (shop / production)\nCause: Database unavailable\nSince 2026-01-02 03:04 UTC",
+    content: "Down: api (shop / production)\nCause: Database unavailable\nIncident opened 2026-01-02 03:04 UTC",
     allowed_mentions: { parse: [] },
   });
 });
@@ -137,7 +137,7 @@ test("a message says what became of the outage", async (t) => {
   assert.deepEqual(await text({ event: "escalated" }), [
     "Escalated to Down: api (shop / production)",
     "Cause: HTTP check failed",
-    "Since 2026-01-02 03:04 UTC",
+    "Incident opened 2026-01-02 03:04 UTC",
   ]);
   const over = ["Cause: Slow responses", "From 2026-01-02 03:04 UTC to 2026-01-02 03:29 UTC"];
   const incident = { status: "Degraded", reason: "api_latency", resolved };
@@ -149,7 +149,7 @@ test("a message says what became of the outage", async (t) => {
   assert.deepEqual(await text(silent), [
     "No heartbeat: api (shop / production)",
     "Cause: Stopped reporting",
-    "Since 2026-01-02 03:04 UTC",
+    "Incident opened 2026-01-02 03:04 UTC",
   ]);
   assert.equal((await text({ ...silent, resolved }))[0], "Had no heartbeat: api (shop / production)");
 });

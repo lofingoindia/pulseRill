@@ -46,6 +46,17 @@ This is for trying it only: it serves plain HTTP, so it is published on the loop
 
 Register the application in the Console (Sources → onboarding) and create an ingest credential for it, or offline with the operator commands below. Install the SDK in the backend: in this checkout run `npm ci --ignore-scripts && npm run build:sdk && npm pack ./sdk`, then in the backend `npm install /path/to/pulserill-sdk-<version>.tgz` (see [the SDK guide](../docs/typescript-sdk.md#install)) and point it at `https://<PULSERILL_DOMAIN>` with the ingest token. The [quickstart](../docs/quickstart.md) walks through this for an Express or Next.js app. Monitoring never becomes a dependency of the backend: if PulseRill is unreachable or rejects data, the SDK drops telemetry within fixed bounds and the backend's requests are unaffected.
 
+## Alerts
+
+Without a receiver, incidents appear only in the Console. To have them announced in Slack or Discord, create an incoming webhook for the channel there and put its format (`slack` or `discord`) and URL in `.env`:
+
+```sh
+HM_ALERT_FORMAT=slack
+HM_ALERT_URL=https://hooks.slack.com/services/...
+```
+
+Then run `./pulserill.sh install`, which restarts PulseRill with the new settings. The URL is a secret: anyone who has it can post in the channel. A receiver of your own needs `HM_ALERT_URL`, `HM_ALERT_IPS` and `HM_ALERT_TOKEN` instead. See [alerts](../docs/incident-runbook.md#alerts) for what is sent and when.
+
 ## Storage sizing
 
 Metrics and traces each have their own share per application, and both are kept by size: when a share is full, maintenance evicts that app's oldest data (never that of the last hour) instead of refusing new data, so retention is up to the configured days or hours, or less.

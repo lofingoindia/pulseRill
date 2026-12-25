@@ -190,6 +190,7 @@ test("empty settings are unset and numbers must be plain decimals", () => {
     HM_HOST: "",
     HM_TRUSTED_PROXIES: "",
     HM_ACTOR_KEY: "",
+    HM_ALERT_FORMAT: "",
     HM_ALERT_URL: "",
     HM_ALERT_IPS: "",
     HM_ALERT_TOKEN: "",
@@ -198,6 +199,7 @@ test("empty settings are unset and numbers must be plain decimals", () => {
   assert.equal(blank.host, "127.0.0.1");
   assert.deepEqual(blank.trustedProxies, []);
   assert.equal(blank.actorKey, undefined);
+  assert.equal(blank.alertFormat, "pulserill");
   assert.equal(blank.alertUrl, undefined);
   assert.deepEqual(blank.alertIps, []);
   // Entries are trimmed like HM_TRUSTED_PROXIES (#172).

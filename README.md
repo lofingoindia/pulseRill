@@ -9,7 +9,7 @@ A small, self-hosted observability service: one container that collects metrics,
 | Logs | **Not supported.** There is no log ingestion |
 | OpenTelemetry metrics and logs, OTLP over gRPC | **Not supported.** Only `POST /v1/traces` is served |
 
-Around that: health and incidents per service, HTTPS alerts, MySQL, PostgreSQL, ClickHouse and Redis checks, RabbitMQ and BullMQ queues, users with MFA, and backup, update and rollback commands. It runs as one process on one host, so it does not cluster.
+Around that: health and incidents per service, alerts to Slack, Discord or an HTTPS receiver of your own, MySQL, PostgreSQL, ClickHouse and Redis checks, RabbitMQ and BullMQ queues, users with MFA, and backup, update and rollback commands. It runs as one process on one host, so it does not cluster.
 
 ## Quick start
 

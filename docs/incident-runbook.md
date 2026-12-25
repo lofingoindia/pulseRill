@@ -6,7 +6,33 @@ The evaluator runs every 15 seconds. Failure/recovery hysteresis counts **distin
 
 For an incident, inspect service freshness/capability state, contributing API samples and database/worker evidence, then confirm the source independently. Acknowledge with a reason; acknowledgment records actor/timeline and leaves the incident active. Do not reset health by sending a fake success heartbeat. A stopped/idle scheduler can be Degraded even with no pending jobs if its required successful cadence is missed.
 
-Configured independent HTTPS alerts deliver open/escalated/recovered incident events. Payload: `version`, `deliveryId`, `event`, `application`, `environment`, `service`, `status`, safe `reason`, `opened`, `resolved`. Header `Idempotency-Key` matches `incident-<id>-<event>`; authentication is the distinct bearer secret. Durable attempts reserve before sending, retry with 1m–1h exponential delay, cap five attempts/minute/app and two sends/tick. After an answer of 429 with `Retry-After` in seconds nothing is sent until that time is over, an hour at most. The newest alert goes first, an app at its cap holds up no other app, and `resolved` is sent only after the earlier alerts of its incident. After a receiver outage `escalated` can therefore arrive before `opened`, and `resolved` can wait for their next retry, up to an hour. If the receiver keeps refusing `opened`, `resolved` waits for it, also when `escalated` was accepted, and both expire 24 hours after the incident ends. A timeout can follow remote acceptance, so the receiver must deduplicate. Outcome records describe transport acceptance, not verified human notification delivery.
+## Alerts
+
+### Where alerts go
+
+Alerts tell a person that an incident opened, got worse or ended. One receiver is configured on the collector:
+
+- **Slack**: create an [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/) for the channel, then set `HM_ALERT_FORMAT=slack` and `HM_ALERT_URL` to its URL.
+- **Discord**: in the channel's settings, under Integrations, create a webhook, then set `HM_ALERT_FORMAT=discord` and `HM_ALERT_URL` to its URL. For a thread, add `?thread_id=<id>`.
+- **A receiver of your own**: `HM_ALERT_URL`, `HM_ALERT_IPS` and `HM_ALERT_TOKEN`. It gets the JSON described below. Telegram and email are not supported directly.
+
+Neither chat service needs `HM_ALERT_IPS` or `HM_ALERT_TOKEN` ([why](security.md)); a token that is set is not sent to them. The webhook URL is a secret: anyone who has it can post in the channel. The message is plain text, with times in UTC:
+
+```
+Down: api (shop / production)
+Cause: High error rate
+Since 2026-01-02 03:04 UTC
+```
+
+It begins with `Escalated to Down` when a degraded service went down, `Resolved` when the incident ended, and `Was Down` when the alert could only be delivered after the end. A chat service shows a message twice if its answer to the first one was lost.
+
+### The JSON for a receiver of your own
+
+HTTPS alerts deliver open/escalated/recovered incident events. Payload: `version`, `deliveryId`, `event`, `application`, `environment`, `service`, `status`, safe `reason`, `opened`, `resolved`. Header `Idempotency-Key` matches `incident-<id>-<event>`; authentication is the distinct bearer secret.
+
+### Delivery
+
+Durable attempts reserve before sending, retry with 1m–1h exponential delay, cap five attempts/minute/app and two sends/tick. After an answer of 429 with `Retry-After` in seconds nothing is sent until that time is over, an hour at most. The newest alert goes first, an app at its cap holds up no other app, and `resolved` is sent only after the earlier alerts of its incident. After a receiver outage `escalated` can therefore arrive before `opened`, and `resolved` can wait for their next retry, up to an hour. If the receiver keeps refusing `opened`, `resolved` waits for it, also when `escalated` was accepted, and both expire 24 hours after the incident ends. A timeout can follow remote acceptance, so the receiver must deduplicate. Outcome records describe transport acceptance, not verified human notification delivery.
 
 An alert is sent or retried while its incident is open and for 24 hours after it ends, so one raised while the receiver was down for some hours still arrives. An alert that will not be sent is finished with the reason, shown on the incident page and as `outcome` in `GET /v1/incidents/:id`:
 
@@ -21,6 +47,8 @@ An alert is sent or retried while its incident is open and for 24 hours after it
 | `not_announced` | A recovery whose outage was never delivered |
 
 Collector storage pressure has a separate bounded best-effort `collector_storage` alert path when durable writes are unavailable. No production receiver is configured by default; the dashboard says so. A same-host collector cannot alert while its host is off. Off-host uptime monitoring is an external deployment requirement.
+
+## When PulseRill or a dependency fails
 
 For collector outage, business requests continue. Source packets retry with bounded expiry and may drop after four minutes; restart recovery does not replay missing source telemetry. Check process liveness, readiness, disk/headroom, native module/runtime, owner lock and last safe failure category. For storage-full/permission/corruption failures preserve evidence, restore capacity or verified backups, then verify new ingestion and freshness. Never add a second queue or silently erase audit/history to recover.
 

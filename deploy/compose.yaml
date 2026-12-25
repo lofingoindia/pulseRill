@@ -31,6 +31,11 @@ services:
       # turns it off for its own start only, because it has just made a backup.
       # In .env under its own name, as the collector's disk space message says.
       HM_PRE_MIGRATION_SNAPSHOT: ${HM_PRE_MIGRATION_SNAPSHOT:-1}
+      # Where incidents are announced (see "Alerts" in deploy/README.md).
+      HM_ALERT_FORMAT: ${HM_ALERT_FORMAT:-}
+      HM_ALERT_URL: ${HM_ALERT_URL:-}
+      HM_ALERT_IPS: ${HM_ALERT_IPS:-}
+      HM_ALERT_TOKEN: ${HM_ALERT_TOKEN:-}
     volumes:
       # A local named volume only. SQLite WAL is not safe on NFS/CIFS.
       - pulserill-data:/data

@@ -1,6 +1,8 @@
+import type { Configuration } from "./config.js";
 import type { Store } from "./store.js";
 import { pinnedRequest, validateTarget } from "./network.js";
 import { ExpectedError } from "./expected-error.js";
+import { version } from "./version.js";
 
 type Pending = {
   id: number;
@@ -19,6 +21,171 @@ type Pending = {
 // range of the alert_due index for good, and `outcome` says why.
 const never = Number.MAX_SAFE_INTEGER;
 const staleMs = 86400000;
+
+/** What one message says, for a receiver of its own and for a chat service. */
+type Message = {
+  /** The fields of the pulserill format, after its version. */
+  body: Record<string, unknown>;
+  /** The lines of a chat message. `escape` takes every value from outside. */
+  lines: (escape: (value: string) => string) => string[];
+  /** The same for every attempt, so that a receiver can drop a repeat. */
+  key?: string;
+};
+
+const entities: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;" };
+/**
+ * The chat services: the hosts of their incoming webhooks, what makes a value
+ * from outside plain text there, and the request they document. The lengths
+ * the protocol allows for names keep a message far below their limits.
+ */
+const chats = {
+  slack: {
+    hosts: ["hooks.slack.com"],
+    escape: (value: string) =>
+      value.replace(/[&<>]/g, (character) => entities[character]),
+    // Without mrkdwn, names keep their * and _, which Slack cannot escape.
+    body: (text: string) => ({ text, mrkdwn: false, unfurl_links: false }),
+    query: {},
+    headers: {},
+  },
+  discord: {
+    hosts: ["discord.com", "discordapp.com"],
+    escape: (value: string) => value.replace(/[\\*_~`|<>[\]():@#]/g, "\\$&"),
+    body: (content: string) => ({ content, allowed_mentions: { parse: [] } }),
+    // Otherwise a message Discord does not store is answered with success.
+    query: { wait: "true" },
+    headers: {
+      "User-Agent": `DiscordBot (https://github.com/lofingoindia/pulseRill, ${version})`,
+    },
+  },
+};
+
+/** Checks the configured receiver and returns what sends it a message. */
+function alertReceiver(config: Configuration) {
+  const chat =
+    config.alertFormat === "pulserill" ? undefined : chats[config.alertFormat];
+  const token = config.alertToken;
+  if (token ? token.length < 32 : !chat)
+    throw new ExpectedError(
+      "Independent alerts require HM_ALERT_TOKEN >=32 characters; only a chat webhook (HM_ALERT_FORMAT=slack or discord) needs none",
+    );
+  const target = {
+    url: config.alertUrl ?? "",
+    addresses: config.alertIps,
+    unpinnedHosts: chat?.hosts,
+    token,
+    allowLoopback: config.alertAllowLoopback,
+  };
+  let url: URL;
+  try {
+    url = validateTarget(target);
+  } catch (error) {
+    throw new ExpectedError(
+      `HM_ALERT_URL or HM_ALERT_IPS refused: ${(error as Error).message}${
+        config.alertIps.length
+          ? ""
+          : `; HM_ALERT_IPS is required unless HM_ALERT_FORMAT is slack or discord and the URL is https://${(chat ?? chats.slack).hosts[0]}/...`
+      }`,
+      { cause: error },
+    );
+  }
+  if (chat) {
+    for (const [name, value] of Object.entries(chat.query))
+      url.searchParams.set(name, value);
+    target.url = url.href;
+    // The secret of the user's own receiver is no business of a chat service.
+    if (chat.hosts.includes(url.hostname)) target.token = undefined;
+  }
+  return (message: Message, signal?: AbortSignal) =>
+    pinnedRequest(target, {
+      method: "POST",
+      body: JSON.stringify(
+        chat
+          ? chat.body(message.lines(chat.escape).join("\n"))
+          : { version: 1, ...message.body },
+      ),
+      signal,
+      timeoutMs: 3000,
+      headers: {
+        "Content-Type": "application/json",
+        ...(message.key && { "Idempotency-Key": message.key }),
+        ...chat?.headers,
+      },
+    });
+}
+
+/** The reasons the collector itself gives, in the words of the Console. */
+const causes: Record<string, string> = {
+  api_error_rate: "High error rate",
+  api_latency: "Slow responses",
+  probe_failed: "Check failed",
+  http_probe_failed: "HTTP check failed",
+  redis_subscriber_missing: "Redis subscriber missing",
+  worker_backlog_overdue: "Jobs overdue",
+};
+/** A source may report any other reason, such as `database_unavailable`. */
+function causeInWords(reason: string) {
+  if (Object.hasOwn(causes, reason)) return causes[reason];
+  const words = reason.replace(/[_.:-]+/g, " ").trim();
+  return words[0].toUpperCase() + words.slice(1);
+}
+const utc = (at: number) =>
+  new Date(at).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+
+function incidentMessage(alert: Pending): Message {
+  const key = `incident-${alert.incident}-${alert.event}`;
+  return {
+    key,
+    body: {
+      deliveryId: key,
+      event: alert.event,
+      application: alert.app,
+      environment: alert.environment,
+      service: alert.service,
+      status: alert.status,
+      reason: alert.reason,
+      opened: alert.opened,
+      resolved: alert.resolved,
+    },
+    lines(escape) {
+      // An outage may be over by the time its alert can be delivered.
+      const what =
+        alert.event === "resolved"
+          ? "Resolved"
+          : alert.resolved
+            ? `Was ${alert.status}`
+            : alert.event === "escalated"
+              ? `Escalated to ${alert.status}`
+              : alert.status;
+      return [
+        `${what}: ${escape(alert.service)} (${escape(alert.app)} / ${escape(alert.environment)})`,
+        `Cause: ${escape(causeInWords(alert.reason))}`,
+        alert.resolved
+          ? `From ${utc(alert.opened)} to ${utc(alert.resolved)}`
+          : `Since ${utc(alert.opened)}`,
+      ];
+    },
+  };
+}
+
+function storageMessage(pressure: string): Message {
+  const words: Record<string, string> = {
+    normal: "PulseRill can store data again.",
+    soft: "PulseRill is above its soft storage budget and refuses new traces.",
+    hard: "PulseRill has no storage left, by its hard budget or on the disk, and refuses all new data.",
+  };
+  return {
+    body: {
+      event: "collector_storage",
+      status: pressure === "normal" ? "recovered" : "unavailable",
+      reason: pressure,
+    },
+    lines: (escape) => [
+      words[pressure] ??
+        `PulseRill cannot write to its database (${escape(pressure)}).`,
+    ],
+  };
+}
 
 /**
  * Finishes the alerts that must not be sent any more, so that none waits for
@@ -75,43 +242,17 @@ export function startAlerts(store: Store) {
     finish();
     return () => clearInterval(timer);
   }
-  if (!config.alertToken || config.alertToken.length < 32)
-    throw new ExpectedError(
-      "Independent alerts require HM_ALERT_TOKEN >=32 characters",
-    );
-  const target = {
-    url: config.alertUrl,
-    addresses: config.alertIps,
-    token: config.alertToken,
-    allowLoopback: config.alertAllowLoopback,
-  };
-  try {
-    validateTarget(target);
-  } catch (error) {
-    throw new ExpectedError(
-      `HM_ALERT_URL or HM_ALERT_IPS refused: ${(error as Error).message}`,
-      { cause: error },
-    );
-  }
+  const deliver = alertReceiver(config);
   let running = false,
     stopped = false;
   let controller: AbortController | undefined;
   // On the monotonic clock: turning the host's clock back must not extend it.
   let pausedUntil = 0;
   const paused = () => performance.now() < pausedUntil;
-  const send = async (message: object, key?: string) => {
+  const send = async (message: Message) => {
     controller = new AbortController();
     try {
-      const { status, retryAfter } = await pinnedRequest(target, {
-        method: "POST",
-        body: JSON.stringify(message),
-        signal: controller.signal,
-        timeoutMs: 3000,
-        headers: {
-          "Content-Type": "application/json",
-          ...(key && { "Idempotency-Key": key }),
-        },
-      });
+      const { status, retryAfter } = await deliver(message, controller.signal);
       // A rate limit is the receiver's, not one alert's: nothing is sent until
       // it ends, but no longer than the longest retry delay. A Retry-After
       // that is a date is left to the retry delay.
@@ -141,12 +282,7 @@ export function startAlerts(store: Store) {
         (pressure !== pressureState || Date.now() - lastPressureAlert >= 900000)
       ) {
         lastPressureAlert = Date.now();
-        const outcome = await send({
-          version: 1,
-          event: "collector_storage",
-          status: pressure === "normal" ? "recovered" : "unavailable",
-          reason: pressure,
-        });
+        const outcome = await send(storageMessage(pressure));
         if (outcome === "accepted") pressureState = pressure;
       }
       finishUnsendable(store, Date.now());
@@ -161,22 +297,7 @@ export function startAlerts(store: Store) {
             alert.id,
           ),
         );
-        const deliveryId = `incident-${alert.incident}-${alert.event}`;
-        const outcome = await send(
-          {
-            version: 1,
-            deliveryId,
-            event: alert.event,
-            application: alert.app,
-            environment: alert.environment,
-            service: alert.service,
-            status: alert.status,
-            reason: alert.reason,
-            opened: alert.opened,
-            resolved: alert.resolved,
-          },
-          deliveryId,
-        );
+        const outcome = await send(incidentMessage(alert));
         if (stopped) break;
         store.transaction(() => {
           store.run(

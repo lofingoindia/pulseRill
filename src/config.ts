@@ -103,6 +103,13 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
     bodyBytes,
     integer("HM_MAX_TRACE_BODY_BYTES", 1048576, 4096, 4194304),
   );
+  const alertFormat = read("HM_ALERT_FORMAT") ?? "pulserill";
+  if (
+    alertFormat !== "pulserill" &&
+    alertFormat !== "slack" &&
+    alertFormat !== "discord"
+  )
+    throw new ExpectedError("HM_ALERT_FORMAT must be pulserill, slack or discord");
   // At least two: the installed Console's relayed streams keep a reserve of
   // at least one slot for direct readers (see `consoleStreamLimit`), so one
   // slot would leave the Console no live stream at all.
@@ -218,6 +225,8 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
     maxDiagnosticSeconds: integer("HM_MAX_DIAGNOSTIC_SECONDS", 900, 60, 3600),
     minProbeSeconds: integer("HM_MIN_PROBE_SECONDS", 30, 15, 3600),
     actorKey,
+    alertFormat,
+    // For a chat webhook the URL itself is the secret.
     alertUrl: read("HM_ALERT_URL"),
     alertIps: (read("HM_ALERT_IPS") ?? "")
       .split(",")

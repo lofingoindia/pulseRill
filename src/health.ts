@@ -1,4 +1,10 @@
-import { traceBoot, type Store, type State, type Incident } from "./store.js";
+import {
+  packetClockSkewMs,
+  traceBoot,
+  type Store,
+  type State,
+  type Incident,
+} from "./store.js";
 import type { Registration, HealthStatus } from "./protocol.js";
 import { percentile } from "./protocol.js";
 
@@ -32,6 +38,9 @@ export function serviceEvidence(
   now = Date.now(),
 ) {
   const policy = store.policy(service).policy;
+  // No packet dated later is accepted, so later data is from before the clock
+  // was turned back. It would hide everything newer until that time returns.
+  const latest = now + packetClockSkewMs;
   // Latest measured evidence per stable instance; stale old boots cannot override a newer boot.
   // Trace identities are not health instances (#167).
   const instances = store.all<{ instance: string }>(
@@ -45,11 +54,12 @@ export function serviceEvidence(
   const observations = instances
     .map((instance) =>
       store.one<Observation>(
-        "SELECT * FROM observations WHERE app=? AND environment=? AND service=? AND instance=? ORDER BY measured DESC,id DESC LIMIT 1",
+        "SELECT * FROM observations WHERE app=? AND environment=? AND service=? AND instance=? AND measured<=? ORDER BY measured DESC,id DESC LIMIT 1",
         service.app,
         service.environment,
         service.service,
         instance.instance,
+        latest,
       ),
     )
     .filter((o): o is Observation => !!o);
@@ -82,11 +92,12 @@ export function serviceEvidence(
     measured: number;
     labels: string;
   }>(
-    "SELECT metric,value,count,buckets,measured,labels FROM rollups WHERE app=? AND environment=? AND service=? AND resolution=60000 AND bucket>=? ORDER BY measured DESC LIMIT ?",
+    "SELECT metric,value,count,buckets,measured,labels FROM rollups WHERE app=? AND environment=? AND service=? AND resolution=60000 AND bucket>=? AND bucket<=? ORDER BY measured DESC LIMIT ?",
     service.app,
     service.environment,
     service.service,
     Math.floor((now - 300000) / 60000) * 60000,
+    latest,
     store.config.maxSeries * store.config.maxInstances * 6,
   );
   const sum = (metric: string) =>
@@ -112,11 +123,12 @@ export function serviceEvidence(
   };
   const gauges = store
     .all<Gauge>(
-      "SELECT instance,metric,value,measured,labels FROM (SELECT instance,metric,value,measured,labels,ROW_NUMBER() OVER (PARTITION BY instance,metric,labels ORDER BY measured DESC,received DESC,bucket DESC) AS latest FROM rollups WHERE app=? AND environment=? AND service=? AND resolution=60000 AND bucket>=? AND measured>=? AND metric IN ('worker.backlog','worker.oldest_due_seconds','redis.subscriber_ready')) WHERE latest=1 LIMIT ?",
+      "SELECT instance,metric,value,measured,labels FROM (SELECT instance,metric,value,measured,labels,ROW_NUMBER() OVER (PARTITION BY instance,metric,labels ORDER BY measured DESC,received DESC,bucket DESC) AS latest FROM rollups WHERE app=? AND environment=? AND service=? AND resolution=60000 AND bucket>=? AND bucket<=? AND measured>=? AND metric IN ('worker.backlog','worker.oldest_due_seconds','redis.subscriber_ready')) WHERE latest=1 LIMIT ?",
       service.app,
       service.environment,
       service.service,
       Math.floor((now - freshnessMs) / 60000) * 60000,
+      latest,
       now - freshnessMs,
       store.config.maxSeries * store.config.maxInstances,
     )

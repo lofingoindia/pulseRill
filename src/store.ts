@@ -179,7 +179,7 @@ const idleAfter = (lastSeen: number, now: number) =>
  */
 const activeSeriesMs = evictionFloorMs;
 /** How far a packet's end (a v2 trace packet's aside) may be ahead of the collector's clock. */
-const packetClockSkewMs = 5000;
+export const packetClockSkewMs = 5000;
 /**
  * Stored spans, and cut marks of traces left empty, the trace cuts of one
  * write transaction may read or delete (#222, #225), as many as a v2 packet has spans; maintenance finishes the rest of

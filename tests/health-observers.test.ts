@@ -155,3 +155,14 @@ test("a healthy observer adds no evidence of another one's overdue worker or mis
     r.f.destroy();
   }
 });
+
+test("a gauge dated before the clock was turned back does not stand in for the current one", () => {
+  const w = observers("worker");
+  try {
+    w.report("one", w.now + 3600000, worker(3, 3600));
+    w.report("one", w.now, worker(0, 0));
+    assert.equal(w.evidence().reason, "worker_idle");
+  } finally {
+    w.f.destroy();
+  }
+});

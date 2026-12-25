@@ -257,3 +257,42 @@ test("disabling a source ends its incident without calling it a recovery, and re
     s.f.destroy();
   }
 });
+
+test("health follows new evidence after the clock was turned back, not what is dated later", () => {
+  const s = simulate();
+  const requests = (value: number, errors: number) =>
+    s.f.store.ingestMetrics(
+      {
+        ...s.packet("node-1"),
+        start: s.clock.now - 1000,
+        metrics: [
+          { name: "http.requests", value, labels: { route: "/health" } },
+          { name: "http.errors", value: errors, labels: { route: "/health" } },
+        ],
+      },
+      s.f.credential,
+      s.clock.now,
+    );
+  try {
+    s.clock.now += 30000;
+    requests(10000, 0);
+    for (let i = 0; i < 3; i++) s.observe("Healthy", "connected");
+    s.clock.now -= 3600000;
+    s.tick();
+    // Nothing is known until the instance reports again.
+    assert.equal(s.state().status, "Unknown");
+    for (let i = 0; i < 3; i++) s.observe("Down", "unavailable");
+    assert.equal(s.state().status, "Down");
+    for (let i = 0; i < 2; i++) s.observe("Healthy", "connected");
+    assert.ok(s.incidents()[0].resolved);
+    s.clock.now += 30000;
+    requests(200, 100);
+    s.observe("Healthy", "connected");
+    assert.equal(s.state().reason, "api_error_rate");
+    s.clock.now += 300000; // The source stops: no evidence, not Healthy.
+    s.tick();
+    assert.equal(s.state().status, "Unknown");
+  } finally {
+    s.f.destroy();
+  }
+});

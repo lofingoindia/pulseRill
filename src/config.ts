@@ -10,6 +10,9 @@ export function setting(env: NodeJS.ProcessEnv, name: string) {
   return env[name]?.trim() ? env[name] : undefined;
 }
 
+/** How much of the hard storage budget the database file may take; the rest is for its WAL and backups. */
+export const databaseShare = 0.7;
+
 export function configuration(env: NodeJS.ProcessEnv = process.env) {
   const read = (name: string) => setting(env, name);
   // Plain decimal only: no hex, exponent, sign or surrounding whitespace.
@@ -57,10 +60,13 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
     )
       throw new ExpectedError("HM_TRUSTED_PROXIES must list IP addresses or CIDRs");
   }
-  const softBytes = integer("HM_STORAGE_SOFT_MB", 512, 8, 65536) * 1048576;
+  const softSetting = integer("HM_STORAGE_SOFT_MB", 512, 8, 65536) * 1048576;
   const hardBytes = integer("HM_STORAGE_HARD_MB", 768, 16, 65536) * 1048576;
-  if (softBytes >= hardBytes)
+  if (softSetting >= hardBytes)
     throw new ExpectedError("Soft storage budget must be below hard budget");
+  // Eviction and soft pressure must begin before the database file is full,
+  // which refuses every write, heartbeats too.
+  const softBytes = Math.min(softSetting, Math.floor(hardBytes * databaseShare));
   const minRetentionDays = integer("HM_MIN_RETENTION_DAYS", 1, 1, 3650);
   const maxRetentionDays = integer("HM_MAX_RETENTION_DAYS", 365, 1, 3650);
   if (minRetentionDays > maxRetentionDays)
@@ -111,6 +117,8 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
     port: integer("HM_PORT", 4187, 1, 65535),
     dataDir: resolve(read("HM_DATA_DIR") ?? "./data"),
     softBytes,
+    /** The setting is above what the hard budget allows (see databaseShare). */
+    softLimited: softBytes < softSetting,
     hardBytes,
     diskHeadroomBytes: integer("HM_DISK_HEADROOM_MB", 128, 0, 65536) * 1048576,
     // Upper bound for startup storage work: schema migration and the integrity

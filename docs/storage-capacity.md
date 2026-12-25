@@ -4,7 +4,7 @@
 
 ## Fair storage shares and size-based retention
 
-The metric share per app is `floor(HM_STORAGE_SOFT_MB * 1048576 * 0.7 / HM_MAX_APPS)`. This uses the configured maximum application count, unlike ingestion quotas, which divide by currently registered apps. Shares are not borrowed. All environments/services/instances of one app consume its share. The remaining 30% protects capacity for core non-metric evidence, metadata and other storage; it is not an allocation guarantee for any individual table.
+The metric share per app is `floor(HM_STORAGE_SOFT_MB * 1048576 * 0.7 / HM_MAX_APPS)`. A soft budget above 70% of `HM_STORAGE_HARD_MB` counts as 70% here and below, because that is all the database file may take. The share uses the configured maximum application count, unlike ingestion quotas, which divide by currently registered apps. Shares are not borrowed. All environments/services/instances of one app consume its share. The remaining 30% protects capacity for core non-metric evidence, metadata and other storage; it is not an allocation guarantee for any individual table.
 
 An incremental ledger records estimated indexed bytes and retained rows by scope, resolution and built-in/custom class. Estimates account for identity/label copies, histogram width, possible SQLite primary-key overflow pages and a calibrated margin. Accepted new rows charge the ledger in the same transaction as receipts, quota and rollups. Updates to an already charged rollup do not charge a second row. Cleanup refunds only rows it actually removes. Committed usage is the app's retained built-in plus custom bytes.
 

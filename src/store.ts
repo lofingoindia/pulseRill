@@ -64,7 +64,12 @@ import {
   type CustomDefinition,
   type MetricKind,
 } from "../sdk/custom.js";
-import { defaultPolicy, type Configuration, type Policy } from "./config.js";
+import {
+  databaseShare,
+  defaultPolicy,
+  type Configuration,
+  type Policy,
+} from "./config.js";
 import {
   catalog,
   labelKeys,
@@ -658,7 +663,7 @@ export class Store {
       });
       startupWork?.({ phase: "done" });
       this.db.pragma(
-        `max_page_count = ${Math.floor((config.hardBytes * 0.7) / this.pageBytes)}`,
+        `max_page_count = ${Math.floor((config.hardBytes * databaseShare) / this.pageBytes)}`,
       );
       backfillMetricStorage(this);
       if (process.platform !== "win32")

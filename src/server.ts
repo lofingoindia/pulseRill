@@ -290,6 +290,11 @@ export async function createMonitor(
   // Trace quota drops (#224), already limited to one line a minute per scope
   // and reason.
   store.warn = (fields, message) => app.log.warn(fields, message);
+  if (config.softLimited)
+    app.log.warn(
+      { softBytes: config.softBytes, hardBytes: config.hardBytes },
+      "HM_STORAGE_SOFT_MB is above 70% of HM_STORAGE_HARD_MB; 70% is used",
+    );
   const loopDelay = monitorEventLoopDelay({ resolution: 20 });
   if (options.timers !== false) loopDelay.enable();
   let cpuStart = process.cpuUsage(),

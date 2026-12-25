@@ -152,7 +152,7 @@ The same command replaces lost Console keys when no backup has them; it says wha
 | `EACCES`/`EPERM` on `/data` | A bind mount instead of the named volume, not owned by uid 1000. `chown 1000:1000 <dir>` and `chmod 700 <dir>` |
 | Caddy never gets a certificate | DNS does not point at the host, or ports 80/443 are blocked. `docker compose logs caddy` |
 | Metrics stop for one app | Not its storage share: a full share removes the app's oldest history and still takes new data. Set the SDK's `onError` to see why its packets fail: the collector cannot be reached, or it refuses them (a wrong or revoked token, a disabled service, a quota; see [error codes](../docs/error-codes.md)) |
-| One app keeps less history than configured | Its storage share is full (Console capacity view). Raise `PULSERILL_STORAGE_SOFT_MB`, or send fewer series or traces |
+| One app keeps less history than configured | Its storage share is full (Console capacity view). Raise `PULSERILL_STORAGE_SOFT_MB` (at most 70% of `PULSERILL_STORAGE_HARD_MB` counts), or send fewer series or traces |
 | Slow ingestion or `storage_not_started` 503s | Disk flushes are too slow. Measure (should be p99 ≤ 30 ms): `docker compose run --rm --no-deps pulserill node -e "const fs=require('fs'),f='/data/.flush-probe';const d=fs.openSync(f,'w');const t=[];for(let i=0;i<200;i++){fs.writeSync(d,Buffer.alloc(4096));const a=performance.now();fs.fsyncSync(d);t.push(performance.now()-a)}fs.closeSync(d);fs.unlinkSync(f);t.sort((a,b)=>a-b);console.log('flush p50',t[100].toFixed(1),'ms p99',t[197].toFixed(1),'ms')"` |
 | Login always fails with 429 | Ten failed attempts lock the account or client IP for 15 minutes; wait, or use `recover` |
 

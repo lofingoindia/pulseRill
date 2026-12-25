@@ -75,6 +75,7 @@ const querySchema = z
     captureReason: captureReasonSchema.optional(),
     aggregate: z.enum(["1", "route"]).optional(),
     downsample: z.literal("1").optional(),
+    compare: z.literal("previous").optional(),
     event: code.optional(),
     severity: z.enum(["info", "warning", "critical"]).optional(),
     error: z
@@ -932,7 +933,12 @@ export async function createMonitor(
     q.limit = Number(
       (request.query as InputQuery).limit ?? config.maxQueryPoints,
     );
-    q.resolution = store.retainedResolution(q, q.from, q.resolution);
+    q.resolution = store.retainedResolution(
+      q,
+      // The chart of the previous period is drawn next to this one.
+      q.compare ? 2 * q.from - q.to : q.from,
+      q.resolution,
+    );
     let points: ReturnType<Store["metrics"]>;
     while (true) {
       try {
@@ -953,7 +959,12 @@ export async function createMonitor(
       to: q.to,
       aggregation: q.aggregate ?? "series",
       points,
-      total: q.aggregate === "route" ? undefined : store.metricTotal(q),
+      ...(q.aggregate === "route"
+        ? {}
+        : {
+            total: store.metricTotal(q),
+            ...(q.compare ? { comparison: store.metricComparison(q) } : {}),
+          }),
       ...(q.downsample
         ? { downsampling: "counter_histogram_sum_gauge_last_per_instance" }
         : {}),

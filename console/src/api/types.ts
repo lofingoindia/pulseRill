@@ -137,6 +137,8 @@ export type Metrics = {
   points: MetricPoint[];
   /** The whole range summed; absent when nothing was recorded. */
   total?: MetricTotal;
+  /** compare=previous: two periods of equal length, one after the other. */
+  comparison?: { current: MetricTotal; previous: MetricTotal };
   aggregation?: string;
   missing?: string;
 };

@@ -97,6 +97,18 @@ export function coverage(data: Metrics | undefined) {
   if (Math.abs(to - data.to) >= 60000) return period(data.total);
   return Math.abs(from - data.from) >= 60000 ? `since ${time(from)}` : null;
 }
+/** The percentage by which a figure changed from the previous period. */
+export function change(
+  comparison: Metrics["comparison"],
+  figure: (total: MetricTotal) => number | null,
+) {
+  if (!comparison) return null;
+  const current = figure(comparison.current),
+    previous = figure(comparison.previous);
+  return current == null || !previous
+    ? null
+    : ((current - previous) / previous) * 100;
+}
 export function kindFor(metric: string) {
   return catalog[metric as keyof typeof catalog] ?? "custom";
 }

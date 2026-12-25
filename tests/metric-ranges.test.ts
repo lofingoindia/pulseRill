@@ -99,6 +99,7 @@ async function recorded(
           labels: Record<string, string>;
         }[];
         total?: Total;
+        comparison?: { current: Total; previous: Total };
       };
     },
   };
@@ -202,4 +203,50 @@ test("a total says what it covers when finer rows or older history are gone", as
     to: clock,
     value: h.sent(clock - 7 * hour, clock),
   });
+});
+
+test("compare=previous sums two whole periods of the same length on the same slots", async (t) => {
+  const h = await recorded(t, 13);
+  const compare = async (from: number, to: number) => {
+    const { comparison } = await h.read(from, to, {
+      aggregate: "1",
+      compare: "previous",
+    });
+    if (!comparison) return undefined;
+    const { current, previous } = comparison;
+    assert.equal(previous.to, current.from);
+    assert.equal(previous.to - previous.from, current.to - current.from);
+    for (const period of [current, previous])
+      assert.equal(period.value, h.sent(period.from, period.to));
+    return [current.from, current.to];
+  };
+  // The minute that has just ended may still be reported: the one before is the last.
+  assert.deepEqual(await compare(clock - hour, clock), [
+    clock - hour - minute,
+    clock - minute,
+  ]);
+  const past = clock - 3 * hour + 12345;
+  assert.deepEqual(await compare(past - 15 * minute, past), [
+    clock - 3 * hour - 15 * minute,
+    clock - 3 * hour,
+  ]);
+  // Minute rows no longer reach the start of the previous hour: both periods
+  // move to five-minute slots, and with those gone to hourly ones.
+  h.keep(minute, 90 * minute);
+  assert.deepEqual(await compare(clock - hour, clock), [
+    clock - hour - 5 * minute,
+    clock - 5 * minute,
+  ]);
+  const chart = await h.read(clock - hour, clock, {
+    aggregate: "1",
+    compare: "previous",
+  });
+  assert.equal(chart.resolution, 5 * minute);
+  h.keep(5 * minute, 3 * hour);
+  assert.deepEqual(await compare(clock - 6 * hour, clock), [
+    clock - 6 * hour - 20 * minute,
+    clock - 20 * minute,
+  ]);
+  // Thirteen hours of history are no previous period for the last eight.
+  assert.equal(await compare(clock - 8 * hour, clock), undefined);
 });

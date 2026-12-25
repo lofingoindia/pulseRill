@@ -3542,9 +3542,12 @@ export class Store {
    * ones at both ends. Range and window agree to the minute while minute rows
    * are kept; `from` and `to` say what the rows really cover.
    */
-  private rangeSums(query: Query, kind: MetricKind) {
+  private rangeSums(
+    query: Query,
+    kind: MetricKind,
+    finest = this.retainedResolution(query, query.from, 60000),
+  ) {
     const now = Date.now(),
-      finest = this.retainedResolution(query, query.from, 60000),
       from = Math.max(
         Math.floor(query.from / finest) * finest,
         this.historyStart(query, finest),
@@ -3594,10 +3597,14 @@ export class Store {
    * A counter or histogram summed over the whole range and the window that
    * covers. Undefined for other queries and when nothing was recorded.
    */
-  metricTotal(query: Query) {
+  metricTotal(query: Query, finest?: number) {
     const kind = this.queriedKind(query);
     if (kind !== "counter" && kind !== "histogram") return undefined;
-    const { from, to, columns, rows, params } = this.rangeSums(query, kind);
+    const { from, to, columns, rows, params } = this.rangeSums(
+      query,
+      kind,
+      finest,
+    );
     const total = this.one<{
       value: number | null;
       count: number;
@@ -3614,6 +3621,29 @@ export class Store {
           sum: total.sum,
           buckets: JSON.parse(total.buckets) as number[],
         };
+  }
+  /**
+   * The totals of two periods of equal length, one after the other, that end
+   * with the last whole slot of the range. The slot being filled would read as
+   * a fall, and so would one whose last reports, sent every 15 seconds, are
+   * still on their way. Uses the finest slot whose history reaches back to the
+   * start of both; undefined when none does, or when either recorded nothing.
+   */
+  metricComparison(query: Query) {
+    const reported = Math.min(query.to, Date.now() - 20000);
+    for (const slot of [60000, 300000, 3600000]) {
+      const length = Math.floor((query.to - query.from) / slot) * slot,
+        to = Math.floor(reported / slot) * slot,
+        from = to - length;
+      if (!length || this.historyStart(query, slot) > from - length) continue;
+      const current = this.metricTotal({ ...query, from, to }, slot),
+        previous = this.metricTotal(
+          { ...query, from: from - length, to: from },
+          slot,
+        );
+      return current && previous && { current, previous };
+    }
+    return undefined;
   }
   traces(scope: Scope, traceId: string) {
     const spans = this.all<SpanRow & { producerRetained: string | null }>(

@@ -73,6 +73,7 @@ const query = scopeSchema
     status: z.enum(["open", "resolved", "all"]).optional(),
     aggregate: z.enum(["1", "route"]).optional(),
     downsample: z.literal("1").optional(),
+    compare: z.literal("previous").optional(),
     event: code.optional(),
     severity: z.enum(["info", "warning", "critical"]).optional(),
     route: z.string().max(160).optional(),

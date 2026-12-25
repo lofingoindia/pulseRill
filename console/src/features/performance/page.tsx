@@ -19,12 +19,14 @@ import {
   Empty,
 } from "../../components/ui";
 import {
+  change,
   counterTotal,
   coverage,
   histogramSummary,
   num,
   kindFor,
   perMinute,
+  period,
 } from "../../lib/metrics";
 import { EvidenceNote } from "../../components/workspace";
 import "../../styles/pages/performance.css";
@@ -40,27 +42,26 @@ const labelKeys = [
 ] as const;
 type Field = "p50" | "p95" | "p99";
 type Sort = "volume" | Field;
-// Signed percentage change, or null when either side is missing.
-function change(current: number | null, prior: number | null) {
-  if (current == null || prior == null || prior === 0) return null;
-  return ((current - prior) / prior) * 100;
-}
+/** A change; `neutral` when neither direction is better, as for a volume. */
 function Delta({
   value,
-  higherIsWorse = true,
+  compared,
+  neutral,
 }: {
   value: number | null;
-  higherIsWorse?: boolean;
+  compared: string;
+  neutral: boolean;
 }) {
   if (value == null) return null;
-  const worse = higherIsWorse ? value > 0 : value < 0;
-  const flat = Math.abs(value) < 1;
+  const flat = neutral || Math.abs(value) < 1;
   return (
     <Tooltip
       focusable
-      content="Compared with the previous interval of the same length"
+      content={`The period ${compared} against the same length of time before it`}
     >
-      <span className={`delta ${flat ? "flat" : worse ? "worse" : "better"}`}>
+      <span
+        className={`delta ${flat ? "flat" : value > 0 ? "worse" : "better"}`}
+      >
         {value > 0 ? "+" : ""}
         {num(value, "%")} vs previous
       </span>
@@ -106,11 +107,13 @@ export default function PerformancePage() {
     gauge = kind === "gauge",
     hist = kind === "histogram",
     suffix = unit ? ` ${unit}` : "",
+    comparing = params.get("compare") === "previous",
     main = useResource<Metrics>("metrics", {
       ...labelFilter,
       metric,
       aggregate: gauge ? undefined : "1",
       limit: 250,
+      compare: comparing ? "previous" : undefined,
     }),
     route = useResource<Metrics>(
       "metrics",
@@ -136,7 +139,8 @@ export default function PerformancePage() {
     requests = counterTotal(volume.value?.data),
     covered = coverage(volume.value?.data),
     failures = counterTotal(errors.value?.data);
-  const comparing = params.get("compare") === "previous";
+  // Where the figures of the selected range begin.
+  const start = Math.floor(Number(query.from) / 60000) * 60000;
   const previous = useResource<Metrics>(
     "metrics",
     {
@@ -144,25 +148,23 @@ export default function PerformancePage() {
       metric,
       aggregate: gauge ? undefined : "1",
       limit: 250,
-      from: Math.max(
-        0,
-        Number(query.from) - (Number(query.to) - Number(query.from)),
-      ),
-      to: Number(query.from),
+      from: Math.max(0, start - (Number(query.to) - Number(query.from))),
+      to: start,
     },
     comparing,
   );
   const priorSummary = histogramSummary(previous.value?.data.total, boundaries),
     priorCovered = coverage(previous.value?.data);
-  const mainTotal = counterTotal(main.value?.data),
-    priorTotal = counterTotal(previous.value?.data);
-  const mainDelta = comparing
-    ? hist
-      ? change(summary[field], priorSummary[field])
-      : gauge
-        ? null
-        : change(mainTotal, priorTotal)
-    : null;
+  const comparison = main.value?.data.comparison,
+    delta = (
+      <Delta
+        value={change(comparison, (total) =>
+          hist ? histogramSummary(total, boundaries)[field] : total.value,
+        )}
+        compared={comparison ? period(comparison.current) : ""}
+        neutral={!hist}
+      />
+    );
   const activeFilters = Object.keys(labelFilter).length;
   const sortValue = (point: MetricPoint) =>
     sort === "volume" ? (hist ? point.count : point.value) : point[sort];
@@ -297,15 +299,11 @@ export default function PerformancePage() {
           <span>{hist ? `${metric} ${field}` : "Latency p95"}</span>
           <strong>{hist ? num(summary[field], suffix) : "—"}</strong>
           <small>
-            {hist ? (
-              comparing ? (
-                <Delta value={mainDelta} />
-              ) : (
-                `${num(summary.count)} samples`
-              )
-            ) : (
-              "Choose a duration metric"
-            )}
+            {hist
+              ? comparison
+                ? delta
+                : `${num(summary.count)} samples`
+              : "Choose a duration metric"}
           </small>
         </div>
       </section>
@@ -318,7 +316,7 @@ export default function PerformancePage() {
           }
           aside={
             <span className="panel-aside">
-              {comparing && !hist && <Delta value={mainDelta} />}
+              {!hist && delta}
               <span className="tag">{kind}</span>
             </span>
           }

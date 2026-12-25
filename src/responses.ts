@@ -544,6 +544,13 @@ export function responseData(path: string, method: string) {
           description:
             "The one counter or histogram of the query summed over the whole range, whatever the resolution of the points, with the window it covers. The window starts later than asked where history does, and covers whole five-minute or hourly slots where nothing finer is retained. Absent for gauges, for aggregate=route and when nothing was recorded.",
         }),
+        comparison: z
+          .object({ current: metricTotal, previous: metricTotal })
+          .optional()
+          .meta({
+            description:
+              "With compare=previous, the totals of two periods as long as the range in whole slots, one after the other, from the finest slots retained for both. They end with the last whole slot of the range that is fully reported. Absent when history does not reach back that far or either period recorded nothing.",
+          }),
       })
       .passthrough();
   else if (path === "/v1/events")

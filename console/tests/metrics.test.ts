@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  change,
   graphSeries,
   counterTotal,
   coverage,
@@ -148,4 +149,21 @@ test("a rate divides by the time the total covers, and that time is named when i
     /^from .+ to .+$/,
   );
   assert.equal(coverage(answer(range)), null);
+});
+test("a change needs both periods and something to compare with", () => {
+  const value = (period: MetricTotal) => period.value,
+    p95 = (period: MetricTotal) => histogramSummary(period).p95;
+  assert.equal(change(undefined, value), null);
+  assert.equal(
+    change(
+      { current: total({ value: 30 }), previous: total({ value: 20 }) },
+      value,
+    ),
+    50,
+  );
+  assert.equal(
+    change({ current: total({ value: 30 }), previous: total() }, value),
+    null,
+  );
+  assert.equal(change({ current: total(), previous: total() }, p95), null);
 });

@@ -4908,6 +4908,15 @@
             }
           },
           {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "previous"
+            }
+          },
+          {
             "name": "event",
             "in": "query",
             "required": false,
@@ -6024,6 +6033,15 @@
             "schema": {
               "type": "string",
               "const": "1"
+            }
+          },
+          {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "previous"
             }
           },
           {
@@ -7146,6 +7164,15 @@
             }
           },
           {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "previous"
+            }
+          },
+          {
             "name": "event",
             "in": "query",
             "required": false,
@@ -7684,6 +7711,15 @@
             "schema": {
               "type": "string",
               "const": "1"
+            }
+          },
+          {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "previous"
             }
           },
           {
@@ -9006,6 +9042,15 @@
             }
           },
           {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "previous"
+            }
+          },
+          {
             "name": "event",
             "in": "query",
             "required": false,
@@ -10112,6 +10157,15 @@
             "schema": {
               "type": "string",
               "const": "1"
+            }
+          },
+          {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "previous"
             }
           },
           {
@@ -11224,6 +11278,15 @@
             }
           },
           {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "previous"
+            }
+          },
+          {
             "name": "event",
             "in": "query",
             "required": false,
@@ -12330,6 +12393,15 @@
             "schema": {
               "type": "string",
               "const": "1"
+            }
+          },
+          {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "previous"
             }
           },
           {
@@ -13449,6 +13521,15 @@
             }
           },
           {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "previous"
+            }
+          },
+          {
             "name": "event",
             "in": "query",
             "required": false,
@@ -13893,6 +13974,99 @@
                             "buckets"
                           ],
                           "additionalProperties": false
+                        },
+                        "comparison": {
+                          "description": "With compare=previous, the totals of two periods as long as the range in whole slots, one after the other, from the finest slots retained for both. They end with the last whole slot of the range that is fully reported. Absent when history does not reach back that far or either period recorded nothing.",
+                          "type": "object",
+                          "properties": {
+                            "current": {
+                              "type": "object",
+                              "properties": {
+                                "from": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "to": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "value": {
+                                  "type": "number"
+                                },
+                                "count": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "sum": {
+                                  "type": "number"
+                                },
+                                "buckets": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "number"
+                                  }
+                                }
+                              },
+                              "required": [
+                                "from",
+                                "to",
+                                "value",
+                                "count",
+                                "sum",
+                                "buckets"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "previous": {
+                              "type": "object",
+                              "properties": {
+                                "from": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "to": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "value": {
+                                  "type": "number"
+                                },
+                                "count": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "sum": {
+                                  "type": "number"
+                                },
+                                "buckets": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "number"
+                                  }
+                                }
+                              },
+                              "required": [
+                                "from",
+                                "to",
+                                "value",
+                                "count",
+                                "sum",
+                                "buckets"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "required": [
+                            "current",
+                            "previous"
+                          ],
+                          "additionalProperties": false
                         }
                       },
                       "required": [
@@ -14318,6 +14492,15 @@
             "schema": {
               "type": "string",
               "const": "1"
+            }
+          },
+          {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "previous"
             }
           },
           {
@@ -14897,6 +15080,15 @@
             }
           },
           {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "previous"
+            }
+          },
+          {
             "name": "event",
             "in": "query",
             "required": false,
@@ -15471,6 +15663,15 @@
             "schema": {
               "type": "string",
               "const": "1"
+            }
+          },
+          {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "previous"
             }
           },
           {
@@ -16062,6 +16263,15 @@
             "schema": {
               "type": "string",
               "const": "1"
+            }
+          },
+          {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "previous"
             }
           },
           {
@@ -16740,6 +16950,15 @@
             }
           },
           {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "previous"
+            }
+          },
+          {
             "name": "event",
             "in": "query",
             "required": false,
@@ -17293,6 +17512,15 @@
             "schema": {
               "type": "string",
               "const": "1"
+            }
+          },
+          {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "previous"
             }
           },
           {
@@ -18062,6 +18290,15 @@
             "schema": {
               "type": "string",
               "const": "1"
+            }
+          },
+          {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "previous"
             }
           },
           {
@@ -19160,6 +19397,15 @@
             "schema": {
               "type": "string",
               "const": "1"
+            }
+          },
+          {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "previous"
             }
           },
           {
@@ -21671,6 +21917,15 @@
             }
           },
           {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "previous"
+            }
+          },
+          {
             "name": "event",
             "in": "query",
             "required": false,
@@ -23170,6 +23425,15 @@
             }
           },
           {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "previous"
+            }
+          },
+          {
             "name": "event",
             "in": "query",
             "required": false,
@@ -24404,6 +24668,15 @@
             "schema": {
               "type": "string",
               "const": "1"
+            }
+          },
+          {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "previous"
             }
           },
           {
@@ -27454,6 +27727,15 @@
             }
           },
           {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "previous"
+            }
+          },
+          {
             "name": "event",
             "in": "query",
             "required": false,
@@ -29896,6 +30178,15 @@
             }
           },
           {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "previous"
+            }
+          },
+          {
             "name": "event",
             "in": "query",
             "required": false,
@@ -31247,6 +31538,15 @@
             "schema": {
               "type": "string",
               "const": "1"
+            }
+          },
+          {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "previous"
             }
           },
           {

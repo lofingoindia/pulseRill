@@ -359,11 +359,14 @@ const traceBudgets = new WeakMap<TraceContext, TraceBudget>();
 /** Bounded: the oldest trace ids are forgotten first. */
 const maxTrackedTraces = 10000;
 const traceIdBudgets = new Map<string, TraceBudget>();
+// One iterator for good: a new one per eviction steps over the hole of every
+// entry deleted since the map was last rehashed.
+const oldestTraces = traceIdBudgets.keys();
 function traceBudget(trace: string): TraceBudget {
   let budget = traceIdBudgets.get(trace);
   if (!budget) {
     if (traceIdBudgets.size >= maxTrackedTraces)
-      traceIdBudgets.delete(traceIdBudgets.keys().next().value!);
+      traceIdBudgets.delete(oldestTraces.next().value!);
     budget = { used: 0 };
     traceIdBudgets.set(trace, budget);
   }

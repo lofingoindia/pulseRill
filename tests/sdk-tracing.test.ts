@@ -1436,3 +1436,30 @@ test("a span without a name or with an unknown kind runs its work, is counted an
     await quiet.client.shutdown();
   }
 });
+
+test("past 10000 trace ids the oldest is forgotten first, without searching the map again", async (t) => {
+  const { client } = capture("api", { maxSpansPerTrace: 1 });
+  const record = (trace: string) =>
+    client.span("step", "server", async () => {}, { incoming: `00-${trace}-${"b".repeat(16)}-01` });
+  const trace = (index: number) => "a".repeat(20) + index.toString(16).padStart(12, "0");
+  const overBudget = async (index: number) => {
+    const before = client.stats().traceBudgetDropped;
+    await record(trace(index));
+    return client.stats().traceBudgetDropped > before;
+  };
+  try {
+    const iterators = t.mock.method(Map.prototype, "keys");
+    // The 10000 most recent ids are 1 to 10000, whatever earlier tests left.
+    for (let index = 0; index <= 10000; index++) await record(trace(index));
+    assert.equal(iterators.mock.callCount(), 0);
+    iterators.mock.restore();
+    assert.equal(await overBudget(1), true);
+    assert.equal(await overBudget(10000), true);
+    assert.equal(await overBudget(0), false);
+    // Its return evicted the oldest one left.
+    assert.equal(await overBudget(1), false);
+    assert.equal(await overBudget(3), true);
+  } finally {
+    await client.shutdown();
+  }
+});

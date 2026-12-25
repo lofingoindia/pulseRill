@@ -95,12 +95,11 @@ export async function pinnedRequest(
   if (isIP(hostname) && !target.addresses.includes(hostname))
     throw new MonitorError(422, "dns_address_denied");
   // Operator pins are socket destinations, not hints to a second DNS lookup. DNS changes cannot rebind this connection.
-  const selected = {
-    address: isIP(hostname) ? hostname : target.addresses[0],
-    family: isIP(isIP(hostname) ? hostname : target.addresses[0]),
-  };
-  if (!safeAddress(selected.address, target.allowLoopback === true))
-    throw new MonitorError(422, "unsafe_network_target");
+  // validateTarget checked every pin, so Node may try them in turn until one accepts the connection.
+  const pins = target.addresses.map((address) => ({
+    address,
+    family: isIP(address),
+  }));
   return new Promise<{ status: number; body: string }>((resolve, reject) => {
     const transport = url.protocol === "https:" ? httpsRequest : httpRequest;
     // Keep original hostname for certificate verification/SNI; pin the actual socket destination.
@@ -110,8 +109,10 @@ export async function pinnedRequest(
         method: options.method ?? "GET",
         agent: false,
         rejectUnauthorized: true,
-        lookup: (_hostname, _options, callback) =>
-          callback(null, selected.address, selected.family),
+        lookup: (_hostname, { all }, callback) =>
+          all
+            ? callback(null, pins)
+            : callback(null, pins[0].address, pins[0].family),
         headers: {
           ...options.headers,
           ...(target.token ? { Authorization: `Bearer ${target.token}` } : {}),

@@ -25,7 +25,8 @@ async function receiver(
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   return {
-    url: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+    // A host name, as configured in production; the tests pin it to 127.0.0.1.
+    url: `http://localhost:${(server.address() as { port: number }).port}`,
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => resolve());

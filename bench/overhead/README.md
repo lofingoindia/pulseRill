@@ -21,6 +21,13 @@ hit the 1200 s deadline before the real-I/O and stress cases:
 | `tracing-down`         | PASS         | 1.96 [1.64, 2.28]                    | 3.0    |
 | `tracing-unresponsive` | INCONCLUSIVE | 2.53 [2.08, 2.97]                    | 3.0    |
 
+**Do not read the rows as the cost of an outage.** The cases differ only in
+the answer to one export per process pair. Measured on its own, an export takes
+1 to 5 ms of CPU in all three (14 to 16 ms for the first of a process): at most
+about 0.03 µs per operation when spread over a pair. `down` is within the
+intervals of `healthy`. `unresponsive` is higher than the intervals allow,
+which is most likely noise between cases, but no run has shown that.
+
 Against OpenTelemetry's metrics SDK (`pulserill-vs-otel`) the CPU ratio was
 +0.37 % [-2.22, 3.03]: INCONCLUSIVE, level within noise.
 

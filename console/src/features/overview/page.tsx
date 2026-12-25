@@ -38,7 +38,9 @@ import {
 } from "../../components/ui";
 import {
   counterTotal,
+  coverage,
   histogramSummary,
+  perMinute,
   num,
   duration,
   ago,
@@ -135,10 +137,11 @@ export default function OverviewPage() {
     recent = (recentIncidents.value?.data ?? []).filter(
       (value) => value.resolved,
     );
-  const histogram = histogramSummary(latency.value?.data.points ?? []),
+  const histogram = histogramSummary(latency.value?.data.total),
     volume = counterTotal(requests.value?.data),
-    failures = counterTotal(errors.value?.data);
-  const minutes = (Number(query.to) - Number(query.from)) / 60000;
+    failures = counterTotal(errors.value?.data),
+    // The same for all three: it follows from the range and the history.
+    covered = coverage(requests.value?.data);
   const observed =
       availability.value?.data.filter(
         (point) => !service || point.service === service,
@@ -254,10 +257,11 @@ export default function OverviewPage() {
           <strong>{num(volume)}</strong>
           <small>
             {pending(requests) ??
-              (volume != null && minutes > 0
-                ? `${num(volume / minutes)} per minute`
+              (volume != null
+                ? `${num(perMinute(requests.value?.data))} per minute`
                 : "No requests in this range")}
           </small>
+          {covered && <small className="covered">Recorded {covered}</small>}
         </div>
         <div className={`kpi ${errorCard}`}>
           <span>Error rate</span>

@@ -98,10 +98,19 @@ async function recorded(
           p95: number | null;
           labels: Record<string, string>;
         }[];
+        total?: Total;
       };
     },
   };
 }
+type Total = {
+  from: number;
+  to: number;
+  value: number;
+  count: number;
+  sum: number;
+  buckets: number[];
+};
 const values = (data: { points: { value: number }[] }) =>
   data.points.reduce((sum, point) => sum + point.value, 0);
 
@@ -138,4 +147,59 @@ test("a new installation stays at one minute, whatever the range", async (t) => 
     assert.equal(data.resolution, minute);
     assert.equal(data.points.length, 60);
   }
+});
+
+test("a total covers the whole range whatever the resolution of the points", async (t) => {
+  const h = await recorded(t, 7);
+  const from = clock - 3 * hour - 7 * minute - 12345;
+  const fine = await h.read(from, clock),
+    coarse = await h.read(from, clock, { aggregate: "1", limit: "4" });
+  assert.equal(fine.resolution, minute);
+  assert.equal(coarse.resolution, hour);
+  assert.deepEqual(coarse.total, fine.total);
+  const start = Math.floor(from / minute) * minute;
+  assert.deepEqual(fine.total, {
+    from: start,
+    to: clock,
+    value: h.sent(start, clock),
+    count: 0,
+    sum: 0,
+    buckets: Array(13).fill(0),
+  });
+  // Nothing recorded is no total, unlike a recorded zero.
+  assert.equal(
+    (await h.read(from, clock, { metric: "http.errors" })).total,
+    undefined,
+  );
+});
+
+test("a total says what it covers when finer rows or older history are gone", async (t) => {
+  const h = await recorded(t, 7);
+  const top = clock - 20 * minute;
+  h.keep(minute, hour);
+  h.keep(5 * minute, 2 * hour);
+  // A past range that starts and ends inside an hour, with hourly rows only.
+  const past = await h.read(
+    top - 4 * hour + 10 * minute,
+    top - 3 * hour + 30 * minute,
+  );
+  assert.partialDeepStrictEqual(past.total, {
+    from: top - 4 * hour,
+    to: top - 2 * hour,
+    value: h.sent(top - 4 * hour, top - 2 * hour),
+  });
+  // Up to now, a total ends now and holds everything recorded.
+  const recent = await h.read(clock - 90 * minute, clock);
+  assert.partialDeepStrictEqual(recent.total, {
+    from: clock - 90 * minute,
+    to: clock,
+    value: h.sent(clock - 90 * minute, clock),
+  });
+  // Before the first record there is nothing to divide by.
+  const all = await h.read(clock - 24 * hour, clock);
+  assert.partialDeepStrictEqual(all.total, {
+    from: top - 7 * hour,
+    to: clock,
+    value: h.sent(clock - 7 * hour, clock),
+  });
 });

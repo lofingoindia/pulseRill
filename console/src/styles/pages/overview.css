@@ -58,6 +58,7 @@
   }
   .kpi {
     display: grid;
+    align-content: start;
     gap: 2px;
     min-width: 0;
     padding: 14px 18px 15px;
@@ -83,6 +84,9 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .kpi > small.covered {
+    white-space: normal;
   }
   .kpi.bad > strong {
     color: var(--pr-error);

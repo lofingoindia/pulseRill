@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 import {
   graphSeries,
   counterTotal,
+  coverage,
   histogramSummary,
   percentile,
+  perMinute,
 } from "../src/lib/metrics.js";
-import type { MetricPoint, Metrics } from "../src/api/types.js";
+import type { MetricPoint, Metrics, MetricTotal } from "../src/api/types.js";
 import { queryWith } from "../src/lib/navigation.js";
 
 test("cross-page filters preserve exact scope/time and replace targets without stale cursors or duplicate parameters", () => {
@@ -50,20 +52,33 @@ const point = (patch: Partial<MetricPoint> = {}): MetricPoint => ({
   lowSample: true,
   ...patch,
 });
-test("histograms merge disjoint counts, preserve overflow and use custom unit boundaries", () => {
-  const a = point({ buckets: [10, ...Array(12).fill(0)] }),
-    b = point({ instance: "two", buckets: [...Array(12).fill(0), 90] });
-  const summary = histogramSummary([a, b]);
+const total = (patch: Partial<MetricTotal> = {}): MetricTotal => ({
+  from: 0,
+  to: 60000,
+  value: 0,
+  count: 0,
+  sum: 0,
+  buckets: Array(13).fill(0),
+  ...patch,
+});
+const answer = (patch: Partial<Metrics> = {}): Metrics => ({
+  from: 0,
+  to: 60000,
+  resolution: 60000,
+  points: [],
+  ...patch,
+});
+test("histogram percentiles come from merged counts, preserve overflow and use custom unit boundaries", () => {
+  const buckets = [10, ...Array(11).fill(0), 90];
+  const summary = histogramSummary(total({ buckets }));
   assert.equal(summary.count, 100);
   assert.equal(summary.p95, 30000);
   assert.equal(summary.overflow, 90);
-  assert.notEqual(
-    summary.p50,
-    (percentile(a.buckets, 0.5)! + percentile(b.buckets, 0.5)!) / 2,
-  );
-  assert.equal(histogramSummary([]).p95, null);
+  assert.equal(summary.p50, percentile(buckets, 0.5));
+  assert.equal(histogramSummary(undefined).count, 0);
+  assert.equal(histogramSummary(undefined).p95, null);
   assert.equal(
-    histogramSummary([point({ buckets: [0, 2, 0] })], [64, 256]).p50,
+    histogramSummary(total({ buckets: [0, 2, 0] }), [64, 256]).p50,
     160,
   );
 });
@@ -93,28 +108,44 @@ test("gauge series remain distinct, absent buckets stay null and chart series ar
     16,
   );
 });
-test("counter interval deltas preserve unknown empty evidence and zero is an observed value", () => {
+test("counter totals preserve unknown empty evidence and zero is an observed value", () => {
   assert.equal(counterTotal(undefined), null);
+  assert.equal(counterTotal(answer()), null);
+  assert.equal(perMinute(answer()), null);
+  assert.equal(counterTotal(answer({ total: total() })), 0);
+  // Never the sum of the points: coarser ones reach out of the range.
   assert.equal(
-    counterTotal({ from: 0, to: 60000, resolution: 60000, points: [] }),
-    null,
-  );
-  assert.equal(
-    counterTotal({
-      from: 0,
-      to: 60000,
-      resolution: 60000,
-      points: [point({ value: 0 })],
-    }),
-    0,
-  );
-  assert.equal(
-    counterTotal({
-      from: 0,
-      to: 60000,
-      resolution: 60000,
-      points: [point({ value: 8 }), point({ value: 2 })],
-    }),
+    counterTotal(
+      answer({ points: [point({ value: 8 })], total: total({ value: 10 }) }),
+    ),
     10,
   );
+});
+test("a rate divides by the time the total covers, and that time is named when it is not the range", () => {
+  const hour = 3600000,
+    range = { from: 10 * hour + 1234, to: 11 * hour + 1234 },
+    whole = answer({
+      ...range,
+      total: total({ from: 10 * hour, to: range.to, value: 1800 }),
+    });
+  assert.ok(Math.abs(perMinute(whole)! - 30) < 0.02);
+  assert.equal(coverage(whole), null);
+  const since = answer({
+    ...range,
+    total: total({ from: 10.5 * hour, to: 11 * hour, value: 1800 }),
+  });
+  assert.equal(perMinute(since), 60);
+  assert.match(coverage(since)!, /^since /);
+  // A few seconds after a first report are not a rate of thousands.
+  assert.equal(
+    perMinute(answer({ total: total({ to: 2000, value: 50 }) })),
+    50,
+  );
+  assert.match(
+    coverage(
+      answer({ ...range, total: total({ from: 10 * hour, to: 12 * hour }) }),
+    )!,
+    /^from .+ to .+$/,
+  );
+  assert.equal(coverage(answer(range)), null);
 });

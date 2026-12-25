@@ -20,9 +20,11 @@ import {
 } from "../../components/ui";
 import {
   counterTotal,
+  coverage,
   histogramSummary,
   num,
   kindFor,
+  perMinute,
 } from "../../lib/metrics";
 import { EvidenceNote } from "../../components/workspace";
 import "../../styles/pages/performance.css";
@@ -130,10 +132,10 @@ export default function PerformancePage() {
   const boundaries = definition?.bucketProfile
     ? bucketProfiles[definition.bucketProfile as keyof typeof bucketProfiles]
     : undefined;
-  const summary = histogramSummary(main.value?.data.points ?? [], boundaries),
+  const summary = histogramSummary(main.value?.data.total, boundaries),
     requests = counterTotal(volume.value?.data),
+    covered = coverage(volume.value?.data),
     failures = counterTotal(errors.value?.data);
-  const rangeMinutes = (Number(query.to) - Number(query.from)) / 60000;
   const comparing = params.get("compare") === "previous";
   const previous = useResource<Metrics>(
     "metrics",
@@ -150,10 +152,8 @@ export default function PerformancePage() {
     },
     comparing,
   );
-  const priorSummary = histogramSummary(
-    previous.value?.data.points ?? [],
-    boundaries,
-  );
+  const priorSummary = histogramSummary(previous.value?.data.total, boundaries),
+    priorCovered = coverage(previous.value?.data);
   const mainTotal = counterTotal(main.value?.data),
     priorTotal = counterTotal(previous.value?.data);
   const mainDelta = comparing
@@ -271,15 +271,13 @@ export default function PerformancePage() {
         <div>
           <span>Requests</span>
           <strong>{num(requests)}</strong>
-          <small>In the selected range</small>
+          <small>
+            {covered ? `Recorded ${covered}` : "In the selected range"}
+          </small>
         </div>
         <div>
           <span>Throughput</span>
-          <strong>
-            {requests == null || rangeMinutes <= 0
-              ? "—"
-              : num(requests / rangeMinutes, " /min")}
-          </strong>
+          <strong>{num(perMinute(volume.value?.data), " /min")}</strong>
           <small>Average over the range</small>
         </div>
         <div>
@@ -350,6 +348,7 @@ export default function PerformancePage() {
                       : gauge
                         ? "Gauges are shown per instance and never summed."
                         : `${num(counterTotal(previous.value.data), suffix)} in total`}
+                    {priorCovered && `, recorded ${priorCovered}`}
                   </p>
                   <Suspense fallback={<Skeleton />}>
                     <Chart
@@ -477,7 +476,7 @@ export default function PerformancePage() {
           {gauge
             ? "Gauges are shown per instance and label and are never summed."
             : "Percentiles are estimated from histogram buckets merged across every contributing instance; they are never averaged and may include overflow."}{" "}
-          Throughput is the reported count divided by the selected range, so
+          Throughput is the reported count divided by the time it covers, so
           periods with no reports lower it. Empty intervals and unsampled traces
           do not prove zero traffic, and retention can limit how far back data
           goes.

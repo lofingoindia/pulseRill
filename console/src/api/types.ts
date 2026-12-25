@@ -121,11 +121,22 @@ export type MetricPoint = Scope & {
   lowSample: boolean;
   overflow: number;
 };
+/** A counter or histogram summed over the window it covers. */
+export type MetricTotal = {
+  from: number;
+  to: number;
+  value: number;
+  count: number;
+  sum: number;
+  buckets: number[];
+};
 export type Metrics = {
   from: number;
   to: number;
   resolution: number;
   points: MetricPoint[];
+  /** The whole range summed; absent when nothing was recorded. */
+  total?: MetricTotal;
   aggregation?: string;
   missing?: string;
 };

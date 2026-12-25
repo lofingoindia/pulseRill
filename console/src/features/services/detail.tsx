@@ -43,6 +43,7 @@ import {
   num,
   date,
   duration,
+  coverage,
   histogramSummary,
   kindFor,
   counterTotal,
@@ -144,7 +145,8 @@ export default function ServiceDetail() {
     { service: id, limit: 50, cursor: params.get("cursor") ?? undefined },
     tab === "incidents",
   );
-  const summary = histogramSummary(metrics.value?.data.points ?? []);
+  const summary = histogramSummary(metrics.value?.data.total),
+    covered = coverage(metrics.value?.data);
   const availability = useResource<Availability[]>(
     "availability",
     { service: id, limit: 250 },
@@ -472,11 +474,15 @@ export default function ServiceDetail() {
                             <Stat
                               label="Samples"
                               value={
-                                metrics.value?.data.points.length
+                                metrics.value?.data.total
                                   ? num(summary.count)
                                   : "—"
                               }
-                              detail="Merged across instances"
+                              detail={
+                                covered
+                                  ? `Recorded ${covered}`
+                                  : "Merged across instances"
+                              }
                             />
                             {percentiles.map((value) => (
                               <Stat
@@ -492,7 +498,11 @@ export default function ServiceDetail() {
                             <Stat
                               label="Total in range"
                               value={num(counterTotal(metrics.value?.data))}
-                              detail="Sum of interval deltas"
+                              detail={
+                                covered
+                                  ? `Recorded ${covered}`
+                                  : "Sum of interval deltas"
+                              }
                             />
                             <Stat
                               label="Points"

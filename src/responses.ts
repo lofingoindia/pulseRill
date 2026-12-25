@@ -197,6 +197,14 @@ const point = scopeSchema
     overflow: integer,
   })
   .passthrough();
+const metricTotal = z.object({
+  from: integer,
+  to: integer,
+  value: number,
+  count: integer,
+  sum: number,
+  buckets: z.array(number),
+});
 const policy = z
   .object({
     policy: policySchema,
@@ -532,6 +540,10 @@ export function responseData(path: string, method: string) {
         to: integer,
         resolution: integer,
         points: z.array(point),
+        total: metricTotal.optional().meta({
+          description:
+            "The one counter or histogram of the query summed over the whole range, whatever the resolution of the points, with the window it covers. The window starts later than asked where history does, and covers whole five-minute or hourly slots where nothing finer is retained. Absent for gauges, for aggregate=route and when nothing was recorded.",
+        }),
       })
       .passthrough();
   else if (path === "/v1/events")

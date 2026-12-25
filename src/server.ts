@@ -953,6 +953,7 @@ export async function createMonitor(
       to: q.to,
       aggregation: q.aggregate ?? "series",
       points,
+      total: q.aggregate === "route" ? undefined : store.metricTotal(q),
       ...(q.downsample
         ? { downsampling: "counter_histogram_sum_gauge_last_per_instance" }
         : {}),

@@ -3311,44 +3311,17 @@ export class Store {
       ).lastInsertRowid,
     );
   }
-  metrics(query: Query) {
-    const metricKind = query.metric
-      ? Object.hasOwn(catalog, query.metric)
-        ? catalog[query.metric as MetricName]
-        : query.service
-          ? this.customDefinition(
-              { ...query, service: query.service },
-              query.metric,
-            )?.kind
-          : undefined
+  /** The kind of the one metric a query names, unless it is not known. */
+  private queriedKind(query: Query) {
+    return query.metric &&
+      (query.service || Object.hasOwn(catalog, query.metric))
+      ? this.metricKind({ ...query, service: query.service ?? "" }, query.metric)
       : undefined;
-    if (
-      query.resolution > 3600000 &&
-      !query.aggregate &&
-      !(query.downsample && metricKind)
-    )
-      throw new MonitorError(422, "long_range_requires_aggregate");
-    // A chart starts with the slot that holds `from`, or a short range over
-    // hourly rows would be empty. Other reads take only the buckets that start
-    // in the range, so consecutive ranges never count one twice.
-    const stored = Math.min(query.resolution, 3600000),
-      from = query.downsample
-        ? Math.floor(query.from / stored) * stored
-        : query.from;
-    const where = [
-      "app=?",
-      "environment=?",
-      "resolution=?",
-      "bucket>=?",
-      "bucket<?",
-    ];
-    const params: Param[] = [
-      query.app,
-      query.environment,
-      stored,
-      from,
-      query.to,
-    ];
+  }
+  /** The rollups a query selects, whatever their time and resolution. */
+  private rollupFilter(query: Query) {
+    const where = ["app=?", "environment=?"];
+    const params: Param[] = [query.app, query.environment];
     for (const key of ["service", "instance", "metric"] as const)
       if (query[key]) {
         where.push(`${key}=?`);
@@ -3363,22 +3336,28 @@ export class Store {
           params.push(query[key]!);
         }
       }
+    return { where, params };
+  }
+  metrics(query: Query) {
+    const metricKind = this.queriedKind(query);
+    if (
+      query.resolution > 3600000 &&
+      !query.aggregate &&
+      !(query.downsample && metricKind)
+    )
+      throw new MonitorError(422, "long_range_requires_aggregate");
+    const { where, params } = this.rollupFilter(query);
+    // A chart starts with the slot that holds `from`, or a short range over
+    // hourly rows would be empty. Other reads take only the buckets that start
+    // in the range, so consecutive ranges never count one twice.
+    const stored = Math.min(query.resolution, 3600000),
+      from = query.downsample
+        ? Math.floor(query.from / stored) * stored
+        : query.from;
+    where.push("resolution=?", "bucket>=?", "bucket<?");
+    params.push(stored, from, query.to);
     if (query.aggregate) {
-      if (
-        !query.metric ||
-        (!Object.hasOwn(catalog, query.metric) &&
-          (!query.service ||
-            !this.customDefinition(
-              { ...query, service: query.service },
-              query.metric,
-            ))) ||
-        (Object.hasOwn(catalog, query.metric)
-          ? catalog[query.metric as MetricName]
-          : this.customDefinition(
-              { ...query, service: query.service! },
-              query.metric,
-            )?.kind) === "gauge"
-      )
+      if (metricKind !== "counter" && metricKind !== "histogram")
         throw new MonitorError(
           422,
           "aggregation_requires_counter_or_histogram",
@@ -3398,7 +3377,7 @@ export class Store {
         throw new MonitorError(413, "query_series_too_large");
       const boundaries = this.metricBuckets(
         { ...query, service: query.service ?? "" },
-        query.metric,
+        query.metric!,
       );
       const bucketSums = Array.from(
         { length: boundaries.length + 1 },
@@ -3556,6 +3535,85 @@ export class Store {
         resolution = coarser;
     }
     return resolution;
+  }
+  /**
+   * What a total of the range is summed from, so that it does not depend on
+   * the resolution of the points: hourly rows for its whole hours and finer
+   * ones at both ends. Range and window agree to the minute while minute rows
+   * are kept; `from` and `to` say what the rows really cover.
+   */
+  private rangeSums(query: Query, kind: MetricKind) {
+    const now = Date.now(),
+      finest = this.retainedResolution(query, query.from, 60000),
+      from = Math.max(
+        Math.floor(query.from / finest) * finest,
+        this.historyStart(query, finest),
+      ),
+      end = Math.ceil(query.to / finest) * finest;
+    // [resolution, from, to) spans; the last one is the middle of the range.
+    // The hour being filled ends now, so it is whole for a range up to now.
+    const spans = [
+      [finest, from, end <= now ? end : Math.ceil(now / 3600000) * 3600000],
+    ];
+    for (const coarser of [300000, 3600000]) {
+      if (coarser <= finest) continue;
+      const [resolution, start, stop] = spans.pop()!,
+        first = Math.min(
+          stop,
+          Math.ceil(
+            Math.max(start, this.historyStart(query, coarser)) / coarser,
+          ) * coarser,
+        ),
+        last = Math.max(first, Math.floor(stop / coarser) * coarser);
+      spans.push(
+        [resolution, start, first],
+        [resolution, last, stop],
+        [coarser, first, last],
+      );
+    }
+    const boundaries = this.metricBuckets(
+      { ...query, service: query.service ?? "" },
+      query.metric!,
+    );
+    const { where, params } = this.rollupFilter(query);
+    const counts = Array.from({ length: boundaries.length + 1 }, (_, i) =>
+      kind === "counter"
+        ? "0"
+        : `SUM(COALESCE(json_extract(buckets,'$[${i}]'),0))`,
+    ).join(",");
+    return {
+      from,
+      to: Math.min(end, now),
+      columns: `SUM(value) AS value,SUM(count) AS count,SUM(sum) AS sum,json_array(${counts}) AS buckets`,
+      // CROSS JOIN: one index range per span.
+      rows: `(VALUES ${spans.map(() => "(?,?,?)").join(",")}) CROSS JOIN rollups WHERE resolution=column1 AND bucket>=column2 AND bucket<column3 AND ${where.join(" AND ")}`,
+      params: [...spans.flat(), ...params],
+    };
+  }
+  /**
+   * A counter or histogram summed over the whole range and the window that
+   * covers. Undefined for other queries and when nothing was recorded.
+   */
+  metricTotal(query: Query) {
+    const kind = this.queriedKind(query);
+    if (kind !== "counter" && kind !== "histogram") return undefined;
+    const { from, to, columns, rows, params } = this.rangeSums(query, kind);
+    const total = this.one<{
+      value: number | null;
+      count: number;
+      sum: number;
+      buckets: string;
+    }>(`SELECT ${columns} FROM ${rows}`, ...params)!;
+    return total.value === null
+      ? undefined
+      : {
+          from,
+          to,
+          value: total.value,
+          count: total.count,
+          sum: total.sum,
+          buckets: JSON.parse(total.buckets) as number[],
+        };
   }
   traces(scope: Scope, traceId: string) {
     const spans = this.all<SpanRow & { producerRetained: string | null }>(

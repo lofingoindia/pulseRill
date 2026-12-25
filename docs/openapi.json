@@ -13851,6 +13851,48 @@
                             ],
                             "additionalProperties": {}
                           }
+                        },
+                        "total": {
+                          "description": "The one counter or histogram of the query summed over the whole range, whatever the resolution of the points, with the window it covers. The window starts later than asked where history does, and covers whole five-minute or hourly slots where nothing finer is retained. Absent for gauges, for aggregate=route and when nothing was recorded.",
+                          "type": "object",
+                          "properties": {
+                            "from": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "to": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "value": {
+                              "type": "number"
+                            },
+                            "count": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "sum": {
+                              "type": "number"
+                            },
+                            "buckets": {
+                              "type": "array",
+                              "items": {
+                                "type": "number"
+                              }
+                            }
+                          },
+                          "required": [
+                            "from",
+                            "to",
+                            "value",
+                            "count",
+                            "sum",
+                            "buckets"
+                          ],
+                          "additionalProperties": false
                         }
                       },
                       "required": [

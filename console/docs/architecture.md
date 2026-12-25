@@ -47,7 +47,7 @@ Feature routes are lazy loaded. Shared primitives cover typed tables, skeleton/e
 
 Filters live in URL state. Cache identity includes resource, scope and semantic filters, so foreign-scope data clears immediately; moving preset times refresh the current view without destroying open controls. No mutation is automatically retried.
 
-One visible-tab EventSource connects per session. Server validates the session, enabled operator, current scopes and read authority on every frame and at five-second intervals. Streams rotate by 295 seconds and close during Fastify preClose. Invalidation frames contain sequence/timestamp only. Browser coalesces refreshes at five seconds, retries disconnections with 1–30 second backoff, pauses hidden tabs and refreshes freshness/capacity every 30 seconds.
+One visible-tab EventSource connects per session. Server validates the session, enabled operator, current scopes and read authority on every frame and at five-second intervals. Streams rotate by 295 seconds and close during Fastify preClose. Invalidation frames contain sequence/timestamp only. Browser coalesces refreshes at ten seconds, counted from the page's first reads, retries disconnections with 1–30 second backoff, pauses hidden tabs and refreshes freshness/capacity every 30 seconds.
 
 ## Operational limits
 

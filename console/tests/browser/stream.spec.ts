@@ -112,3 +112,34 @@ test("steady telemetry while the stream is live coalesces refreshes instead of r
   expect(reads.length).toBeLessThanOrEqual(3 * wave);
   expect(reads.filter((path) => path.endsWith("/catalog"))).toEqual([]);
 });
+
+test("an opened page reads its data once, then again when the first refresh is due", async ({
+  page,
+  monitor,
+}) => {
+  const issued = register(monitor, { service: "api", type: "api" });
+  await ingest(monitor.origin, issued.token, "api", "metrics", {
+    metrics: [{ name: "http.requests", labels: {}, value: 1 }],
+  });
+  await signIn(page);
+  await page.clock.install();
+  const reads: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (!url.pathname.startsWith("/console/api/")) return;
+    // Each refresh moves the range on.
+    for (const moving of ["from", "to"]) url.searchParams.delete(moving);
+    reads.push(url.pathname + url.search);
+  });
+  await page.goto("/overview?app=restaurant&environment=production");
+  await expect(page.getByText("Live", { exact: true })).toBeVisible();
+  // The stream's first snapshot used to repeat every read after 750 ms.
+  await page.waitForTimeout(2000);
+  const first = reads.splice(0);
+  expect(first.length).toBeGreaterThan(3);
+  expect([...first].sort()).toEqual([...new Set(first)].sort());
+  // The data may have changed before the stream connected, so it is still
+  // read again, ten seconds after the page opened.
+  await page.clock.fastForward(10000);
+  await expect.poll(() => reads.length).toBeGreaterThan(3);
+});

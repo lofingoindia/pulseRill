@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { errorMonitor } from "node:events";
 import { createServer } from "node:http";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -614,9 +615,33 @@ test(
           const handle = await queue("restart"),
             first = await worker("restart", async () => true);
           await first.handle.close();
-          const ownerListeners = first.handle.listenerCount("error") - 1;
+          const listeners = () =>
+              new Map(
+                first.handle
+                  .eventNames()
+                  .map((event) => [event, first.handle.listeners(event)]),
+              ),
+            before = listeners(),
+            observer = bullmqWorker(
+              workerMonitor,
+              first.handle,
+              identity("restart"),
+            );
+          assert.notDeepEqual(listeners(), before);
+          assert.ok(before.get("error")?.length);
+          assert.deepEqual(
+            first.handle.listeners("error"),
+            before.get("error"),
+            "The observer never counts as an error handler",
+          );
+          observer.dispose();
+          assert.deepEqual(listeners(), before);
           first.observation.dispose();
-          assert.equal(first.handle.listenerCount("error"), ownerListeners);
+          assert.deepEqual(
+            first.handle.listeners("error"),
+            before.get("error"),
+          );
+          assert.equal(first.handle.listenerCount(errorMonitor), 0);
           const job = await producer(handle).add("restart", {});
           assert.equal(await job.getState(), "waiting");
           await worker("restart", async () => true);

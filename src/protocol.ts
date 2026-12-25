@@ -634,14 +634,14 @@ const webToken = /\beyJ[A-Za-z0-9_-]{4,}(\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*)?/g
 const secretArgument =
   /(^|\s)(--?)([A-Za-z][A-Za-z0-9_.-]*)(=|\s+(?=[^\s-]))(\S+)/g;
 // `"name": value` with a string or scalar value (nested objects are scanned
-// member by member), and with a list of those. One cut short runs to the end.
-// The first lookahead passes over a quote that ends a string. The one around a
-// string in a list keeps no way back into it: thousands of long strings would
-// overflow the stack.
+// member by member). One cut short runs to the end. The lookahead passes over a
+// quote that ends a string.
 const secretMember =
   /"(?!\s*[,:}\]])([^"\\]{1,128})"(\s*:\s*)(?:"(?:[^"\\]|\\.)*"?|[^\s,{}[\]]+)/g;
-const secretList =
-  /"(?!\s*[,:}\]])([^"\\]{1,128})"(\s*:\s*)\[(?:[^"{}[\]]|(?=("(?:[^"\\]|\\.)*"?))\3)*(\]?)/g;
+// The same with a list, and what can follow in it: a string, or anything up to
+// the next string, list or object. See redactLists.
+const listStart = /"(?!\s*[,:}\]])([^"\\]{1,128})"\s*:\s*\[/g;
+const listPart = /[^"{}[\]]+|"(?:[^"\\]|\\.)*"?/y;
 const namesSecretPath = (name: string) =>
   namesSecret(name.slice(name.lastIndexOf(".") + 1));
 /** Whether an argument is a bare credential-named flag (`--password`). */
@@ -657,13 +657,7 @@ function redactParts(text: string, urls: (text: string) => string) {
   // First, while the quotes are as sent: the other rules can take a quote with
   // the secret before it, and a member's value has no end then.
   let value = text.replace(secretMember, redactMember);
-  if (value.includes("["))
-    value = value.replace(secretList, (match, name, separator, _item, end, offset) =>
-      // Not a list with an object or a list in it, where the match stops.
-      end || offset + match.length === value.length
-        ? redactMember(match, name, separator)
-        : match,
-    );
+  if (value.includes("[")) value = redactLists(value);
   // In JSON a URL or an argument ends with its string: at a quote without a
   // backslash of its own. In any other text a quote can be part of it, so it
   // runs on to the next whitespace.
@@ -673,6 +667,30 @@ function redactParts(text: string, urls: (text: string) => string) {
         .map((string) => redactPlain(string, urls))
         .join('"')
     : redactPlain(value, urls);
+}
+/**
+ * Credential-named members with a list of strings and scalars as their value,
+ * or one cut short. A list with an object or a list in it is left to the members
+ * in it. Read part by part, since a pattern for a whole list overflows the stack
+ * in one of a few MiB.
+ */
+function redactLists(text: string) {
+  let result = "",
+    kept = 0;
+  listStart.lastIndex = 0;
+  for (let start; (start = listStart.exec(text)); ) {
+    const list = listStart.lastIndex - 1;
+    let end = list + 1;
+    listPart.lastIndex = end;
+    while (listPart.test(text)) end = listPart.lastIndex;
+    const closed = text[end] === "]";
+    // The next list starts after what was read, whatever this one is called.
+    listStart.lastIndex = closed ? end + 1 : end;
+    if (!(closed || end === text.length) || !namesSecretPath(start[1])) continue;
+    result += `${text.slice(kept, list)}"${redacted}"`;
+    kept = end + 1;
+  }
+  return result + text.slice(kept);
 }
 function isJson(text: string) {
   if (!/^\s*[{[]/.test(text)) return false;

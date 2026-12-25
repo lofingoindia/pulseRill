@@ -1500,6 +1500,17 @@ test("texts as long as a whole request are decoded in bounded time, whatever the
     attributes: [{ key: "headers", value: { kvlistValue: { values: [list] } } }],
   });
   assert.deepEqual(span?.attributes, { headers: '{"cookie":"[REDACTED]"}' });
+  // And in lists near the size of a request: a Buffer in JSON, and a secret one.
+  const list4MiB = (item: string) => item.repeat(4e6 / item.length);
+  for (const [text, expected] of [
+    [`{"type":"Buffer","data":[${list4MiB("255,")}0]}`, /^\{"type":"Buffer","data":\[255,255,/],
+    [`{"token":[${list4MiB("255,")}0]}`, /^\{"token":"\[REDACTED\]"\}$/],
+    [`{"token":[${list4MiB('"",')}0]}`, /^\{"token":"\[REDACTED\]"\}$/],
+    [`{"token":[${list4MiB('"')}`, /^\{"token":"\[REDACTED\]"$/],
+  ] as const) {
+    const span = decodeOtlpSpan("json", { ...otlpSpan(Date.now()), attributes: attrs({ text }) });
+    assert.match((span?.attributes as Record<string, string>).text, expected);
+  }
 });
 
 test("OTLP JSON: a null field is an absent one; a null request or list element is malformed", async () => {

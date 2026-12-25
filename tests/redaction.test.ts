@@ -139,6 +139,11 @@ test("the credentials of every URL in a run without whitespace are redacted", ()
     ['{"a":[",",":"],"password":"S3CRET"}', `{"a":[",",":"],"password":"${redacted}"}`],
     ['["x",":[",{"cookie":["S3CRET"]}]', `["x",":[",{"cookie":"${redacted}"}]`],
     ['{"cookie":[{"name":"a"}],"b":1}', '{"cookie":[{"name":"a"}],"b":1}'],
+    ['{"cookie":["a",["b"]],"b":1}', '{"cookie":["a",["b"]],"b":1}'],
+    ['{\n  "cookie" : [\n    "S3CRET"\n  ]\n}', `{\n  "cookie" : "${redacted}"\n}`],
+    // What looks like a list inside another one does not hide a list after it.
+    ['{"x":["a"token":[1"],"token":["S3CRET"],"b":"{"}', `{"x":["a"token":[1"],"token":"${redacted}","b":"{"}`],
+    ['"token":[1,"token":[ 1","password":["S3CRET"],"q{"', `"token":[1,"token":[ 1","password":"${redacted}","q{"`],
     // Not JSON, although it begins like it: the URL runs on.
     [
       '{"a":"http://h?q={"b":"c"}&token=S3CRET","d":"e"}',

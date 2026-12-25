@@ -24,8 +24,8 @@ import {
 type Fields = Partial<SpanV2> & { code?: number | string };
 
 /** The `api` source on a simulated clock, as in health.test.ts. */
-function simulate() {
-  const f = fixture(),
+function simulate(env?: NodeJS.ProcessEnv) {
+  const f = fixture(env),
     { store } = f;
   const boot = randomUUID();
   let sequence = 0;
@@ -143,9 +143,13 @@ function simulate() {
   };
 }
 type Simulation = ReturnType<typeof simulate>;
-function simulated(name: string, run: (s: Simulation) => void) {
+function simulated(
+  name: string,
+  run: (s: Simulation) => void,
+  env?: NodeJS.ProcessEnv,
+) {
   test(name, () => {
-    const s = simulate();
+    const s = simulate(env);
     try {
       run(s);
     } finally {
@@ -439,52 +443,61 @@ const assertMetricLedger = ({ store }: Simulation) =>
     store.one("SELECT COUNT(*) AS rows,SUM(estimated_bytes) AS bytes FROM rollups"),
   );
 
-simulated("requests in traces cost a few series and metric points per service, whatever its instances", (s) => {
-  const quotas = () => ({
-    app: s.store.all("SELECT app,batches,points FROM ingest_quota ORDER BY app"),
-    source: s.store.all("SELECT batches,points FROM source_ingest_quota"),
-  });
+simulated("requests in traces cost a few series per service, whatever its instances", (s) => {
   for (let pod = 0; pod < 5; pod++) s.send([s.span(), s.span({ code: 500 })], `pod-${pod}`);
   // Requests by two outcomes, errors and duration, at three resolutions.
   assert.equal(s.store.one<{ n: number }>("SELECT COUNT(*) AS n FROM series")!.n, 4);
   assert.equal(s.store.one<{ n: number }>("SELECT COUNT(*) AS n FROM rollups")!.n, 12);
   assertMetricLedger(s);
-  assert.deepEqual(quotas(), {
-    app: [
-      { app: "*", batches: 5, points: 20 },
-      { app: "restaurant", batches: 5, points: 20 },
-    ],
-    source: [{ batches: 5, points: 20 }],
-  });
   assert.equal(s.store.one("SELECT 1 FROM observations"), undefined);
   assert.equal(s.store.one("SELECT 1 FROM instances WHERE boot<>'traces'"), undefined);
 });
 
-for (const [name, policy, reason, stored] of [
-  ["a series ceiling", { maxSeries: 3 }, "series_limit", 3],
-  ["a point quota", { maxPointsPerMinute: 4 }, "source_ingest_quota", 4],
-] as const)
-  simulated(
-    `${name} keeps requests out of the metrics, not their spans, and is reported once an hour`,
-    (s) => {
-      s.store.run("UPDATE services SET policy=?", JSON.stringify(policy));
-      const warnings: unknown[] = [];
-      s.store.warn = (fields) => warnings.push(fields);
-      const warning = { code: "span_requests_uncounted", ...s.f.scope, service: "api", reason };
-      // Four entries: requests by two outcomes, errors and duration.
-      const both = () => s.send([s.span(), s.span({ code: 500 })]);
-      assert.deepEqual(both().rejectReasons, {});
-      assert.deepEqual(both().rejectReasons, {});
-      assert.equal(s.store.one<{ n: number }>("SELECT COUNT(*) AS n FROM spans")!.n, 4);
-      assert.equal(s.store.one<{ n: number }>("SELECT COUNT(*) AS n FROM rollups")!.n, 3 * stored);
-      assertMetricLedger(s);
-      assert.deepEqual(warnings, [warning]);
-      s.clock.now += 3600000;
-      both();
-      both();
-      assert.deepEqual(warnings, [warning, warning]);
-    },
-  );
+simulated(
+  "requests in traces use up no metric points, so many small exports refuse no heartbeat of their app",
+  (s) => {
+    // Each has eight metric entries, together more than the 500 points of the app.
+    const post = { "http.request.method": "POST" };
+    for (let i = 0; i < 100; i++)
+      s.send(
+        [
+          s.span(),
+          s.span({ code: 500 }),
+          s.span({ attributes: post }),
+          s.span({ attributes: post, status: { code: "error" } }),
+        ],
+        `pod-${i % 5}`,
+      );
+    const { requests, errors } = s.evidence().signals;
+    assert.deepEqual([requests, errors], [400, 200]);
+    s.beat();
+    // Of the collector, the app and the source: only the heartbeat's own.
+    assert.deepEqual(
+      s.store.all("SELECT points FROM ingest_quota UNION ALL SELECT points FROM source_ingest_quota"),
+      [{ points: 1 }, { points: 1 }, { points: 1 }],
+    );
+  },
+  { NODE_ENV: "test", HM_MAX_APP_POINTS_PER_MINUTE: "500" },
+);
+
+simulated("a series ceiling keeps requests out of the metrics, not their spans, and is reported once an hour", (s) => {
+  s.store.run("UPDATE services SET policy=?", JSON.stringify({ maxSeries: 3 }));
+  const warnings: unknown[] = [];
+  s.store.warn = (fields) => warnings.push(fields);
+  const warning = { code: "span_requests_uncounted", ...s.f.scope, service: "api" };
+  // Four series: requests by two outcomes, errors and duration.
+  const both = () => s.send([s.span(), s.span({ code: 500 })]);
+  assert.deepEqual(both().rejectReasons, {});
+  assert.deepEqual(both().rejectReasons, {});
+  assert.equal(s.store.one<{ n: number }>("SELECT COUNT(*) AS n FROM spans")!.n, 4);
+  assert.equal(s.store.one<{ n: number }>("SELECT COUNT(*) AS n FROM rollups")!.n, 9);
+  assertMetricLedger(s);
+  assert.deepEqual(warnings, [warning]);
+  s.clock.now += 3600000;
+  both();
+  both();
+  assert.deepEqual(warnings, [warning, warning]);
+});
 
 for (const encoding of encodings)
   test(`over HTTP, a services credential's ${encoding} export gives a service without heartbeats its status, and never an instance`, async () => {

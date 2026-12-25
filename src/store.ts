@@ -1576,7 +1576,7 @@ export class Store {
     return { service, sourcePolicy };
   }
   /** One batch and its points against the global and per-app per-minute budgets. */
-  private chargeIngest(app: string, points: number, now: number, batches = 1) {
+  private chargeIngest(app: string, points: number, now: number) {
     const bucket = Math.floor(now / 60000) * 60000;
     const budget = this.ingestionBudget();
     for (const [key, batchLimit, pointLimit] of [
@@ -1595,15 +1595,14 @@ export class Store {
         bucket,
       );
       if (
-        (quota?.batches ?? 0) + batches > batchLimit ||
+        (quota?.batches ?? 0) >= batchLimit ||
         (quota?.points ?? 0) + points > pointLimit
       )
         throw new MonitorError(429, "ingest_quota");
       this.run(
-        "INSERT INTO ingest_quota VALUES(?,?,?,?) ON CONFLICT(app,bucket) DO UPDATE SET batches=batches+excluded.batches,points=points+excluded.points",
+        "INSERT INTO ingest_quota VALUES(?,?,1,?) ON CONFLICT(app,bucket) DO UPDATE SET batches=batches+1,points=points+excluded.points",
         key,
         bucket,
-        batches,
         points,
       );
     }
@@ -1614,7 +1613,6 @@ export class Store {
     sourcePolicy: SourcePolicy,
     points: number,
     now: number,
-    batches = 1,
   ) {
     if (points > sourcePolicy.maxPointsPerMinute)
       throw new MonitorError(413, "batch_limit");
@@ -1627,17 +1625,16 @@ export class Store {
       bucket,
     );
     if (
-      (quota?.batches ?? 0) + batches > sourcePolicy.maxBatchesPerMinute ||
+      (quota?.batches ?? 0) >= sourcePolicy.maxBatchesPerMinute ||
       (quota?.points ?? 0) + points > sourcePolicy.maxPointsPerMinute
     )
       throw new MonitorError(429, "source_ingest_quota");
     this.run(
-      "INSERT INTO source_ingest_quota VALUES(?,?,?,?,?,?) ON CONFLICT(app,environment,service,bucket) DO UPDATE SET batches=batches+excluded.batches,points=points+excluded.points",
+      "INSERT INTO source_ingest_quota VALUES(?,?,?,?,1,?) ON CONFLICT(app,environment,service,bucket) DO UPDATE SET batches=batches+1,points=points+excluded.points",
       source.app,
       source.environment,
       source.service,
       bucket,
-      batches,
       points,
     );
   }
@@ -1915,7 +1912,7 @@ export class Store {
   /**
    * One metrics packet, or (with `admitted`) the requests counted from the
    * spans of an admitted trace packet: those have no receipt of their own and
-   * cost their points, but no second batch.
+   * cost no metric points, since the quotas of spans and traces bound them.
    */
   ingestMetrics(
     batch: MetricsBatch,
@@ -1928,11 +1925,6 @@ export class Store {
     return this.transaction(() => {
       const receipt =
         admitted ?? this.receipt(batch, "metrics", batch, credential, now);
-      if (admitted) {
-        const points = batch.metrics.length;
-        this.chargeIngest(batch.app, points, now, 0);
-        this.chargeSource(batch, receipt.sourcePolicy, points, now, 0);
-      }
       // Entries dropped one by one (see below) are reported in the ack.
       const rejected = {
         rejectedMetrics: 0,
@@ -2154,9 +2146,9 @@ export class Store {
           storageChanges.set(key, current);
         }
       }
-      // Every entry was charged to the point budgets; a dropped entry stores
-      // nothing, so it is refunded in the same transaction.
-      if (rejected.rejectedMetrics) {
+      // receipt() charged every entry to the point budgets; a dropped entry
+      // stores nothing, so it is refunded in the same transaction.
+      if (!admitted && rejected.rejectedMetrics) {
         const bucket = Math.floor(now / 60000) * 60000;
         this.run(
           "UPDATE ingest_quota SET points=points-? WHERE app IN ('*',?) AND bucket=?",
@@ -3221,9 +3213,9 @@ export class Store {
   }
   /**
    * Adds the requests of stored server spans to the service's HTTP metrics,
-   * within the same quotas and series ceilings as sent ones. The spans stay
-   * stored when one of these refuses the numbers. Health may then miss errors,
-   * so it warns, at most once an hour per service.
+   * within the same series ceilings as sent ones. The spans stay stored when a
+   * ceiling refuses the numbers. Health may then miss errors, so it warns, at
+   * most once an hour per service.
    */
   private countRequests(
     { app, environment, service }: Scope & { service: string },
@@ -3233,45 +3225,30 @@ export class Store {
     now: number,
   ) {
     for (const minute of requestMetrics(requests)) {
-      let refused: string | undefined;
-      try {
-        [refused] = Object.keys(
-          this.ingestMetrics(
-            {
-              version: 1,
-              app,
-              environment,
-              service,
-              instance: spanInstance,
-              boot: traceBoot,
-              sequence: 1,
-              ...minute,
-            },
-            credential,
-            now,
-            receipt,
-          ).rejectReasons,
-        );
-      } catch (error) {
-        if (
-          !(error instanceof MonitorError) ||
-          !["ingest_quota", "source_ingest_quota", "batch_limit"].includes(
-            error.code,
-          )
-        )
-          throw error;
-        refused = error.code;
-      }
-      if (!refused) continue;
-      const key = JSON.stringify([app, environment, service]),
-        reason = refused;
+      const { rejectedMetrics } = this.ingestMetrics(
+        {
+          version: 1,
+          app,
+          environment,
+          service,
+          instance: spanInstance,
+          boot: traceBoot,
+          sequence: 1,
+          ...minute,
+        },
+        credential,
+        now,
+        receipt,
+      );
+      if (!rejectedMetrics) continue;
+      const key = JSON.stringify([app, environment, service]);
       this.withTransaction(() => {
         if (now - (this.uncountedWarnings.get(key) ?? -Infinity) < 3600000)
           return;
         this.uncountedWarnings.set(key, now);
         this.warn(
-          { code: "span_requests_uncounted", app, environment, service, reason },
-          `requests in the spans of ${app}/${environment}/${service} are missing from its metrics and health: ${reason === "series_limit" ? "the service or its app is at its series ceiling" : "a metric point quota is used up"}`,
+          { code: "span_requests_uncounted", app, environment, service },
+          `requests in the spans of ${app}/${environment}/${service} are missing from its metrics and health: the service or its app is at its series ceiling`,
         );
       });
     }

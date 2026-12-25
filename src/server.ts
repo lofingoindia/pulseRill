@@ -470,6 +470,8 @@ export async function createMonitor(
     if (request.url.startsWith("/v1/ingest/") && [200, 413, 429].includes(reply.statusCode)) {
       reply.header("X-Monitor-Trace-Limit", String(config.maxTracesPerMinute));
       reply.header("X-Monitor-Span-Limit", String(config.maxSpans));
+      // An SDK sends a metric newer than 1.0 only to a collector that says so.
+      reply.header("X-Monitor-Unknown-Metrics", "dropped");
     }
     return payload;
   });

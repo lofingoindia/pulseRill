@@ -97,6 +97,7 @@
     align-content: start;
     gap: 2px;
     min-width: 0;
+    overflow-wrap: anywhere;
     padding: 14px 18px 15px;
     box-shadow: -1px 0 0 var(--pr-border);
   }

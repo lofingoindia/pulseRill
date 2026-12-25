@@ -179,6 +179,7 @@
                                 "process.heap",
                                 "process.cpu_ms",
                                 "process.event_loop_ms",
+                                "process.event_loop_max_ms",
                                 "process.uptime",
                                 "sdk.dropped",
                                 "sdk.flush_failed",
@@ -336,7 +337,7 @@
                             "name": {
                               "type": "string",
                               "maxLength": 96,
-                              "pattern": "^(?!custom\\.)(?!(?:http\\.requests|http\\.errors|http\\.timeouts|http\\.duration|http\\.active|db\\.operations|db\\.failures|db\\.duration|db\\.pool_wait|db\\.connections|db\\.pool_used|db\\.server_duration|redis\\.commands|redis\\.failures|redis\\.reconnects|redis\\.duration|redis\\.publisher_ready|redis\\.subscriber_ready|redis\\.clients|redis\\.memory|redis\\.evictions|redis\\.cache_hits|redis\\.cache_misses|worker\\.processed|worker\\.failed|worker\\.retries|worker\\.duration|worker\\.active|worker\\.backlog|worker\\.oldest_due_seconds|worker\\.terminal|worker\\.last_start|worker\\.last_success|worker\\.next_run|worker\\.cursor|queue\\.publish_attempts|queue\\.published|queue\\.publish_failed|queue\\.publish_uncertain|queue\\.confirmed|queue\\.publish_duration|queue\\.confirm_duration|queue\\.delivered|queue\\.redelivered|queue\\.processed|queue\\.failed|queue\\.processing_duration|queue\\.acks|queue\\.nacks|queue\\.requeues|queue\\.retries|queue\\.terminal|queue\\.backpressure|queue\\.blocked|queue\\.connection_ready|queue\\.channel_ready|queue\\.ready|queue\\.unacknowledged|queue\\.consumers|queue\\.terminal_ready|queue\\.memory_alarm|queue\\.disk_alarm|queue\\.broker_connections|queue\\.broker_channels|queue\\.broker_published_total|queue\\.broker_confirmed_total|queue\\.broker_delivered_total|queue\\.broker_redelivered_total|queue\\.broker_dead_lettered_total|queue\\.producer_age|queue\\.observation_dropped|queue\\.started|queue\\.stalled|queue\\.worker_errors|queue\\.progress_events|queue\\.clock_skew|queue\\.observed_active|queue\\.worker_ready|queue\\.last_progress|queue\\.waiting|queue\\.active|queue\\.delayed|queue\\.prioritized|queue\\.waiting_children|queue\\.paused_waiting|queue\\.paused|queue\\.completed_retained|queue\\.failed_retained|queue\\.metrics_completed_total|queue\\.metrics_failed_total|queue\\.queue_wait|queue\\.retry_delay|process\\.rss|process\\.heap|process\\.cpu_ms|process\\.event_loop_ms|process\\.uptime|sdk\\.dropped|sdk\\.flush_failed|operations\\.exceptions)$)[a-z][a-z0-9_]*(?:\\.[a-z0-9_]+)+$"
+                              "pattern": "^(?!custom\\.)(?!(?:http\\.requests|http\\.errors|http\\.timeouts|http\\.duration|http\\.active|db\\.operations|db\\.failures|db\\.duration|db\\.pool_wait|db\\.connections|db\\.pool_used|db\\.server_duration|redis\\.commands|redis\\.failures|redis\\.reconnects|redis\\.duration|redis\\.publisher_ready|redis\\.subscriber_ready|redis\\.clients|redis\\.memory|redis\\.evictions|redis\\.cache_hits|redis\\.cache_misses|worker\\.processed|worker\\.failed|worker\\.retries|worker\\.duration|worker\\.active|worker\\.backlog|worker\\.oldest_due_seconds|worker\\.terminal|worker\\.last_start|worker\\.last_success|worker\\.next_run|worker\\.cursor|queue\\.publish_attempts|queue\\.published|queue\\.publish_failed|queue\\.publish_uncertain|queue\\.confirmed|queue\\.publish_duration|queue\\.confirm_duration|queue\\.delivered|queue\\.redelivered|queue\\.processed|queue\\.failed|queue\\.processing_duration|queue\\.acks|queue\\.nacks|queue\\.requeues|queue\\.retries|queue\\.terminal|queue\\.backpressure|queue\\.blocked|queue\\.connection_ready|queue\\.channel_ready|queue\\.ready|queue\\.unacknowledged|queue\\.consumers|queue\\.terminal_ready|queue\\.memory_alarm|queue\\.disk_alarm|queue\\.broker_connections|queue\\.broker_channels|queue\\.broker_published_total|queue\\.broker_confirmed_total|queue\\.broker_delivered_total|queue\\.broker_redelivered_total|queue\\.broker_dead_lettered_total|queue\\.producer_age|queue\\.observation_dropped|queue\\.started|queue\\.stalled|queue\\.worker_errors|queue\\.progress_events|queue\\.clock_skew|queue\\.observed_active|queue\\.worker_ready|queue\\.last_progress|queue\\.waiting|queue\\.active|queue\\.delayed|queue\\.prioritized|queue\\.waiting_children|queue\\.paused_waiting|queue\\.paused|queue\\.completed_retained|queue\\.failed_retained|queue\\.metrics_completed_total|queue\\.metrics_failed_total|queue\\.queue_wait|queue\\.retry_delay|process\\.rss|process\\.heap|process\\.cpu_ms|process\\.event_loop_ms|process\\.event_loop_max_ms|process\\.uptime|sdk\\.dropped|sdk\\.flush_failed|operations\\.exceptions)$)[a-z][a-z0-9_]*(?:\\.[a-z0-9_]+)+$"
                             },
                             "labels": {
                               "default": {},
@@ -3378,6 +3379,7 @@
                                 "process.heap",
                                 "process.cpu_ms",
                                 "process.event_loop_ms",
+                                "process.event_loop_max_ms",
                                 "process.uptime",
                                 "sdk.dropped",
                                 "sdk.flush_failed",
@@ -4036,6 +4038,7 @@
                               "process.heap",
                               "process.cpu_ms",
                               "process.event_loop_ms",
+                              "process.event_loop_max_ms",
                               "process.uptime",
                               "sdk.dropped",
                               "sdk.flush_failed",
@@ -5059,7 +5062,7 @@
                             "maxLength": 80
                           },
                           "metricNames": {
-                            "maxItems": 100,
+                            "maxItems": 101,
                             "type": "array",
                             "items": {
                               "type": "string",
@@ -5160,6 +5163,7 @@
                                 "process.heap",
                                 "process.cpu_ms",
                                 "process.event_loop_ms",
+                                "process.event_loop_max_ms",
                                 "process.uptime",
                                 "sdk.dropped",
                                 "sdk.flush_failed",
@@ -5396,6 +5400,7 @@
                                       "process.heap",
                                       "process.cpu_ms",
                                       "process.event_loop_ms",
+                                      "process.event_loop_max_ms",
                                       "process.uptime",
                                       "sdk.dropped",
                                       "sdk.flush_failed",
@@ -6187,7 +6192,7 @@
                             "maxLength": 80
                           },
                           "metricNames": {
-                            "maxItems": 100,
+                            "maxItems": 101,
                             "type": "array",
                             "items": {
                               "type": "string",
@@ -6288,6 +6293,7 @@
                                 "process.heap",
                                 "process.cpu_ms",
                                 "process.event_loop_ms",
+                                "process.event_loop_max_ms",
                                 "process.uptime",
                                 "sdk.dropped",
                                 "sdk.flush_failed",
@@ -6524,6 +6530,7 @@
                                       "process.heap",
                                       "process.cpu_ms",
                                       "process.event_loop_ms",
+                                      "process.event_loop_max_ms",
                                       "process.uptime",
                                       "sdk.dropped",
                                       "sdk.flush_failed",
@@ -7866,7 +7873,7 @@
                                 "maxLength": 80
                               },
                               "metricNames": {
-                                "maxItems": 100,
+                                "maxItems": 101,
                                 "type": "array",
                                 "items": {
                                   "type": "string",
@@ -7967,6 +7974,7 @@
                                     "process.heap",
                                     "process.cpu_ms",
                                     "process.event_loop_ms",
+                                    "process.event_loop_max_ms",
                                     "process.uptime",
                                     "sdk.dropped",
                                     "sdk.flush_failed",
@@ -8203,6 +8211,7 @@
                                           "process.heap",
                                           "process.cpu_ms",
                                           "process.event_loop_ms",
+                                          "process.event_loop_max_ms",
                                           "process.uptime",
                                           "sdk.dropped",
                                           "sdk.flush_failed",
@@ -9183,7 +9192,7 @@
                             "maxLength": 80
                           },
                           "metricNames": {
-                            "maxItems": 100,
+                            "maxItems": 101,
                             "type": "array",
                             "items": {
                               "type": "string",
@@ -9284,6 +9293,7 @@
                                 "process.heap",
                                 "process.cpu_ms",
                                 "process.event_loop_ms",
+                                "process.event_loop_max_ms",
                                 "process.uptime",
                                 "sdk.dropped",
                                 "sdk.flush_failed",
@@ -9520,6 +9530,7 @@
                                       "process.heap",
                                       "process.cpu_ms",
                                       "process.event_loop_ms",
+                                      "process.event_loop_max_ms",
                                       "process.uptime",
                                       "sdk.dropped",
                                       "sdk.flush_failed",
@@ -10301,7 +10312,7 @@
                             "maxLength": 80
                           },
                           "metricNames": {
-                            "maxItems": 100,
+                            "maxItems": 101,
                             "type": "array",
                             "items": {
                               "type": "string",
@@ -10402,6 +10413,7 @@
                                 "process.heap",
                                 "process.cpu_ms",
                                 "process.event_loop_ms",
+                                "process.event_loop_max_ms",
                                 "process.uptime",
                                 "sdk.dropped",
                                 "sdk.flush_failed",
@@ -10638,6 +10650,7 @@
                                       "process.heap",
                                       "process.cpu_ms",
                                       "process.event_loop_ms",
+                                      "process.event_loop_max_ms",
                                       "process.uptime",
                                       "sdk.dropped",
                                       "sdk.flush_failed",
@@ -11419,7 +11432,7 @@
                             "maxLength": 80
                           },
                           "metricNames": {
-                            "maxItems": 100,
+                            "maxItems": 101,
                             "type": "array",
                             "items": {
                               "type": "string",
@@ -11520,6 +11533,7 @@
                                 "process.heap",
                                 "process.cpu_ms",
                                 "process.event_loop_ms",
+                                "process.event_loop_max_ms",
                                 "process.uptime",
                                 "sdk.dropped",
                                 "sdk.flush_failed",
@@ -11756,6 +11770,7 @@
                                       "process.heap",
                                       "process.cpu_ms",
                                       "process.event_loop_ms",
+                                      "process.event_loop_max_ms",
                                       "process.uptime",
                                       "sdk.dropped",
                                       "sdk.flush_failed",
@@ -12545,7 +12560,7 @@
                           "maxLength": 80
                         },
                         "metricNames": {
-                          "maxItems": 100,
+                          "maxItems": 101,
                           "type": "array",
                           "items": {
                             "type": "string",
@@ -12646,6 +12661,7 @@
                               "process.heap",
                               "process.cpu_ms",
                               "process.event_loop_ms",
+                              "process.event_loop_max_ms",
                               "process.uptime",
                               "sdk.dropped",
                               "sdk.flush_failed",
@@ -12882,6 +12898,7 @@
                                     "process.heap",
                                     "process.cpu_ms",
                                     "process.event_loop_ms",
+                                    "process.event_loop_max_ms",
                                     "process.uptime",
                                     "sdk.dropped",
                                     "sdk.flush_failed",
@@ -13766,6 +13783,7 @@
                                       "process.heap",
                                       "process.cpu_ms",
                                       "process.event_loop_ms",
+                                      "process.event_loop_max_ms",
                                       "process.uptime",
                                       "sdk.dropped",
                                       "sdk.flush_failed",
@@ -25135,7 +25153,7 @@
                                         "maxLength": 80
                                       },
                                       "metricNames": {
-                                        "maxItems": 100,
+                                        "maxItems": 101,
                                         "type": "array",
                                         "items": {
                                           "type": "string",
@@ -25236,6 +25254,7 @@
                                             "process.heap",
                                             "process.cpu_ms",
                                             "process.event_loop_ms",
+                                            "process.event_loop_max_ms",
                                             "process.uptime",
                                             "sdk.dropped",
                                             "sdk.flush_failed",
@@ -25455,6 +25474,7 @@
                                                   "process.heap",
                                                   "process.cpu_ms",
                                                   "process.event_loop_ms",
+                                                  "process.event_loop_max_ms",
                                                   "process.uptime",
                                                   "sdk.dropped",
                                                   "sdk.flush_failed",
@@ -26374,7 +26394,7 @@
                                     "maxLength": 80
                                   },
                                   "metricNames": {
-                                    "maxItems": 100,
+                                    "maxItems": 101,
                                     "type": "array",
                                     "items": {
                                       "type": "string",
@@ -26475,6 +26495,7 @@
                                         "process.heap",
                                         "process.cpu_ms",
                                         "process.event_loop_ms",
+                                        "process.event_loop_max_ms",
                                         "process.uptime",
                                         "sdk.dropped",
                                         "sdk.flush_failed",
@@ -26694,6 +26715,7 @@
                                               "process.heap",
                                               "process.cpu_ms",
                                               "process.event_loop_ms",
+                                              "process.event_loop_max_ms",
                                               "process.uptime",
                                               "sdk.dropped",
                                               "sdk.flush_failed",
@@ -27971,7 +27993,7 @@
                                 "maxLength": 80
                               },
                               "metricNames": {
-                                "maxItems": 100,
+                                "maxItems": 101,
                                 "type": "array",
                                 "items": {
                                   "type": "string",
@@ -28072,6 +28094,7 @@
                                     "process.heap",
                                     "process.cpu_ms",
                                     "process.event_loop_ms",
+                                    "process.event_loop_max_ms",
                                     "process.uptime",
                                     "sdk.dropped",
                                     "sdk.flush_failed",
@@ -28291,6 +28314,7 @@
                                           "process.heap",
                                           "process.cpu_ms",
                                           "process.event_loop_ms",
+                                          "process.event_loop_max_ms",
                                           "process.uptime",
                                           "sdk.dropped",
                                           "sdk.flush_failed",
@@ -28741,7 +28765,7 @@
                             "maxLength": 80
                           },
                           "metricNames": {
-                            "maxItems": 100,
+                            "maxItems": 101,
                             "type": "array",
                             "items": {
                               "type": "string",
@@ -28842,6 +28866,7 @@
                                 "process.heap",
                                 "process.cpu_ms",
                                 "process.event_loop_ms",
+                                "process.event_loop_max_ms",
                                 "process.uptime",
                                 "sdk.dropped",
                                 "sdk.flush_failed",
@@ -29078,6 +29103,7 @@
                                       "process.heap",
                                       "process.cpu_ms",
                                       "process.event_loop_ms",
+                                      "process.event_loop_max_ms",
                                       "process.uptime",
                                       "sdk.dropped",
                                       "sdk.flush_failed",
@@ -29348,7 +29374,7 @@
                                 "maxLength": 80
                               },
                               "metricNames": {
-                                "maxItems": 100,
+                                "maxItems": 101,
                                 "type": "array",
                                 "items": {
                                   "type": "string",
@@ -29449,6 +29475,7 @@
                                     "process.heap",
                                     "process.cpu_ms",
                                     "process.event_loop_ms",
+                                    "process.event_loop_max_ms",
                                     "process.uptime",
                                     "sdk.dropped",
                                     "sdk.flush_failed",
@@ -29668,6 +29695,7 @@
                                           "process.heap",
                                           "process.cpu_ms",
                                           "process.event_loop_ms",
+                                          "process.event_loop_max_ms",
                                           "process.uptime",
                                           "sdk.dropped",
                                           "sdk.flush_failed",

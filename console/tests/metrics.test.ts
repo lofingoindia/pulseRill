@@ -7,12 +7,14 @@ import {
   coverage,
   dayAndTime,
   histogramSummary,
+  kindFor,
   percentile,
   perMinute,
 } from "../src/lib/metrics.js";
 import type * as metrics from "../src/lib/metrics.js";
 import type { MetricPoint, Metrics, MetricTotal } from "../src/api/types.js";
 import { queryWith } from "../src/lib/navigation.js";
+import { profileRegistration } from "../src/lib/registration.js";
 
 test("cross-page filters preserve exact scope/time and replace targets without stale cursors or duplicate parameters", () => {
   const params = new URLSearchParams(
@@ -240,4 +242,17 @@ test("times are shown in the local zone with its name, also when daylight saving
   shows(Date.UTC(2026, 2, 29, 0, 59), "29", "01:59", /CET|GMT\+1/);
   shows(Date.UTC(2026, 2, 29, 1, 0), "29", "03:00", /CEST|GMT\+2/);
   assert.equal(local.date(null), "No data");
+});
+
+test("a Node.js API is registered with its event-loop stalls, shown as percentiles", () => {
+  const { metricNames } = profileRegistration({
+    app: "shop",
+    environment: "production",
+    name: "Orders",
+    profile: "api",
+    routes: [],
+  });
+  assert.ok(metricNames.includes("process.event_loop_ms"));
+  assert.ok(metricNames.includes("process.event_loop_max_ms"));
+  assert.equal(kindFor("process.event_loop_max_ms"), "histogram");
 });

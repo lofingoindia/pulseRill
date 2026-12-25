@@ -661,6 +661,8 @@ export class MonitorClient {
   private readonly resource: string;
   private runtimeTimer?: ReturnType<typeof setInterval>;
   private delay?: ReturnType<typeof monitorEventLoopDelay>;
+  /** The collector drops a metric name it does not know alone; 1.0 refuses the whole packet. */
+  private dropsUnknownMetrics = false;
   private cpu = process.cpuUsage();
   private dropped = 0;
   private failed = 0;
@@ -3142,6 +3144,10 @@ export class MonitorClient {
               spanLimit,
               this.options.maxSpansPerTrace ?? 1000,
             );
+          // A 400 without it may be a collector rolled back to 1.0.
+          if (!abandoned && (response.ok || response.status === 400))
+            this.dropsUnknownMetrics =
+              response.headers.get("x-monitor-unknown-metrics") === "dropped";
           const retrySeconds = Number(response.headers.get("retry-after"));
           if (Number.isFinite(retrySeconds) && retrySeconds > 0)
             retryAfterMs = Math.min(60000, retrySeconds * 1000);
@@ -3486,6 +3492,13 @@ export class MonitorClient {
       "process.event_loop_ms",
       Number.isFinite(mean) ? Math.max(0, mean - loopResolutionMs) : 0,
     );
+    // One sample per interval, its longest stall. The mean hides a stall, and
+    // of a gauge only the last value of a minute is stored.
+    if (this.dropsUnknownMetrics)
+      this.record(
+        "process.event_loop_max_ms",
+        Math.max(0, this.delay!.max / 1e6 - loopResolutionMs),
+      );
     this.record("process.uptime", process.uptime());
     this.delay!.reset();
   }

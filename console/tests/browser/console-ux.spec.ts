@@ -436,6 +436,42 @@ test("ux: Overview and Traces have no horizontal overflow at 390 px", async ({
   await noSeriousViolations(page, "traces-mobile");
 });
 
+test("ux: the Performance page shows event-loop stalls, with the metric's whole name at 390 px", async ({
+  page,
+  monitor,
+}) => {
+  const metric = "process.event_loop_max_ms";
+  const key = register(monitor, {
+    service: "api",
+    displayName: "Web API",
+    type: "api",
+    metricNames: ["http.requests", "process.event_loop_ms", metric],
+    labels: {},
+  });
+  await ingest(monitor.origin, key.token, "api", "metrics", {
+    metrics: [
+      { name: "process.event_loop_ms", labels: {}, value: 0.8 },
+      {
+        name: metric,
+        labels: {},
+        count: 4,
+        sum: 489,
+        buckets: [3, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0],
+      },
+    ],
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+  await page.goto("/performance?app=restaurant&environment=production");
+  await selectOption(page, "Performance metric", metric);
+  const latency = page.locator(".perf-kpis > div").last();
+  await expect(latency).toContainText("450 ms");
+  await expect(latency).toContainText("4 samples");
+  expect(
+    await latency.evaluate((cell) => cell.scrollWidth <= cell.clientWidth),
+  ).toBe(true);
+});
+
 test("ux: Overview shows each queue's backlog and age, and sampling states carry their tone", async ({
   page,
   monitor,

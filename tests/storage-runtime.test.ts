@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { setTimeout as pause } from "node:timers/promises";
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { once } from "node:events";
-import { request as httpRequest, type IncomingMessage } from "node:http";
+import { Agent, request as httpRequest, type IncomingMessage } from "node:http";
 import type { Socket } from "node:net";
 import { fixture, metricBatch } from "./fixture.js";
 import { createStorageRuntime } from "../src/storage-runtime.js";
@@ -341,6 +341,43 @@ test("stopping lets a slow reader have the rest of an answer the storage owner h
     assert.equal(bytes, 8 * 1024 ** 2);
     await closing;
   } finally {
+    await r.close();
+  }
+});
+
+test("callers that read large answers slowly hold no storage slot and get them whole; past the bound only the oldest is cut off", async () => {
+  const r = await mounted();
+  const agent = new Agent({ maxSockets: Infinity });
+  /** The start of an 8 MiB answer; the rest arrives when it is read. */
+  const open = async () => {
+    const request = httpRequest(r.endpoint + "/fixture/large", { agent });
+    request.end();
+    return ((await once(request, "response")) as [IncomingMessage])[0];
+  };
+  const read = async (answer: IncomingMessage) => {
+    let bytes = 0;
+    try {
+      for await (const chunk of answer) bytes += (chunk as Buffer).length;
+      return bytes;
+    } catch (error) {
+      return (error as { code?: string }).code;
+    }
+  };
+  const answer = 8 * 1024 ** 2;
+  try {
+    const { active, unreadBytes } = r.runtime.limits;
+    const answers = [];
+    while (answers.length <= active) answers.push(await open());
+    assert.equal((await r.runtime.snapshot()).execution.active, 0);
+    assert.equal((await fetch(r.endpoint + "/readyz")).status, 200);
+    // As many as the bound holds, then one more.
+    while (answers.length <= unreadBytes / answer) answers.push(await open());
+    const [oldest, ...rest] = await Promise.all(answers.map(read));
+    assert.equal(oldest, "ECONNRESET");
+    assert.deepEqual(rest, Array(unreadBytes / answer).fill(answer));
+    assert.equal((await r.runtime.snapshot()).execution.unread, 0);
+  } finally {
+    agent.destroy();
     await r.close();
   }
 });

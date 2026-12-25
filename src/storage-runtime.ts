@@ -294,6 +294,10 @@ export async function createStorageRuntime(
     uploadBytes: 16 * 1024 ** 2,
     uploadFreeBytes: 65536,
     active: 8,
+    // Answers their callers are still reading. They hold no slot, but the
+    // storage owner keeps in memory what the sockets have not taken. Past
+    // this size in all, the oldest is cut off.
+    unreadBytes: 128 * 1024 ** 2,
     // Running OTLP exports. One can take a few hundred milliseconds (chunked,
     // see otlp.ts) and holds up to HM_MAX_OTLP_DECODED_BYTES inflated, so
     // they never take every slot and their inflated bodies stay bounded.
@@ -320,9 +324,9 @@ export async function createStorageRuntime(
     // written a request to. That reset cannot be told apart from a lost owner
     // channel and fails the whole runtime closed.
     timeout: 3000,
-    // A socket for every stream, running storage request and password
-    // check, so none of them waits for a socket another kind holds.
-    maxSockets: config.maxSseClients + limits.active + limits.auth,
+    // No maxSockets: a stream, running request, password check or unread
+    // answer never waits for a socket another kind holds. Each kind has its
+    // own limit, unread answers that of the public connections.
     maxFreeSockets: 8,
   });
   const delay = monitorEventLoopDelay({ resolution: 20 });
@@ -338,6 +342,8 @@ export async function createStorageRuntime(
   const work = new Map<string, Work>();
   /** Started requests, open streams aside, whose caller does not have the whole answer yet. */
   const answering = new Set<Work>();
+  /** The sizes of answers their callers are still reading, oldest first. */
+  const unread = new Map<Work, number>();
   const queues: Work[][] = [[], [], []];
   const controls = new Map<
     string,
@@ -349,6 +355,7 @@ export async function createStorageRuntime(
   >();
   let nextId = 0,
     queuedBytes = 0,
+    unreadBytes = 0,
     uploading = 0,
     active = 0,
     otlpActive = 0,
@@ -482,6 +489,11 @@ export async function createStorageRuntime(
     work.delete(item.id);
     queuedBytes -= item.bytes;
     pump();
+  }
+  /** Takes an answer off the unread ones: its caller has it, or never will. */
+  function forget(item: Work) {
+    unreadBytes -= unread.get(item) ?? 0;
+    unread.delete(item);
   }
   /** Ends all work whose storage owner is gone or no longer waited for. */
   function abandon() {
@@ -626,18 +638,24 @@ export async function createStorageRuntime(
       (response) => {
         item.responseStarted = true;
         clearTimeout(item.timer);
-        // The owner answers when its storage work is done, so the end of the
-        // answer returns the permit. The owner's own report usually comes
-        // first, but there is none when no handler ran (a 4xx from the parser).
-        response.once("close", () => settle(item));
+        // The owner answers when its storage work is done, so the permit goes
+        // back now: a caller may take minutes to read a large answer.
+        settle(item);
         const stream =
           response.statusCode === 200 &&
           response.headers["content-type"]?.startsWith("text/event-stream");
-        if (stream) {
-          // All storage work is done once a stream opens. Its own caps bound
-          // it, so it keeps no permit, and stopping does not wait for it.
-          answering.delete(item);
-          settle(item);
+        // A stream has caps of its own, and stopping does not wait for it.
+        if (stream) answering.delete(item);
+        else {
+          const bytes = Number(response.headers["content-length"] ?? 0);
+          unread.set(item, bytes);
+          unreadBytes += bytes;
+          response.once("close", () => forget(item));
+          for (const oldest of unread.keys()) {
+            if (unreadBytes <= limits.unreadBytes || oldest === item) break;
+            forget(oldest);
+            oldest.reply.raw.destroy();
+          }
         }
         if (item.detached || item.reply.raw.destroyed) {
           // The caller is gone. A stream would never end by itself.
@@ -913,6 +931,7 @@ export async function createStorageRuntime(
         pending: work.size,
         bytes: queuedBytes,
         uploading,
+        unread: unreadBytes,
         queuePeak,
         retainedQueuePeak,
         bytePeak,

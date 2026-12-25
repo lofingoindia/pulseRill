@@ -100,6 +100,7 @@ async function recorded(
         }[];
         total?: Total;
         comparison?: { current: Total; previous: Total };
+        routes?: number;
       };
     },
   };
@@ -249,4 +250,56 @@ test("compare=previous sums two whole periods of the same length on the same slo
   ]);
   // Thirteen hours of history are no previous period for the last eight.
   assert.equal(await compare(clock - 8 * hour, clock), undefined);
+});
+
+test("aggregate=route returns the busiest routes first and says how many there are", async (t) => {
+  // Alphabetical order is the opposite of volume.
+  const h = await recorded(t, 2, (index) =>
+    Array.from({ length: 8 }, (_, route) => [
+      {
+        name: "http.requests" as const,
+        labels: route ? { route: `/r${route}` } : {},
+        value: route + 1,
+      },
+      {
+        name: "http.duration" as const,
+        labels: route ? { route: `/r${route}` } : {},
+        count: route + 1,
+        sum: (route + 1) * (index % 3),
+        buckets: [route + 1, ...Array(12).fill(0)],
+      },
+    ]).flat(),
+  );
+  // An hour and a half minute: 61 reports.
+  const from = clock - hour - 30000;
+  for (const [metric, field] of [
+    ["http.requests", "value"],
+    ["http.duration", "count"],
+  ] as const) {
+    const top = await h.read(from, clock, {
+      aggregate: "route",
+      metric,
+      limit: "3",
+    });
+    assert.equal(top.routes, 8);
+    assert.deepEqual(
+      top.points.map((point) => [point.labels.route, point[field]]),
+      [
+        ["/r7", 8 * 61],
+        ["/r6", 7 * 61],
+        ["/r5", 6 * 61],
+      ],
+    );
+    assert.equal(top.total, undefined);
+    const all = await h.read(from, clock, { aggregate: "route", metric });
+    assert.equal(all.routes, 8);
+    // Requests recorded without a route are a row of their own.
+    assert.deepEqual(all.points.at(-1)!.labels, { route: "" });
+    assert.equal(all.points.length, 8);
+  }
+  assert.equal(
+    (await h.read(from, clock, { aggregate: "route", metric: "http.errors" }))
+      .routes,
+    0,
+  );
 });

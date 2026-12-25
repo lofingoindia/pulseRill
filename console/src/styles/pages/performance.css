@@ -139,6 +139,9 @@
     background: var(--pr-sunken);
     color: var(--pr-muted);
   }
+  .notice + .table-scroll {
+    margin-top: var(--pr-space-3);
+  }
   .panel-aside {
     display: inline-flex;
     align-items: center;

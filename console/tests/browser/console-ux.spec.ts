@@ -44,6 +44,44 @@ async function noHorizontalOverflow(page: Page) {
   ).toEqual([]);
 }
 
+test("ux: Performance lists the busiest routes, says how many there are and names requests without one", async ({
+  page,
+  monitor,
+}) => {
+  const key = register(monitor, {
+    service: "api",
+    type: "api",
+    metricNames: ["http.requests"],
+  });
+  await ingest(monitor.origin, key.token, "api", "metrics", {
+    metrics: [
+      { name: "http.requests", labels: {}, value: 500 },
+      ...Array.from({ length: 119 }, (_, index) => ({
+        name: "http.requests",
+        labels: { route: `/route-${index + 1}` },
+        value: index + 1,
+      })),
+    ],
+  });
+  await signIn(page);
+  await page.goto(
+    "/performance?app=restaurant&environment=production&metric=http.requests",
+  );
+  const table = page.getByRole("table", { name: "Route comparison" }),
+    rows = table.locator("tbody tr");
+  await expect(rows).toHaveCount(100);
+  await expect(rows.first()).toContainText("No route");
+  await expect(rows.nth(1)).toContainText("/route-119");
+  await expect(rows.last()).toContainText("/route-21");
+  const label = page.getByText("Top 100 of 120 by volume.");
+  await expect(label).toContainText("Choose a service");
+  await page.goto(
+    "/performance?app=restaurant&environment=production&metric=http.requests&service=api&route=%2Froute-7",
+  );
+  await expect(rows).toHaveCount(1);
+  await expect(label).toHaveCount(0);
+});
+
 test("ux: Overview explains a non-zero error rate when no heartbeat has arrived", async ({
   page,
   monitor,

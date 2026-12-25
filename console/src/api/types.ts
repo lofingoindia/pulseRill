@@ -139,6 +139,8 @@ export type Metrics = {
   total?: MetricTotal;
   /** compare=previous: two periods of equal length, one after the other. */
   comparison?: { current: MetricTotal; previous: MetricTotal };
+  /** aggregate=route: how many pairs there are; `points` has the busiest. */
+  routes?: number;
   aggregation?: string;
   missing?: string;
 };

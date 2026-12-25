@@ -17,6 +17,7 @@ import {
   Table,
   Skeleton,
   Empty,
+  Notice,
 } from "../../components/ui";
 import {
   change,
@@ -171,6 +172,7 @@ export default function PerformancePage() {
   const routes = [...(route.value?.data.points ?? [])].sort(
     (a, b) => (sortValue(b) ?? -1) - (sortValue(a) ?? -1),
   );
+  const total = route.value?.data.routes ?? 0;
   const maxVolume = Math.max(
     1,
     ...routes.map((value) => (hist ? value.count : value.value)),
@@ -179,7 +181,7 @@ export default function PerformancePage() {
     <div className="workspace-page performance-page">
       <PageHeading
         title="Performance"
-        description="Latency, throughput and errors across routes and operations."
+        description="Latency, throughput and errors across services and routes."
       />
       <div className="performance-toolbar">
         <label className="inline-field">
@@ -373,7 +375,7 @@ export default function PerformancePage() {
       </div>
       {!gauge && (
         <Panel
-          title={hist ? "Routes and operations" : "Breakdown"}
+          title="Services and routes"
           aside={
             routes.length > 1 && (
               <label className="inline-field">
@@ -393,6 +395,12 @@ export default function PerformancePage() {
           }
         >
           <DataState state={route}>
+            {total > routes.length && (
+              <Notice>
+                Top {routes.length} of {num(total)} by volume.
+                {!service && " Choose a service to see the rest of its routes."}
+              </Notice>
+            )}
             {routes.length ? (
               <Table
                 caption="Route comparison"
@@ -402,14 +410,14 @@ export default function PerformancePage() {
                 }
                 columns={[
                   {
-                    title: "Route / operation",
+                    title: "Route",
                     render: (value) => (
                       <span className="route-name">
                         <strong className="mono">
                           {value.labels.method ? `${value.labels.method} ` : ""}
-                          {value.labels.route ??
-                            value.labels.operation ??
-                            "All labels"}
+                          {value.labels.route ||
+                            value.labels.operation ||
+                            "No route"}
                         </strong>
                         <small>{value.service}</small>
                       </span>

@@ -14067,6 +14067,12 @@
                             "previous"
                           ],
                           "additionalProperties": false
+                        },
+                        "routes": {
+                          "description": "With aggregate=route, how many service/route pairs reported in the range. `points` holds the busiest `limit` of them.",
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
                         }
                       },
                       "required": [

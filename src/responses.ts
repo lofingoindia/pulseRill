@@ -551,6 +551,10 @@ export function responseData(path: string, method: string) {
             description:
               "With compare=previous, the totals of two periods as long as the range in whole slots, one after the other, from the finest slots retained for both. They end with the last whole slot of the range that is fully reported. Absent when history does not reach back that far or either period recorded nothing.",
           }),
+        routes: integer.optional().meta({
+          description:
+            "With aggregate=route, how many service/route pairs reported in the range. `points` holds the busiest `limit` of them.",
+        }),
       })
       .passthrough();
   else if (path === "/v1/events")

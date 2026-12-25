@@ -546,7 +546,7 @@ export async function createMonitor(
     };
   }
   function coarsen(q: ReturnType<typeof normalizeQuery>) {
-    if (!q.downsample || q.aggregate === "route") return false;
+    if (!q.downsample) return false;
     const maximum = Math.max(
       3600000,
       Math.ceil((q.to - q.from) / 3600000) * 7200000,
@@ -939,32 +939,34 @@ export async function createMonitor(
       q.compare ? 2 * q.from - q.to : q.from,
       q.resolution,
     );
-    let points: ReturnType<Store["metrics"]>;
-    while (true) {
-      try {
-        points = store.metrics(q);
-        break;
-      } catch (error) {
-        if (!(
-          error instanceof MonitorError &&
-          error.code === "query_series_too_large" &&
-          coarsen(q)
-        ))
-          throw error;
+    const timeline = () => {
+      while (true) {
+        try {
+          return store.metrics(q);
+        } catch (error) {
+          if (!(
+            error instanceof MonitorError &&
+            error.code === "query_series_too_large" &&
+            coarsen(q)
+          ))
+            throw error;
+        }
       }
-    }
+    };
+    const answer =
+      q.aggregate === "route"
+        ? store.routeTotals(q)
+        : {
+            points: timeline(),
+            total: store.metricTotal(q),
+            ...(q.compare ? { comparison: store.metricComparison(q) } : {}),
+          };
     return result({
       resolution: q.resolution,
       from: q.from,
       to: q.to,
       aggregation: q.aggregate ?? "series",
-      points,
-      ...(q.aggregate === "route"
-        ? {}
-        : {
-            total: store.metricTotal(q),
-            ...(q.compare ? { comparison: store.metricComparison(q) } : {}),
-          }),
+      ...answer,
       ...(q.downsample
         ? { downsampling: "counter_histogram_sum_gauge_last_per_instance" }
         : {}),

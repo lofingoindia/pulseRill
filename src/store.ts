@@ -3338,6 +3338,36 @@ export class Store {
       }
     return { where, params };
   }
+  /** A row merged over instances and labels, as a point of the answer. */
+  private mergedPoint(
+    query: Query,
+    row: Omit<Rollup, "estimated_bytes">,
+    boundaries: readonly number[],
+  ) {
+    const counts = JSON.parse(row.buckets) as number[];
+    const selectedLabels = Object.fromEntries(
+      labelKeys
+        .filter(
+          (key) =>
+            query[key] !== undefined && !(key === "vhost" && query[key] === ""),
+        )
+        .map((key) => [key, query[key]]),
+    );
+    return {
+      ...row,
+      instance: query.instance ?? null,
+      labels: {
+        ...selectedLabels,
+        ...(JSON.parse(row.labels) as Metric["labels"]),
+      },
+      buckets: counts,
+      p50: percentile(counts, 0.5, boundaries),
+      p95: percentile(counts, 0.95, boundaries),
+      p99: percentile(counts, 0.99, boundaries),
+      lowSample: row.count < 100,
+      overflow: counts.at(-1) ?? 0,
+    };
+  }
   metrics(query: Query) {
     const metricKind = this.queriedKind(query);
     if (
@@ -3362,18 +3392,15 @@ export class Store {
           422,
           "aggregation_requires_counter_or_histogram",
         );
-      const byRoute = query.aggregate === "route",
-        slot = `bucket/${query.resolution}`;
+      const slot = `bucket/${query.resolution}`;
       // Counted first, from the index alone: a chart tries resolutions until
       // its points fit, and the sums below read every row.
-      if (
-        !byRoute &&
-        this.one<{ points: number }>(
-          `SELECT COUNT(*) AS points FROM (SELECT DISTINCT service,${slot} FROM rollups WHERE ${where.join(" AND ")} LIMIT ?)`,
-          ...params,
-          query.limit + 1,
-        )!.points > query.limit
-      )
+      const { points } = this.one<{ points: number }>(
+        `SELECT COUNT(*) AS points FROM (SELECT DISTINCT service,${slot} FROM rollups WHERE ${where.join(" AND ")} LIMIT ?)`,
+        ...params,
+        query.limit + 1,
+      )!;
+      if (points > query.limit)
         throw new MonitorError(413, "query_series_too_large");
       const boundaries = this.metricBuckets(
         { ...query, service: query.service ?? "" },
@@ -3383,46 +3410,11 @@ export class Store {
         { length: boundaries.length + 1 },
         (_, i) => `SUM(COALESCE(json_extract(buckets,'$[${i}]'),0))`,
       ).join(",");
-      const labelProjection = byRoute
-        ? "json_object('route',COALESCE(json_extract(labels,'$.route'),''))"
-        : "'{}'";
-      const bucketProjection = byRoute
-        ? String(query.from)
-        : `(${slot})*${query.resolution}`;
-      const grouping = byRoute ? "json_extract(labels,'$.route')" : slot;
-      const selectedLabels = Object.fromEntries(
-        labelKeys
-          .filter(
-            (key) =>
-              query[key] !== undefined &&
-              !(key === "vhost" && query[key] === ""),
-          )
-          .map((key) => [key, query[key]]),
-      );
       const rows = this.all<Rollup>(
-        `SELECT app,environment,service,'' AS instance,metric,${labelProjection} AS labels,${byRoute ? query.to - query.from : query.resolution} AS resolution,${bucketProjection} AS bucket,SUM(value) AS value,SUM(count) AS count,SUM(sum) AS sum,json_array(${bucketSums}) AS buckets,MAX(measured) AS measured,MAX(received) AS received FROM rollups WHERE ${where.join(" AND ")} GROUP BY app,environment,service,metric,${grouping} ORDER BY bucket,service LIMIT ?`,
+        `SELECT app,environment,service,'' AS instance,metric,'{}' AS labels,${query.resolution} AS resolution,(${slot})*${query.resolution} AS bucket,SUM(value) AS value,SUM(count) AS count,SUM(sum) AS sum,json_array(${bucketSums}) AS buckets,MAX(measured) AS measured,MAX(received) AS received FROM rollups WHERE ${where.join(" AND ")} GROUP BY app,environment,service,metric,${slot} ORDER BY bucket,service`,
         ...params,
-        query.limit + 1,
       );
-      if (rows.length > query.limit)
-        throw new MonitorError(413, "query_series_too_large");
-      return rows.map((row) => {
-        const counts = JSON.parse(row.buckets) as number[];
-        return {
-          ...row,
-          instance: query.instance ?? null,
-          labels: {
-            ...selectedLabels,
-            ...(byRoute ? (JSON.parse(row.labels) as Metric["labels"]) : {}),
-          },
-          buckets: counts,
-          p50: percentile(counts, 0.5, boundaries),
-          p95: percentile(counts, 0.95, boundaries),
-          p99: percentile(counts, 0.99, boundaries),
-          lowSample: row.count < 100,
-          overflow: counts.at(-1) ?? 0,
-        };
-      });
+      return rows.map((row) => this.mergedPoint(query, row, boundaries));
     }
     // GROUP BY reduces instance cardinality before returning bounded points.
     let select = `SELECT * FROM rollups WHERE ${where.join(" AND ")}`;
@@ -3587,6 +3579,7 @@ export class Store {
     return {
       from,
       to: Math.min(end, now),
+      boundaries,
       columns: `SUM(value) AS value,SUM(count) AS count,SUM(sum) AS sum,json_array(${counts}) AS buckets`,
       // CROSS JOIN: one index range per span.
       rows: `(VALUES ${spans.map(() => "(?,?,?)").join(",")}) CROSS JOIN rollups WHERE resolution=column1 AND bucket>=column2 AND bucket<column3 AND ${where.join(" AND ")}`,
@@ -3644,6 +3637,37 @@ export class Store {
       return current && previous && { current, previous };
     }
     return undefined;
+  }
+  /**
+   * The same per service and route: the `limit` busiest, and how many there
+   * are.
+   */
+  routeTotals(query: Query) {
+    const kind = this.queriedKind(query);
+    if (kind !== "counter" && kind !== "histogram")
+      throw new MonitorError(422, "aggregation_requires_counter_or_histogram");
+    const { from, to, boundaries, columns, rows, params } = this.rangeSums(
+      query,
+      kind,
+    );
+    const busiest = this.all<
+      Omit<Rollup, "estimated_bytes"> & { routes: number }
+    >(
+      `SELECT app,environment,service,'' AS instance,metric,json_object('route',COALESCE(json_extract(labels,'$.route'),'')) AS labels,${columns},MAX(measured) AS measured,MAX(received) AS received,COUNT(*) OVER () AS routes FROM ${rows} GROUP BY app,environment,service,metric,json_extract(labels,'$.route') ORDER BY ${kind === "counter" ? "value" : "count"} DESC,service,labels LIMIT ?`,
+      ...params,
+      query.limit,
+    );
+    return {
+      routes: busiest[0]?.routes ?? 0,
+      points: busiest.map(({ routes, ...row }) => {
+        void routes;
+        return this.mergedPoint(
+          query,
+          { ...row, bucket: from, resolution: to - from },
+          boundaries,
+        );
+      }),
+    };
   }
   traces(scope: Scope, traceId: string) {
     const spans = this.all<SpanRow & { producerRetained: string | null }>(

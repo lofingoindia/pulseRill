@@ -110,7 +110,7 @@ const fields: Record<keyof Policy, Field> = {
 };
 // The switch alone sends nothing: say so while no receiver is configured.
 const noReceiver =
-  "No alert receiver is configured, so incidents appear only in this Console. To send them to Slack, Discord or a receiver of your own, set HM_ALERT_URL on the collector.";
+  "No alert receiver is configured, so incidents appear only in this Console. To send them to Slack or Discord, set HM_ALERT_FORMAT and HM_ALERT_URL on the collector. A receiver of your own needs HM_ALERT_URL, HM_ALERT_IPS and HM_ALERT_TOKEN.";
 const hint = (key: keyof Policy, data: Settings) =>
   key === "alertsEnabled" && !data.externalAlertsConfigured
     ? noReceiver

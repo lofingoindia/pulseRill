@@ -22,17 +22,17 @@ export const timeOfDay = (value: number) =>
   new Date(value).toLocaleString(undefined, clock);
 export const dayAndTime = (value: number) =>
   new Date(value).toLocaleString(undefined, { ...day, ...clock });
+// Made once: a chart writes a whole table of moments at every hover step.
+const moment = new Intl.DateTimeFormat(undefined, {
+  ...day,
+  ...clock,
+  second: "2-digit",
+  timeZoneName: "short",
+});
 /** A moment in full. The zone's name tells the repeated hour apart when
  * daylight saving time ends. */
 export const date = (value: number | null | undefined) =>
-  value == null
-    ? "No data"
-    : new Date(value).toLocaleString(undefined, {
-        ...day,
-        ...clock,
-        second: "2-digit",
-        timeZoneName: "short",
-      });
+  value == null ? "No data" : moment.format(value);
 export const duration = (milliseconds: number) => {
   const seconds = Math.max(0, Math.round(milliseconds / 1000));
   if (seconds < 60) return `${seconds}s`;

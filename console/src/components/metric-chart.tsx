@@ -33,6 +33,16 @@ const compact = new Intl.NumberFormat("en", {
   notation: "compact",
   maximumFractionDigits: 1,
 });
+/** The values with a gap on both sides. No line leads to them, so each needs a
+ *  point of its own. */
+function alone(values: ArrayLike<number | null | undefined>) {
+  return Array.from(values, (_, index) => index).filter(
+    (index) =>
+      values[index] != null &&
+      values[index - 1] == null &&
+      values[index + 1] == null,
+  );
+}
 /** Puts the plot's cursor on a moment on its axis. */
 function point(
   plot: uPlot,
@@ -161,7 +171,13 @@ export default function MetricChart({
             dash: dashOf(index),
             width: 2,
             spanGaps: false,
-            points: { show: (plot: uPlot) => plot.data[0].length < 3, size: 7 },
+            points: {
+              fill: colors[index % colors.length],
+              show: (plot: uPlot) => plot.data[0].length < 3,
+              filter: (plot: uPlot, index: number, show: boolean) =>
+                show ? null : alone(plot.data[index]),
+              size: 7,
+            },
             value: (_plot: uPlot, value: number | null) => num(value, unit),
           })),
         ],

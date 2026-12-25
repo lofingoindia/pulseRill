@@ -29,6 +29,10 @@ Standing rules for every Console screen, desktop and mobile. Login keeps its lay
 - Never put a `title` attribute on a DOM element or a `Link`. Use `components/tooltip.tsx`, or drop the hint when the text is already visible. A tooltip opens on hover, on keyboard focus and on tap, closes on Esc, and is linked with `aria-describedby`. Pass `focusable` when the trigger isn't interactive, and `describe={false}` when the trigger is already named by the same text. On touch, a tap on a named button or link runs it and doesn't pop the tooltip.
 - `tests/native-ui.test.ts` scans `src/**/*.tsx` and fails on any of these, including date and time inputs, `<meter>` and a `<form>` without `noValidate`. An allow-list entry needs a written reason.
 
+## Charts
+
+- Draw a time series with `components/metric-chart.tsx`. A time without data is a gap, never zero, and a value between two gaps is drawn as a point.
+
 ## Secrets
 
 - Secret-like attribute values (authorization, cookies, passwords, tokens, API keys, secret URL parameters) are masked by default behind a per-row Reveal toggle (`isSecretKey` and `maskAttribute` in `lib/attributes.ts`), and Copy as JSON always copies the masks.

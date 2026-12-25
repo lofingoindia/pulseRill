@@ -1012,6 +1012,61 @@ test("ux: a chart draws the one hourly point that holds a short past range", asy
     .toBeGreaterThan(5);
 });
 
+test("ux: every point of a chart can be inspected, also in a range that starts inside a minute", async ({
+  page,
+  monitor,
+}) => {
+  const key = register(monitor, {
+    service: "api",
+    type: "api",
+    metricNames: ["http.requests"],
+  });
+  const { store } = monitor,
+    credential = store.authenticate(`Bearer ${key.token}`),
+    first = Math.floor(Date.now() / 60000) * 60000 - 3600000,
+    boot = randomUUID();
+  for (let minute = 0; minute < 5; minute++) {
+    const start = first + minute * 60000;
+    store.ingestMetrics(
+      {
+        version: 1,
+        app: "restaurant",
+        environment: "production",
+        service: "api",
+        instance: "one",
+        boot,
+        sequence: minute + 1,
+        start,
+        end: start + 1000,
+        metrics: [{ name: "http.requests", labels: {}, value: 11 + minute }],
+      },
+      credential,
+      start + 1000,
+    );
+  }
+  await signIn(page);
+  await page.goto(
+    `/performance?app=restaurant&environment=production&metric=http.requests&from=${first + 40000}&to=${first + 300000}`,
+  );
+  const visual = page.locator(".chart-visual").first(),
+    chart = visual.locator(".metric-chart"),
+    value = visual.getByRole("tooltip").locator("strong");
+  await expect(chart).toHaveAttribute("aria-label", /\. 5 points in 60 second/);
+  await expect(chart.locator("canvas")).toBeVisible();
+  await chart.focus();
+  for (const expected of ["11", "12", "13", "14", "15"]) {
+    await expect(value).toHaveText(expected);
+    await page.keyboard.press("ArrowRight");
+  }
+  await page.keyboard.press("Home");
+  await expect(value).toHaveText("11");
+  await chart.blur();
+  await expect(value).toHaveCount(0);
+  const plot = (await chart.locator(".u-over").boundingBox())!;
+  await page.mouse.move(plot.x + 2, plot.y + plot.height / 2);
+  await expect(value).toHaveText("11");
+});
+
 test("ux: what someone inspects in a chart stays, with current values, when the data refreshes", async ({
   page,
   monitor,

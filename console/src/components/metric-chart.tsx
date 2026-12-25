@@ -50,15 +50,14 @@ const timeOfDay = new Intl.DateTimeFormat("en", clockTime),
     month: "short",
     day: "numeric",
   });
-/** Puts the plot's cursor on a moment in its range. */
+/** Puts the plot's cursor on a moment on its axis. */
 function point(
   plot: uPlot,
   time: number,
   { from, to }: { from: number; to: number },
 ) {
-  // From the range, not `valToPos`: the plot applies a new range later. The
-  // first bucket can start just before the range.
-  const share = Math.max(0, (time * 1000 - from) / (to - from));
+  // From the axis, not `valToPos`: the plot applies a new range later.
+  const share = (time * 1000 - from) / (to - from);
   plot.setCursor({
     left: share * plot.over.clientWidth,
     top: plot.bbox.height / devicePixelRatio / 2,
@@ -81,11 +80,12 @@ export default function MetricChart({
   const ref = useRef<HTMLDivElement>(null),
     plotRef = useRef<uPlot | null>(null),
     series = useMemo(() => graphSeries(data, field), [data, field]);
-  // A range inside one hourly slot has a single point, from before its start.
-  const from = Math.min(data.from, (series.times.at(-1) ?? Infinity) * 1000);
+  // The first slot can start before the range. Outside the axis its point
+  // could not be inspected.
+  const from = Math.min(data.from, (series.times[0] ?? Infinity) * 1000);
   const tooltipId = useId();
   // What the plot reads while it lives: it outlasts any one set of data.
-  const latest = useRef({ series, from, to: data.to });
+  const latest = useRef({ data, from });
   // The inspected moment, not its position: positions shift on a refresh.
   const [cursor, setCursor] = useState<{
     time: number;
@@ -109,8 +109,8 @@ export default function MetricChart({
   const names = JSON.stringify(series.series.map((value) => value.name)),
     empty = !series.times.length;
   useEffect(() => {
-    latest.current = { series, from, to: data.to };
-  }, [series, from, data.to]);
+    latest.current = { data, from };
+  }, [data, from]);
   useEffect(() => {
     if (!ref.current || empty) return;
     const host = ref.current;
@@ -131,7 +131,10 @@ export default function MetricChart({
         scales: {
           x: {
             time: true,
-            range: () => [latest.current.from / 1000, latest.current.to / 1000],
+            range: () => [
+              latest.current.from / 1000,
+              latest.current.data.to / 1000,
+            ],
           },
           y: {
             range: (_plot, min, max) => [
@@ -189,7 +192,7 @@ export default function MetricChart({
             space: 70,
             values: (_plot, splits) =>
               splits.map((value) =>
-                (latest.current.to - latest.current.from > 86400000
+                (latest.current.data.to - latest.current.data.from > 86400000
                   ? dayAndTime
                   : timeOfDay
                 ).format(new Date(value * 1000)),

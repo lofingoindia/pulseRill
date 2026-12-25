@@ -1245,6 +1245,17 @@ test("secrets are redacted before storage, for OTLP and protocol v2 spans alike"
     "db.connection_string": "postgres://[REDACTED]@db.example:5432/orders?sslmode=require",
   });
   // A target may be a whole URL (a proxy request).
+  // A URL in a parameter: the same request reads the same under every key.
+  for (const [key, start] of [
+    ["url.query", ""],
+    ["url.path", "/p?"],
+    ["http.target", "/p?"],
+    ["http.url", "http://h.example/p?"],
+  ])
+    assert.deepEqual(
+      normalizeAttributes({ [key]: `${start}next=https://u:p@b.example?token=1&q=2` }).attributes,
+      { [key]: `${start}next=https://[REDACTED]@b.example?token=[REDACTED]&q=2` },
+    );
   assert.deepEqual(normalizeAttributes({ "http.target": "http://u:p@h.example/p?token=1&q=2" }).attributes, {
     "http.target": "http://[REDACTED]@h.example/p?token=[REDACTED]&q=2",
   });

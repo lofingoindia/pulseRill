@@ -698,6 +698,12 @@ function redactQuery(query: string) {
     })
     .join("&");
 }
+/**
+ * The user info of every URL in a text. A quote ends it: what follows belongs to
+ * the next JSON member.
+ */
+const redactUserInfo = (text: string) =>
+  text.replace(/(?<=[a-z][a-z0-9+.-]*):\/\/[^\s/?#@"]*@/gi, `://${redacted}@`);
 /** Credentials inside every URL in a text (user info, credential parameters). */
 export function redactUrls(text: string) {
   const value = text.replace(
@@ -720,9 +726,8 @@ export function redactUrls(text: string) {
         .join(""),
   );
   // A match runs to the next whitespace, also over further URLs: in a list
-  // (`redis://a,redis://b`), compact JSON or a parameter. This is for their user
-  // info, which a quote ends: what follows it belongs to the next JSON member.
-  return value.replace(/(?<=[a-z][a-z0-9+.-]*):\/\/[^\s/?#@"]*@/gi, `://${redacted}@`);
+  // (`redis://a,redis://b`), compact JSON or a parameter.
+  return redactUserInfo(value);
 }
 function redactValue(key: string, value: AttributeValue): AttributeValue {
   if (namesSecretPath(key))
@@ -737,12 +742,12 @@ function redactValue(key: string, value: AttributeValue): AttributeValue {
         )
       : value;
   if (typeof value !== "string") return value;
-  if (key === "url.query") return redactQuery(value);
+  if (key === "url.query") return redactUserInfo(redactQuery(value));
   // A target is a path with an optional query.
   const query =
     key === "http.target" || key === "url.path" ? value.indexOf("?") : -1;
   return query >= 0
-    ? `${redactText(value.slice(0, query))}?${redactQuery(value.slice(query + 1))}`
+    ? `${redactText(value.slice(0, query))}?${redactUserInfo(redactQuery(value.slice(query + 1)))}`
     : redactText(value);
 }
 /**

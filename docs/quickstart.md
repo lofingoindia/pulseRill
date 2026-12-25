@@ -112,14 +112,21 @@ In an App Router project (`npx create-next-app@latest` sets up the `@/` import a
 // lib/monitor.ts
 import { MonitorClient } from "@pulserill/sdk";
 const shared = globalThis as { pulserill?: MonitorClient };
-export const monitor = (shared.pulserill ??= new MonitorClient({
-  endpoint: process.env.MONITOR_URL!,
-  token: process.env.MONITOR_INGEST_TOKEN!,
-  app: process.env.MONITOR_APP!,
-  environment: process.env.MONITOR_ENVIRONMENT!,
-  service: process.env.MONITOR_SERVICE!,
-  instance: process.env.MONITOR_INSTANCE!,
-}));
+export const monitor = (shared.pulserill ??= start());
+function start() {
+  const monitor = new MonitorClient({
+    endpoint: process.env.MONITOR_URL!,
+    token: process.env.MONITOR_INGEST_TOKEN!,
+    app: process.env.MONITOR_APP!,
+    environment: process.env.MONITOR_ENVIRONMENT!,
+    service: process.env.MONITOR_SERVICE!,
+    instance: process.env.MONITOR_INSTANCE!,
+  });
+  const report = () => monitor.heartbeat("Healthy", "process_alive");
+  report();
+  setInterval(report, 60000).unref();
+  return monitor;
+}
 ```
 
 Wrap each route handler in `monitor.request()`, with the file's path as the route:
@@ -160,7 +167,7 @@ curl http://localhost:3000/hello/world
 
 The SDK sends the first trace about a second after its first span, and from then on every 15 seconds (`flushMs`), so at low traffic a later trace shows up to about 15 seconds after the request. Then open **Traces** in the Console with `shop` / `production` selected: the trace's root is the server span `GET /hello/:name` from `hello-api`, with `hello.greet` as its child. **Services → hello-api** turns healthy with the first heartbeat, and its HTTP metrics (`http.requests` by route, method and outcome) arrive with the same flushes.
 
-For Next.js, request `http://localhost:3000/api/hello/world` instead: the root span is `GET /api/hello/[name]`. That service turns healthy only if it also sends `monitor.heartbeat(...)` as in the Express example.
+For Next.js, request `http://localhost:3000/api/hello/world` instead: the root span is `GET /api/hello/[name]`. That service turns healthy after this first request, which loads `lib/monitor.ts` and starts its heartbeat.
 
 ## 7. Troubleshooting
 

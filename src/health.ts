@@ -237,7 +237,17 @@ export function serviceEvidence(
     reason === "telemetry_stale" &&
     fromTraces &&
     requests > 0;
-  if (traced && !observations.length) {
+  // Any stored heartbeat counts here. `observations` has none from before the
+  // clock was turned back, and none of an instance that newer ones replaced.
+  if (
+    traced &&
+    !store.one(
+      "SELECT 1 FROM observations WHERE app=? AND environment=? AND service=? LIMIT 1",
+      service.app,
+      service.environment,
+      service.service,
+    )
+  ) {
     if (requests >= 100 || errors / requests < 0.5) {
       status = "Healthy";
       reason = "requests_served";

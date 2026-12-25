@@ -30,11 +30,11 @@ function simulate(env?: NodeJS.ProcessEnv) {
   const boot = randomUUID();
   let sequence = 0;
   const clock = { now: Math.floor(Date.now() / 60000) * 60000 + 30000 };
-  const packet = () => ({
+  const packet = (instance = "node-1") => ({
     version: 1 as const,
     ...f.scope,
     service: "api",
-    instance: "node-1",
+    instance,
     boot,
     sequence: ++sequence,
   });
@@ -60,9 +60,9 @@ function simulate(env?: NodeJS.ProcessEnv) {
       { charged: new Set(), stored: 0, inserted: new Set() },
       clock.now,
     );
-  const metrics = (...entries: MetricsBatch["metrics"]) =>
+  const metrics = (entries: MetricsBatch["metrics"], instance?: string) =>
     store.ingestMetrics(
-      { ...packet(), start: clock.now - 1000, end: clock.now, metrics: entries },
+      { ...packet(instance), start: clock.now - 1000, end: clock.now, metrics: entries },
       f.credential,
       clock.now,
     );
@@ -88,16 +88,17 @@ function simulate(env?: NodeJS.ProcessEnv) {
     send,
     beat,
     /** A packet that says nothing about health or requests. */
-    active: () => metrics({ name: "http.active", value: 3, labels: {} }),
+    active: (instance?: string) =>
+      metrics([{ name: "http.active", value: 3, labels: {} }], instance),
     /** `count` requests, `failed` of them answered with 500. */
     requests: (count: number, failed = 0) =>
       send(Array.from({ length: count }, (_, i) => span({ code: i < failed ? 500 : 200 }))),
     /** Requests the service counts itself, as the PulseRill SDK does. */
     own: (value: number, errors = 0) =>
-      metrics(
+      metrics([
         { name: "http.requests", value, labels: { route: "/orders/:id" } },
         { name: "http.errors", value: errors, labels: { route: "/orders/:id" } },
-      ),
+      ]),
     /** `count` minutes, each with what `each` sends and four evaluations. */
     minutes(count: number, each: () => void = () => {}) {
       for (let i = 0; i < count; i++) {
@@ -282,6 +283,34 @@ simulated("good requests in traces do not recover a service whose heartbeats sto
   assert.equal(s.incidents()[0].resolved, null);
   s.minutes(2, s.beat);
   assert.deepEqual(s.events(), ["opened", "updated", "resolved"]);
+});
+
+simulated("good requests in traces do not recover a service whose heartbeats are from before the clock was turned back", (s) => {
+  s.minutes(5, () => s.beat("Down"));
+  s.clock.now -= 3600000;
+  s.minutes(3, () => s.requests(10));
+  assert.equal(s.state(), "Unknown telemetry_stale");
+  assert.deepEqual(s.events(), ["opened"]);
+  // It was Down all the time, which is no news.
+  s.minutes(5, () => {
+    s.beat("Down");
+    s.requests(10);
+  });
+  assert.equal(s.state(), "Down process_alive");
+  assert.deepEqual(s.alerts(), ["opened"]);
+  s.minutes(2, s.beat);
+  assert.deepEqual(s.events(), ["opened", "resolved"]);
+});
+
+simulated("good requests in traces do not recover a service whose heartbeats came from an instance that others replaced", (s) => {
+  s.minutes(5, () => s.beat("Down"));
+  s.minutes(5); // An instance idle for five minutes gives up its slot.
+  // As many as health reads, and their packets say nothing about health.
+  for (let i = 0; i < s.f.config.maxInstances; i++) s.active(`new-${i}`);
+  assert.equal(s.evidence().coverage.observedInstances, 0);
+  s.minutes(3, () => s.requests(10));
+  assert.equal(s.state(), "Unknown telemetry_stale");
+  assert.equal(s.incidents()[0].resolved, null);
 });
 
 simulated("a service moved from heartbeats to traces is judged by these once its last heartbeat is off the record", (s) => {

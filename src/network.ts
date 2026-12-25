@@ -78,8 +78,9 @@ async function publicAddresses(
   signal?: AbortSignal,
 ) {
   // Not dns.lookup(): it cannot be cancelled, and the process cannot end while
-  // it waits for a name server that does not answer.
-  const resolver = new dns.Resolver();
+  // it waits for a name server that does not answer. The first timeout leaves
+  // time for the next name server, and then for the request.
+  const resolver = new dns.Resolver({ timeout: 500 });
   const [ipv4, ipv6] = await Promise.race([
     Promise.allSettled([
       resolver.resolve4(hostname),
@@ -214,7 +215,7 @@ export async function pinnedRequest(
     );
     const deadline = setTimeout(
       () => request.destroy(new Error("network_timeout")),
-      timeoutMs - (performance.now() - started),
+      Math.max(1, timeoutMs - (performance.now() - started)),
     );
     deadline.unref();
     request.once("close", () => clearTimeout(deadline));

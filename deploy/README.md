@@ -61,7 +61,7 @@ Then run `./pulserill.sh install`, which restarts PulseRill with the new setting
 docker compose exec -T pulserill node /app/dist/src/operator.js test-alert
 ```
 
-It prints `Test alert accepted by hooks.slack.com.` or why not: an `HTTP 4xx` other than 429 means that the webhook was removed or its URL is wrong. The URL is a secret: anyone who has it can post in the channel. A receiver of your own needs `HM_ALERT_URL`, `HM_ALERT_IPS` and `HM_ALERT_TOKEN` instead. See [alerts](../docs/incident-runbook.md#alerts) for what is sent and when.
+It prints `Test alert accepted by hooks.slack.com.` or why not: an `HTTP 4xx` other than 429 usually means that the webhook was removed or its URL is wrong. The URL is a secret: anyone who has it can post in the channel. A receiver of your own needs `HM_ALERT_URL`, `HM_ALERT_IPS` and `HM_ALERT_TOKEN` instead. See [alerts](../docs/incident-runbook.md#alerts) for what is sent and when.
 
 ## Storage sizing
 

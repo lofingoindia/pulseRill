@@ -64,7 +64,9 @@ const served = monitor.request("/orders/:id", async (request) => {
   return Response.json(order);
 });
 // Business code calls served(request). It never awaits monitor.flush().
-monitor.heartbeat("Healthy", "process_alive");
+const report = () => monitor.heartbeat("Healthy", "process_alive");
+report();
+setInterval(report, 60000).unref();
 ```
 
 Register the service and its diagnostic names before starting; built-in metric names and label values (routes, stages) need no registration, and `middleware()` labels HTTP metrics with route templates, `unmatched` and `other` only (see [HTTP metrics need no route list](web-frameworks.md#http-metrics-need-no-route-list)). Different service identities need separate tokens and clients. No `request` body, query string, SQL, parameter, response body, error message, tenant id or customer id is inspected/exported. A sampled server span carries the route template as `url.path` (OpenTelemetry HTTP conventions), and none without a route; the `urlPath` option changes or removes it (see [what is exported](web-frameworks.md#what-is-exported)). `request(route, handler)` passes any extra handler arguments through, so it wraps a Next.js route handler in one line; `middleware()` does the same for Express, Connect and `node:http`. See [Express, Node HTTP and Next.js](web-frameworks.md). `request` measures handler response creation, excludes body streaming and counts 5xx/throws as errors; expected 4xx remain requests. Apply timeouts to **business operations** normally; the monitoring SDK does not change their deadlines or retry them.

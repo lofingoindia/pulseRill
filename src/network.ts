@@ -77,22 +77,34 @@ async function publicAddresses(
   timeoutMs: number,
   signal?: AbortSignal,
 ) {
-  const answers = await Promise.race([
-    dns.lookup(hostname, { all: true }),
+  // Not dns.lookup(): it cannot be cancelled, and the process cannot end while
+  // it waits for a name server that does not answer.
+  const resolver = new dns.Resolver();
+  const [ipv4, ipv6] = await Promise.race([
+    Promise.allSettled([
+      resolver.resolve4(hostname),
+      resolver.resolve6(hostname),
+    ]),
     pause(timeoutMs, undefined, { signal, ref: false }).then(() => {
       throw new Error("network_timeout");
     }),
-  ]);
+  ]).finally(() => resolver.cancel());
+  // A host may have addresses of one family only.
+  if (ipv4.status === "rejected" && ipv6.status === "rejected")
+    throw ipv4.reason;
+  const answers = [ipv4, ipv6].flatMap((answer) =>
+    answer.status === "fulfilled" ? answer.value : [],
+  );
   if (
     !answers.length ||
     answers.some(
-      ({ address, family }) =>
+      (address) =>
         !safeAddress(address, false) ||
-        privateRanges.check(address, family === 4 ? "ipv4" : "ipv6"),
+        privateRanges.check(address, isIP(address) === 4 ? "ipv4" : "ipv6"),
     )
   )
     throw new MonitorError(422, "dns_address_denied");
-  return answers.map(({ address }) => address);
+  return answers;
 }
 export function validateTarget(target: PinnedTarget) {
   const url = URL.canParse(target.url) ? new URL(target.url) : null;

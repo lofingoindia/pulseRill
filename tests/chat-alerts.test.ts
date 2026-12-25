@@ -1,6 +1,7 @@
 // Alerts to a Slack or Discord incoming webhook: what is sent, and where to.
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { createSocket } from "node:dgram";
 import dns from "node:dns/promises";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
@@ -34,10 +35,16 @@ async function internet(t: TestContext, answers: string[], status = 200) {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const { port } = server.address() as AddressInfo;
-  const lookup = t.mock.method(dns, "lookup", async (hostname: string) => {
+  const records = (hostname: string, ipv6: boolean) => {
+    const found = answers.filter((address) => address.includes(":") === ipv6);
+    if (!found.length) throw Object.assign(new Error(`query${ipv6 ? "Aaaa" : "A"} ENODATA ${hostname}`), { code: "ENODATA" });
+    return found;
+  };
+  t.mock.method(dns.Resolver.prototype, "resolve4", async (hostname: string) => {
     asked.push(hostname);
-    return answers.map((address) => ({ address, family: address.includes(":") ? 6 : 4 }));
+    return records(hostname, false);
   });
+  t.mock.method(dns.Resolver.prototype, "resolve6", async (hostname: string) => records(hostname, true));
   t.mock.method(https, "request", ((url: URL, options: https.RequestOptions, answer: () => void) => {
     options.lookup!(url.hostname, { all: true }, (_error, addresses) =>
       connected.push(...(addresses as { address: string }[]).map(({ address }) => address)),
@@ -51,7 +58,7 @@ async function internet(t: TestContext, answers: string[], status = 200) {
     server.closeAllConnections();
     server.close();
   });
-  return { asked, connected, sent, lookup };
+  return { asked, connected, sent };
 }
 
 const opened = Date.UTC(2026, 0, 2, 3, 4, 5);
@@ -228,12 +235,16 @@ test("a chat service is refused when one of its addresses is not public", async 
       await assert.rejects(send(), { code: "dns_address_denied" }, address);
     }
   answers.length = 0;
-  await assert.rejects(send(), { code: "dns_address_denied" });
+  await assert.rejects(send(), /queryA ENODATA hooks\.slack\.com/);
   assert.deepEqual([net.connected, net.sent], [[], []]);
   // More answers than an operator may pin, all of them public.
-  answers.push(...Array.from({ length: 5 }, (_, i) => [`203.0.113.${i}`, `2606:4700::${i}`]).flat());
-  assert.equal((await send()).status, 200);
-  assert.deepEqual(net.connected, answers);
+  const [ipv4, ipv6] = ["203.0.113.", "2606:4700::"].map((prefix) => Array.from({ length: 5 }, (_, i) => `${prefix}${i}`));
+  for (const list of [ipv4, ipv6, [...ipv4, ...ipv6]]) {
+    answers.splice(0, Infinity, ...list);
+    net.connected.length = 0;
+    assert.equal((await send()).status, 200);
+    assert.deepEqual(net.connected, list);
+  }
 });
 
 test("every other host needs pins, and pins are used instead of a lookup", async (t) => {
@@ -250,22 +261,35 @@ test("every other host needs pins, and pins are used instead of a lookup", async
   assert.deepEqual([net.asked, net.connected], [[], ["10.0.0.9"]]);
 });
 
-test("a lookup that hangs ends with the timeout or the abort, and a failed one is reported", async (t) => {
-  const net = await internet(t, []);
-  const target = { url: slackUrl, addresses: [], unpinnedHosts: ["hooks.slack.com"] };
-  net.lookup.mock.mockImplementation(() => new Promise<never>(() => {}));
-  // Something must keep the process alive; in production the lookup does.
-  const alive = setInterval(() => {}, 1000);
-  t.after(() => clearInterval(alive));
-  await assert.rejects(pinnedRequest(target, { timeoutMs: 20 }), /network_timeout/);
+test("a name server that does not answer leaves no query running after the timeout or the abort", async (t) => {
+  const silent = createSocket("udp4");
+  t.after(() => silent.close());
+  silent.bind(0, "127.0.0.1");
+  await once(silent, "listening");
+  const queries: Promise<string[]>[] = [];
+  for (const family of ["resolve4", "resolve6"] as const) {
+    const resolve = dns.Resolver.prototype[family] as (hostname: string) => Promise<string[]>;
+    t.mock.method(dns.Resolver.prototype, family, function (this: dns.Resolver, hostname: string) {
+      // Refused once a query is running, so only before the first.
+      if (family === "resolve4") this.setServers([`127.0.0.1:${silent.address().port}`]);
+      const query = resolve.call(this, hostname);
+      queries.push(query);
+      return query;
+    });
+  }
+  const target = { url: "https://chat.invalid/x", addresses: [], unpinnedHosts: ["chat.invalid"] };
+  // Left alone, a query ends seconds later and with another code.
+  const cancelled = async () => {
+    assert.equal(queries.length, 2);
+    for (const query of queries.splice(0)) await assert.rejects(query, { code: "ECANCELLED" });
+  };
+  await assert.rejects(pinnedRequest(target, { timeoutMs: 100 }), /network_timeout/);
+  await cancelled();
   const controller = new AbortController();
   const waiting = pinnedRequest(target, { timeoutMs: 60000, signal: controller.signal });
   controller.abort();
   await assert.rejects(waiting, { name: "AbortError" });
-  net.lookup.mock.mockImplementation(async () => {
-    throw new Error("getaddrinfo ENOTFOUND hooks.slack.com");
-  });
-  await assert.rejects(pinnedRequest(target), /ENOTFOUND/);
+  await cancelled();
 });
 
 test("no read of the API returns the webhook URL", async (t) => {

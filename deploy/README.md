@@ -55,7 +55,13 @@ HM_ALERT_FORMAT=slack
 HM_ALERT_URL=https://hooks.slack.com/services/...
 ```
 
-Then run `./pulserill.sh install`, which restarts PulseRill with the new settings. The URL is a secret: anyone who has it can post in the channel. A receiver of your own needs `HM_ALERT_URL`, `HM_ALERT_IPS` and `HM_ALERT_TOKEN` instead. See [alerts](../docs/incident-runbook.md#alerts) for what is sent and when.
+Then run `./pulserill.sh install`, which restarts PulseRill with the new settings, and send a test message the same way an alert is sent:
+
+```sh
+docker compose exec -T pulserill node /app/dist/src/operator.js test-alert
+```
+
+It prints `Test alert accepted by hooks.slack.com.` or why not: `HTTP 403` and `HTTP 404` mean that the webhook was removed or its URL is incomplete. The URL is a secret: anyone who has it can post in the channel. A receiver of your own needs `HM_ALERT_URL`, `HM_ALERT_IPS` and `HM_ALERT_TOKEN` instead. See [alerts](../docs/incident-runbook.md#alerts) for what is sent and when.
 
 ## Storage sizing
 
@@ -146,7 +152,7 @@ docker compose run --rm -T pulserill node /app/dist/src/operator.js check
 docker compose up -d
 ```
 
-`issue` prints its token once. Store it in the source's secret manager. Day-to-day onboarding and credential changes use the Console and the online management API instead. `operator.js version` prints the release version; `backup`, `complete`, `verify` and `restore` are what `pulserill.sh` uses (see [their description](../docs/upgrade-and-recovery.md#offline-operator-commands)).
+`issue` prints its token once. Store it in the source's secret manager. Day-to-day onboarding and credential changes use the Console and the online management API instead. `operator.js version` prints the release version, and `test-alert` sends a [test alert](#alerts), both also while PulseRill runs; `backup`, `complete`, `verify` and `restore` are what `pulserill.sh` uses (see [their description](../docs/upgrade-and-recovery.md#offline-operator-commands)).
 
 To recover Owner access (lost password or MFA device), run the Console's `recover` command. It needs a terminal, so without `-T`:
 

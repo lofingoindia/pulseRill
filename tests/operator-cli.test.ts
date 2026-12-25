@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import Database from "better-sqlite3";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -191,6 +192,53 @@ test("the collector prints one line and exits 1 when it cannot start", async () 
     assertClosed();
   } finally {
     busy.close();
+    allocation.cleanup();
+  }
+});
+
+test("test-alert sends one message as the collector would and says what became of it, also while the collector runs", async () => {
+  const allocation = fixtureDirectory("operator-alert-");
+  const bodies: Record<string, unknown>[] = [];
+  let status = 200;
+  const receiver = createHttpServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += String(chunk);
+    bodies.push({ path: request.url, key: request.headers["idempotency-key"], ...JSON.parse(body) });
+    // A receiver may repeat what it was sent.
+    response.writeHead(status).end(`${request.url} ${request.headers.authorization}`);
+  }).listen(0, "127.0.0.1");
+  await once(receiver, "listening");
+  const { port } = receiver.address() as { port: number };
+  const env = {
+    HM_DATA_DIR: join(allocation.directory, "data"),
+    HM_ALERT_FORMAT: "slack",
+    HM_ALERT_URL: `http://localhost:${port}/${secret}`,
+    HM_ALERT_IPS: "127.0.0.1",
+    HM_ALERT_ALLOW_LOOPBACK: "1",
+  };
+  const live = new Store(configuration({ HM_DATA_DIR: env.HM_DATA_DIR, HM_DISK_HEADROOM_MB: "0" }));
+  const test = (overrides = {}) => run("operator", ["test-alert"], { ...env, ...overrides });
+  try {
+    const sent = { code: 0, stdout: `Test alert accepted by localhost:${port}.\n`, stderr: "" };
+    assert.deepEqual(await test(), sent);
+    assert.deepEqual(await test({ HM_ALERT_FORMAT: "", HM_ALERT_TOKEN: secret.repeat(2) }), sent);
+    const [chat, own] = bodies;
+    assert.equal(chat.text, "Test alert from PulseRill. Incidents will be announced here.");
+    assert.match(String(own.key), /^test-\d+$/);
+    assert.deepEqual(own, { path: `/${secret}`, key: own.key, version: 1, deliveryId: own.key, event: "test" });
+
+    status = 404;
+    assertOneLine(await test(), /ERROR: localhost:\d+ refused the test alert: HTTP 404\n/);
+    receiver.close();
+    receiver.closeAllConnections();
+    assertOneLine(await test(), /did not reach localhost:\d+: .*ECONNREFUSED/);
+    assertOneLine(await test({ HM_ALERT_IPS: "127.0.0.1,::1" }), /did not reach localhost:\d+: .*ECONNREFUSED/);
+    assertOneLine(await test({ HM_ALERT_IPS: "" }), /unsafe_network_target.*HM_ALERT_IPS is required/);
+    assertOneLine(await test({ HM_ALERT_URL: "" }), /HM_ALERT_URL is not set/);
+    assert.equal(bodies.length, 3);
+  } finally {
+    live.close();
+    receiver.close();
     allocation.cleanup();
   }
 });

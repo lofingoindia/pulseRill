@@ -207,6 +207,35 @@ function storageMessage(pressure: string): Message {
   };
 }
 
+const accepted = (status: number) => status >= 200 && status < 300;
+
+/**
+ * Sends one test message exactly as an incident's alert is sent. Resolves to
+ * the receiver's host once it accepted; says why otherwise. The answer's body
+ * is not repeated: it is not known what a receiver puts there.
+ */
+export async function sendTestAlert(config: Configuration) {
+  if (!config.alertUrl)
+    throw new ExpectedError("No alert receiver is configured: HM_ALERT_URL is not set");
+  const send = alertReceiver(config),
+    { host } = new URL(config.alertUrl),
+    key = `test-${Date.now()}`;
+  const { status } = await send({
+    key,
+    body: { deliveryId: key, event: "test" },
+    lines: () => ["Test alert from PulseRill. Incidents will be announced here."],
+  }).catch((error: NodeJS.ErrnoException) => {
+    // An address that refuses among several leaves only a code.
+    throw new ExpectedError(
+      `The test alert did not reach ${host}: ${error.message || error.code}`,
+      { cause: error },
+    );
+  });
+  if (!accepted(status))
+    throw new ExpectedError(`${host} refused the test alert: HTTP ${status}`);
+  return host;
+}
+
 /**
  * Finishes the alerts that must not be sent any more, so that none waits for
  * ever: those of a scope with alerts turned off, and those of an incident that
@@ -279,7 +308,7 @@ export function startAlerts(store: Store) {
       if (status === 429)
         pausedUntil =
           performance.now() + Math.min(3600, Number(retryAfter) || 0) * 1000;
-      return status >= 200 && status < 300 ? "accepted" : "rejected";
+      return accepted(status) ? "accepted" : "rejected";
     } catch {
       return "transport_failed";
     } finally {

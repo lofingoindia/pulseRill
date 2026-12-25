@@ -259,3 +259,80 @@ test("requests that outlive their callers do not cost the storage channel its co
     await r.close();
   }
 });
+
+test("an open stream holds no storage slot and does not delay stopping, however its path is spelled", async () => {
+  const r = await started();
+  const gone = new AbortController();
+  try {
+    // As many as one credential may hold, more than there are storage slots.
+    for (const path of ["/v1/stream", "/v1/%73tream"])
+      for (let i = 0; i < 5; i++) {
+        const response = await fetch(r.endpoint + path + "?" + new URLSearchParams(r.f.scope), {
+          headers: { authorization: "Bearer " + r.f.read.token },
+          signal: gone.signal,
+        });
+        assert.equal(response.status, 200, `${path} ${i}`);
+        assert.match(response.headers.get("content-type")!, /^text\/event-stream/);
+      }
+    await r.recovered();
+    const stopping = performance.now();
+    await r.runtime.close();
+    assert.ok(performance.now() - stopping < r.runtime.limits.drainMs - 1000);
+  } finally {
+    gone.abort();
+    await r.close();
+  }
+});
+
+test("a stream whose caller left before it opened is closed, and a HEAD request opens none", async () => {
+  const r = await started();
+  const reading = new AbortController();
+  try {
+    const stream = "/v1/stream?" + new URLSearchParams(r.f.scope);
+    const authorization = "Authorization: Bearer " + r.f.read.token;
+    const headers = { authorization: "Bearer " + r.f.read.token };
+    // One credential may hold ten streams.
+    for (let i = 0; i < 12; i++) {
+      const head = await fetch(r.endpoint + stream, { method: "HEAD", headers });
+      assert.equal(head.status, 404);
+    }
+    for (let i = 0; i < 40; i++)
+      await new Promise<void>((resolve) => {
+        const socket = connect(r.port, "127.0.0.1", () =>
+          socket.write(`GET ${stream} HTTP/1.1\r\nHost: x\r\n${authorization}\r\n\r\n`, () =>
+            socket.destroy(),
+          ),
+        );
+        socket.on("close", () => resolve());
+      });
+    await r.recovered();
+    // The last of them may still be closing.
+    let opened = 0;
+    for (const until = Date.now() + 5000; opened !== 200 && Date.now() < until; ) {
+      const response = await fetch(r.endpoint + stream, { headers, signal: reading.signal });
+      opened = response.status;
+      if (opened !== 200) await pause(50);
+    }
+    assert.equal(opened, 200, "every place for a stream is taken");
+  } finally {
+    reading.abort();
+    await r.close();
+  }
+});
+
+test("an OTLP export is one however its path is spelled: its limit and its error format apply", async () => {
+  const r = await started();
+  try {
+    const headers = { "content-type": "application/json" };
+    const post = (body: string) =>
+      fetch(r.endpoint + "/v1/%74races", { method: "POST", headers, body });
+    assert.equal((await post("{}")).status, 401);
+    assert.equal((await r.runtime.snapshot()).execution.otlpPeak, 1);
+    const refused = await post("x".repeat(r.f.config.otlpDecodedBytes + 1));
+    assert.equal(refused.status, 413);
+    assert.match(((await refused.json()) as { message: string }).message, /^body_limit/);
+    await r.recovered();
+  } finally {
+    await r.close();
+  }
+});

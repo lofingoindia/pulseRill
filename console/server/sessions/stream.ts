@@ -23,7 +23,9 @@ export function mountStream(
     symbol,
     { session: string; user: string; close: () => void }
   >();
-  app.get("/console/stream", consoleRoute, async (request, reply) => {
+  // A HEAD request would open a stream nobody reads.
+  const streamRoute = { ...consoleRoute, exposeHeadRoute: false };
+  app.get("/console/stream", streamRoute, async (request, reply) => {
     const { session, user } = identity.read(request);
     if (request.headers.origin && request.headers.origin !== identity.origin)
       throw new MonitorError(403, "origin_denied");

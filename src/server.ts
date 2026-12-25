@@ -224,16 +224,6 @@ export async function createMonitor(
             response.once("close", () => {
               if (response.headersSent) finish();
             });
-            // A stream has completed all authorization/storage work once its
-            // headers are written; its socket is governed by separate SSE caps.
-            if (["/v1/stream", "/console/stream"].includes(request.url?.split("?")[0] ?? "")) {
-              const writeHead = response.writeHead;
-              response.writeHead = ((...args: unknown[]) => {
-                const result = Reflect.apply(writeHead, response, args);
-                finish();
-                return result;
-              }) as typeof writeHead;
-            }
             const deadline = request.headers["x-pulserill-deadline"];
             if (typeof deadline === "string" && Number(deadline) < Date.now()) {
               if (isOtlpExport(request.method ?? "", request.url ?? "")) {
@@ -1434,7 +1424,8 @@ export async function createMonitor(
   });
   app.get(
     "/v1/stream",
-    { schema: { querystring: queryJson } },
+    // A HEAD request would open a stream nobody reads.
+    { exposeHeadRoute: false, schema: { querystring: queryJson } },
     async (request, reply) => {
       const q = query(request),
         credential = auth(request, "read");

@@ -67,8 +67,9 @@ const hopHeaders = new Set([
   "upgrade",
 ]);
 
-const isStream = (request: FastifyRequest) =>
-  ["/v1/stream", "/console/stream"].includes(request.url.split("?")[0]);
+/** By the matched route: the URL can spell the same path in other ways. */
+const isExport = (request: FastifyRequest) =>
+  isOtlpExport(request.method, request.routeOptions.url ?? request.url);
 
 type StartupPhase = "initializing" | "migrating" | "checking";
 type StartupLog = (fields: object, message: string) => void;
@@ -327,7 +328,7 @@ export async function createStorageRuntime(
     return utilization * 100;
   };
   const work = new Map<string, Work>();
-  /** Started requests, streams aside, whose caller does not have the whole answer yet. */
+  /** Started requests, open streams aside, whose caller does not have the whole answer yet. */
   const answering = new Set<Work>();
   const queues: Work[][] = [[], [], []];
   const controls = new Map<
@@ -362,7 +363,7 @@ export async function createStorageRuntime(
     code: string,
   ) => {
     reply.header("Cache-Control", "no-store");
-    if (!isOtlpExport(request.method, request.url))
+    if (!isExport(request))
       return reply.code(statusCode).send({ error: code });
     const failure = otlpFailure(request.headers["content-type"], statusCode, code);
     return reply.code(statusCode).headers(failure.headers).send(failure.body);
@@ -523,10 +524,8 @@ export async function createStorageRuntime(
   }
   function dispatch(item: Work) {
     item.state = "running";
-    if (!isStream(item.request)) {
-      answering.add(item);
-      item.reply.raw.once("close", () => answering.delete(item));
-    }
+    answering.add(item);
+    item.reply.raw.once("close", () => answering.delete(item));
     if (item.auth) authPeak = Math.max(authPeak, ++authActive);
     else {
       active++;
@@ -577,15 +576,22 @@ export async function createStorageRuntime(
         // answer returns the permit. The owner's own report usually comes
         // first, but there is none when no handler ran (a 4xx from the parser).
         response.once("close", () => settle(item));
+        const stream =
+          response.statusCode === 200 &&
+          response.headers["content-type"]?.startsWith("text/event-stream");
+        if (stream) {
+          // All storage work is done once a stream opens. Its own caps bound
+          // it, so it keeps no permit, and stopping does not wait for it.
+          answering.delete(item);
+          settle(item);
+        }
         if (item.detached || item.reply.raw.destroyed) {
-          response.resume();
+          // The caller is gone. A stream would never end by itself.
+          if (stream) response.destroy();
+          else response.resume();
           return;
         }
-        if (
-          response.statusCode === 200 &&
-          response.headers["content-type"]?.startsWith("text/event-stream") &&
-          isStream(item.request)
-        ) {
+        if (stream) {
           item.reply.raw.setTimeout(0);
           response.setTimeout(0);
           // The network owner enforces a lifetime even if the storage owner is
@@ -675,7 +681,7 @@ export async function createStorageRuntime(
         queuedBytes + bytes > limits.bytes)
     ) {
       rejected++;
-      if (isOtlpExport(request.method, request.url))
+      if (isExport(request))
         return refuse(request, reply, 503, "storage_capacity");
       return reply
         .code(503)
@@ -691,7 +697,7 @@ export async function createStorageRuntime(
       ip,
       state: "queued",
       detached: false,
-      otlp: isOtlpExport(request.method, request.url),
+      otlp: isExport(request),
       auth,
     } as Work;
     if (auth) {

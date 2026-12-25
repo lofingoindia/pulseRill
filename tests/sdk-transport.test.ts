@@ -290,7 +290,7 @@ test("process.event_loop_max_ms goes only to a collector that drops unknown name
     answer = current;
     assert.equal(await sent(), false, "before the first answer of the new collector");
     assert.equal(await sent(), true);
-    // Rolled back to 1.0: it refuses that packet, and only that one.
+    // Rolled back to 1.0: after the first refusal, the metric is left out again.
     answer = () => Response.json({ error: "invalid_request" }, { status: 400 });
     assert.equal(await sent(), true);
     assert.equal(await sent(), false);

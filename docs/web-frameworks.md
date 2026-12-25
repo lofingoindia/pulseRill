@@ -1,4 +1,4 @@
-# Express, Node HTTP and Next.js
+# Express, Fastify, Node HTTP and Next.js
 
 One `MonitorClient` per process, created once at startup. Each request then gets a `server` span (OpenTelemetry HTTP conventions: `http.route`, `http.request.method`, `http.response.status_code`, `url.path`, `url.scheme`) and the `http.requests`, `http.errors`, `http.duration`, `http.timeouts` and `http.active` metrics. Spans started inside the handler (`span`, `operation`, `fetch`, queue adapters) are its children.
 
@@ -35,7 +35,22 @@ The span ends when the response finishes. 5xx answers and a response the server 
 
 Any metrics the collector still refuses are reported through `onError` (a `rejected` event with the reason and, for an unregistered label, the label and value), never only counted.
 
-## Node `http`, Connect, Fastify's raw handler
+## Fastify
+
+Run the middleware on the raw request in an `onRequest` hook, before the routes, and pass it the route Fastify matched. The routes stay as they are:
+
+```ts
+const routes = new WeakMap();
+const traced = monitor.middleware({ route: (req) => routes.get(req) });
+app.addHook("onRequest", (request, reply, done) => {
+  if (request.routeOptions.url) routes.set(request.raw, request.routeOptions.url);
+  traced(request.raw, reply.raw, () => done());
+});
+```
+
+Spans and metrics are named by the full template, plugin prefixes included, such as `GET /v1/orders/:id`. A request that matches no route is `unmatched`, and its path is not exported. Spans started in the handler are children of the request's span.
+
+## Node `http` and Connect
 
 The middleware takes `(req, res, next)` and calls `next` inside the request's span. Register it once per request: on a request it already traces, a second `middleware()` only calls `next`. For a plain `node:http` server, pass the handler as `next`. Connect and plain `node:http` have no router the middleware can read, so every request is `unmatched`, with no `http.route` or `url.path`, until you say which route it is. Return a template, never `req.url`:
 

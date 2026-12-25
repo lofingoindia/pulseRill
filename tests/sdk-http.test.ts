@@ -6,6 +6,8 @@ import { createServer, request, type IncomingMessage, type Server, type ServerRe
 import { createRequire } from "node:module";
 import { once } from "node:events";
 import { connect } from "node:net";
+import { readFileSync } from "node:fs";
+import Fastify from "fastify";
 import { MonitorClient, TraceTrust, scrubPath, type ExportErrorEvent, type MonitorOptions, type NodeRequest } from "../sdk/index.js";
 
 const token = "hm_" + "1".repeat(24) + "." + "a".repeat(43);
@@ -1546,3 +1548,35 @@ for (const [name, express] of frameworks)
       await server.close();
     }
   });
+
+test("Fastify: the documented hook names requests by the matched route and keeps child spans inside", async () => {
+  const section = readFileSync("docs/web-frameworks.md", "utf8").split("\n## Fastify\n")[1];
+  const code = section.match(/```ts\n([\s\S]*?)```/)![1];
+  const { monitor, spans, metrics } = client();
+  const app = Fastify();
+  new Function("monitor", "app", code)(monitor, app);
+  await app.register(
+    async (v1) => {
+      v1.get("/orders/:id", () => monitor.span("load order", "internal", async () => "ok"));
+      v1.get("/files/*", async () => "ok");
+    },
+    { prefix: "/v1" },
+  );
+  try {
+    const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+    for (const path of ["/v1/orders/acme-7", "/v1/files/secret.txt", "/nowhere/acme-7"])
+      await (await fetch(origin + path)).text();
+  } finally {
+    await app.close();
+    await monitor.shutdown();
+  }
+  const servers = spans.filter((span) => span.kind === "server");
+  assert.deepEqual(servers.map((span) => span.name).sort(), ["GET", "GET /v1/files/*", "GET /v1/orders/:id"]);
+  const child = spans.find((span) => span.name === "load order")!;
+  assert.equal(child.parentId, servers.find((span) => span.name === "GET /v1/orders/:id")!.spanId);
+  assert.deepEqual(
+    [...new Set(metrics.filter((metric) => metric.name === "http.requests").map((metric) => metric.labels?.route))].sort(),
+    ["/v1/files/*", "/v1/orders/:id", "unmatched"],
+  );
+  assert.doesNotMatch(JSON.stringify([spans, metrics]), /acme|secret/);
+});

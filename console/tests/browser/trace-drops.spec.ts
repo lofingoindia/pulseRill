@@ -58,9 +58,9 @@ test("trace history: failed traces kept for longer are named, and only then", as
   await page.goto(since(20, "&status=error"));
   await expect(empty).toContainText("No failed traces in this time range");
   await settled(page);
-  await expect(empty).not.toContainText("kept for");
+  await expect(empty).not.toContainText("deleted");
   await page.goto(since(40, "&status=error"));
-  await expect(empty).toContainText("Failed traces are kept for 31.4 h, and");
+  await expect(empty).toContainText("Failed traces older than 31.4 h may have been deleted.");
   await page.goto(since(20, "&minDurationMs=1000"));
   await expect(empty).toContainText("Traces are kept for 2.5 h, and");
   // As far back as the others, or not reported by an older collector.

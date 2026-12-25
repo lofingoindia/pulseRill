@@ -200,7 +200,7 @@ test("investigation: an incident opens its service's metrics and failed traces a
   await expect(page.locator(".empty")).toContainText(
     "stop reporting without a failed request",
   );
-  await expect(page.locator(".empty")).not.toContainText("Traces are kept");
+  await expect(page.locator(".empty")).not.toContainText("may have been deleted");
   await look(page, "no-failed-traces");
 
   // An incident from before the traces that are still kept.
@@ -211,7 +211,7 @@ test("investigation: an incident opens its service's metrics and failed traces a
   await open();
   await failed.click();
   await expect(page.locator(".empty")).toContainText(
-    /Traces are kept for \d+ h, and this range starts before that\./,
+    /Failed traces older than \d+ h may have been deleted\./,
   );
 });
 

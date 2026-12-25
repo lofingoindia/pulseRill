@@ -1426,6 +1426,117 @@ test("texts as long as a whole request are decoded in bounded time, whatever the
   }
 });
 
+test("OTLP JSON: a null field is an absent one; a null request or list element is malformed", async () => {
+  const c = await collector();
+  try {
+    const now = Date.now();
+    const full = (): any => ({
+      resourceSpans: [
+        {
+          resource: { attributes: attrs({ ...scopeResource, "service.name": "api" }), droppedAttributesCount: 1 },
+          scopeSpans: [
+            {
+              scope: { name: "lib", version: "1" },
+              spans: [
+                otlpSpan(now, {
+                  traceState: "k=v",
+                  parentSpanId: spanId(),
+                  attributes: [
+                    { key: "a", value: { stringValue: "x" } },
+                    { key: "list", value: { arrayValue: { values: [{ stringValue: "y" }] } } },
+                    { key: "map", value: { kvlistValue: { values: attrs({ k: 1 }) } } },
+                  ],
+                  droppedAttributesCount: 1,
+                  events: [{ timeUnixNano: nanos(now - 20), name: "e", attributes: attrs({ b: 1 }), droppedAttributesCount: 1 }],
+                  droppedEventsCount: 1,
+                  links: [{ traceId: traceId(), spanId: spanId(), traceState: "k=v", attributes: attrs({ b: 1 }), droppedAttributesCount: 1 }],
+                  droppedLinksCount: 1,
+                  status: { code: 2, message: "failed" },
+                }),
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    /** Every span of a request as decoded, with its resource and scope. */
+    const decoded = (request: unknown) =>
+      scanOtlpTraces(Buffer.from(JSON.stringify(request)), "json", 100).resources.map((resource) => ({
+        ...resource,
+        scopes: resource.scopes.map((scope) => ({
+          ...scope,
+          spans: scope.spans.map((span) => decodeOtlpSpan("json", span)),
+        })),
+      }));
+    const template = JSON.stringify(full());
+    // Each field of the request in turn, null and then left out.
+    const paths: (string | number)[][] = [];
+    const visit = (value: any, path: (string | number)[]) => {
+      for (const key of Object.keys(value)) {
+        const field = Array.isArray(value) ? Number(key) : key;
+        paths.push([...path, field]);
+        if (typeof value[key] === "object") visit(value[key], [...path, field]);
+      }
+    };
+    visit(JSON.parse(template), []);
+    assert.ok(paths.length > 60, String(paths.length));
+    for (const path of paths) {
+      const last = path.at(-1)!;
+      const change = (apply: (parent: any) => void) => {
+        const request = JSON.parse(template);
+        apply(path.slice(0, -1).reduce((value: any, key) => value[key], request));
+        return request;
+      };
+      const nulled = change((parent) => (parent[last] = null));
+      if (typeof last === "string")
+        assert.deepEqual(decoded(nulled), decoded(change((parent) => delete parent[last])), path.join("."));
+      else if (path.length <= 4) // a resource or scope group: the request itself is malformed
+        assert.throws(() => decoded(nulled), { message: "malformed OTLP JSON" }, path.join("."));
+      else
+        assert.ok(
+          decoded(nulled).some(({ valid, scopes }) => !valid || scopes.some(({ spans }) => spans[0] === null)),
+          path.join("."),
+        );
+    }
+    assert.throws(() => decoded(null), { message: "malformed OTLP JSON" });
+
+    const [span] = full().resourceSpans[0].scopeSpans[0].spans;
+    const response = await c.post(
+      JSON.stringify(
+        otlpRequest([
+          {
+            resource: { ...scopeResource, "service.name": "api" },
+            spans: [
+              { ...span, parentSpanId: null, traceState: null, status: null, attributes: null, events: null, links: null },
+            ],
+          },
+        ]),
+      ),
+      "json",
+    );
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.body, "{}");
+  } finally {
+    await c.close();
+  }
+});
+
+test("OTLP JSON: a number may be quoted, with a fraction or an exponent", () => {
+  const now = Date.now();
+  const attribute = (value: object) =>
+    (decodeOtlpSpan("json", { ...otlpSpan(now), attributes: [{ key: "n", value }] })?.attributes as { n: unknown })?.n;
+  for (const [text, number] of [["1.5", 1.5], ["-2", -2], ["1e3", 1000], ["1.25E-2", 0.0125]] as const)
+    assert.equal(attribute({ doubleValue: text }), number);
+  for (const [text, number] of [["1e3", 1000], ["1.0", 1], ["-5", -5], ["9007199254740993", "9007199254740993"]] as const)
+    assert.equal(attribute({ intValue: text }), number);
+  for (const intValue of ["1.5", "", " 1", "1e", "0x10", "1e30", "one"])
+    assert.equal(attribute({ intValue }), undefined, intValue);
+  for (const doubleValue of ["", " 1", "1.", ".5", "0x10", "one"])
+    assert.equal(attribute({ doubleValue }), undefined, doubleValue);
+  const span = decodeOtlpSpan("json", { ...otlpSpan(now), kind: "2.0", droppedEventsCount: "1e1" });
+  assert.deepEqual([span?.kind, span?.droppedEventsCount], ["server", 10]);
+});
+
 test("protocol v2 keeps fractional starts, and the trace list pages over them", async () => {
   const c = await collector();
   try {

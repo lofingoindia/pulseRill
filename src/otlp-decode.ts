@@ -549,7 +549,9 @@ function scanProtobuf(body: Buffer, maxSpans: number): OtlpScan {
 // ---------------------------------------------------------------------------
 // OTLP JSON: the protobuf JSON mapping with lowerCamelCase keys only, hex
 // trace and span ids, integer enums and int64 as a decimal string or number.
-// Unknown keys are ignored. A value of the wrong JSON type is malformed.
+// Unknown keys are ignored. A null field is an absent one (its default); null
+// has no such meaning as a list element or as the whole request. A value of
+// the wrong JSON type is malformed.
 // ---------------------------------------------------------------------------
 
 type Json = Record<string, unknown>;
@@ -558,40 +560,49 @@ const isObject = (value: unknown): value is Json =>
 function malformed(): never {
   throw new OtlpDecodeError("malformed OTLP JSON");
 }
+const isUnset = (value: unknown) => value === undefined || value === null;
+/** The request or an element of a list. */
+const jsonElement = (value: unknown) => (isObject(value) ? value : malformed());
+/** An object field; the functions below read the other field types. */
 function jsonObject(value: unknown): Json {
-  if (value === undefined) return {};
-  return isObject(value) ? value : malformed();
+  return isUnset(value) ? {} : jsonElement(value);
 }
 function jsonArray(value: unknown): unknown[] {
-  if (value === undefined) return [];
+  if (isUnset(value)) return [];
   return Array.isArray(value) ? value : malformed();
 }
 function jsonString(value: unknown) {
-  if (value === undefined) return "";
+  if (isUnset(value)) return "";
   return typeof value === "string" ? value : malformed();
 }
 function jsonId(value: unknown) {
   // Hex ids are case-insensitive in OTLP JSON.
   return jsonString(value).toLowerCase();
 }
+/** A quoted number ("1.5", "1e3") as the number it stands for. */
+const jsonNumber = (value: unknown) =>
+  typeof value === "string" && /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(value)
+    ? Number(value)
+    : value;
 function jsonInteger(value: unknown) {
-  if (value === undefined) return 0;
-  const number = typeof value === "string" && /^-?\d{1,20}$/.test(value) ? Number(value) : value;
+  if (isUnset(value)) return 0;
+  const number = jsonNumber(value);
   return typeof number === "number" && Number.isSafeInteger(number) ? number : malformed();
 }
 function jsonCount(value: unknown) {
   const number = jsonInteger(value);
   return number < 0 ? malformed() : Math.min(maxCount, number);
 }
-/** An integer of the protobuf JSON mapping (decimal string or number) in [min, max]. */
+/** An integer of the protobuf JSON mapping (string or number) in [min, max]. */
 function jsonInteger64(value: unknown, min: bigint, max: bigint) {
-  if (value === undefined) return 0n;
+  if (isUnset(value)) return 0n;
+  // Plain digits are read exactly, also past 2^53.
+  const exact = typeof value === "string" && /^-?\d{1,20}$/.test(value);
+  const number = exact ? value : jsonNumber(value);
   const integer =
-    typeof value === "string" && /^-?\d{1,20}$/.test(value)
-      ? BigInt(value)
-      : typeof value === "number" && Number.isInteger(value)
-        ? BigInt(value)
-        : malformed();
+    exact || Number.isInteger(number)
+      ? BigInt(number as string | number)
+      : malformed();
   // Out of range is malformed, never wrapped (#168).
   return integer < min || integer > max ? malformed() : integer;
 }
@@ -601,17 +612,17 @@ const jsonInt64 = (value: unknown) =>
 const jsonNanos = (value: unknown) => jsonInteger64(value, 0n, 2n ** 64n - 1n);
 function jsonAnyValue(value: unknown, depth: number): Decoded {
   const v = jsonObject(value);
-  if (v.stringValue !== undefined) return jsonString(v.stringValue);
-  if (v.boolValue !== undefined)
+  if (!isUnset(v.stringValue)) return jsonString(v.stringValue);
+  if (!isUnset(v.boolValue))
     return typeof v.boolValue === "boolean" ? v.boolValue : malformed();
-  if (v.intValue !== undefined) return int64Value(jsonInt64(v.intValue));
-  if (v.doubleValue !== undefined) {
-    const d = v.doubleValue;
+  if (!isUnset(v.intValue)) return int64Value(jsonInt64(v.intValue));
+  if (!isUnset(v.doubleValue)) {
+    const d = jsonNumber(v.doubleValue);
     if (typeof d === "number") return d;
     return ["NaN", "Infinity", "-Infinity"].includes(d as string) ? (d as string) : malformed();
   }
-  if (v.arrayValue !== undefined || v.kvlistValue !== undefined) {
-    const keyed = v.kvlistValue !== undefined;
+  if (!isUnset(v.arrayValue) || !isUnset(v.kvlistValue)) {
+    const keyed = !isUnset(v.kvlistValue);
     const values = jsonArray(jsonObject(keyed ? v.kvlistValue : v.arrayValue).values);
     if (depth >= otlpDecodeLimits.depth || values.length > traceSafetyCapsV2.arrayValues)
       return drop;
@@ -619,19 +630,19 @@ function jsonAnyValue(value: unknown, depth: number): Decoded {
       entries: [string, Plain][] = [];
     for (const item of values) {
       if (keyed) {
-        const kv = jsonObject(item);
+        const kv = jsonElement(item);
         const inner = jsonAnyValue(kv.value, depth + 1);
         if (inner === drop) return drop;
         entries.push([jsonString(kv.key), inner]);
       } else {
-        const inner = jsonAnyValue(item, depth + 1);
+        const inner = jsonAnyValue(jsonElement(item), depth + 1);
         if (inner === drop) return drop;
         items.push(inner);
       }
     }
     return keyed ? Object.fromEntries(entries) : items;
   }
-  if (v.bytesValue !== undefined) {
+  if (!isUnset(v.bytesValue)) {
     const text = jsonString(v.bytesValue);
     return /^[A-Za-z0-9+/_-]*={0,2}$/.test(text) ? text : malformed();
   }
@@ -643,13 +654,13 @@ function jsonAttributes(value: unknown, map: AttributeMap) {
       map.dropped++;
       continue;
     }
-    const kv = jsonObject(item);
+    const kv = jsonElement(item);
     const key = jsonString(kv.key);
     map.add(key, attributeValue(key, jsonAnyValue(kv.value, 0)));
   }
 }
 function jsonSpan(value: unknown): Record<string, unknown> {
-  const s = jsonObject(value);
+  const s = jsonElement(value);
   const attributes = new AttributeMap();
   jsonAttributes(s.attributes, attributes);
   const events: unknown[] = [],
@@ -657,7 +668,7 @@ function jsonSpan(value: unknown): Record<string, unknown> {
   const allEvents = jsonArray(s.events),
     allLinks = jsonArray(s.links);
   for (const item of allEvents.slice(0, traceLimitsV2.events)) {
-    const e = jsonObject(item);
+    const e = jsonElement(item);
     const map = new AttributeMap();
     jsonAttributes(e.attributes, map);
     events.push({
@@ -668,7 +679,7 @@ function jsonSpan(value: unknown): Record<string, unknown> {
     });
   }
   for (const item of allLinks.slice(0, traceLimitsV2.links)) {
-    const l = jsonObject(item);
+    const l = jsonElement(item);
     const map = new AttributeMap();
     jsonAttributes(l.attributes, map);
     const traceState = jsonString(l.traceState);
@@ -680,7 +691,7 @@ function jsonSpan(value: unknown): Record<string, unknown> {
       droppedAttributesCount: Math.min(maxCount, jsonCount(l.droppedAttributesCount) + map.dropped),
     });
   }
-  const status = s.status === undefined ? undefined : jsonObject(s.status);
+  const status = isUnset(s.status) ? undefined : jsonObject(s.status);
   return wireSpan({
     traceId: jsonId(s.traceId),
     spanId: jsonId(s.spanId),
@@ -710,8 +721,8 @@ function scanJson(body: Buffer, maxSpans: number): OtlpScan {
     throw new OtlpDecodeError("invalid JSON");
   }
   const scan: OtlpScan = { encoding: "json", resources: [], spans: 0, excess: 0 };
-  for (const item of jsonArray(jsonObject(root).resourceSpans)) {
-    const rs = jsonObject(item);
+  for (const item of jsonArray(jsonElement(root).resourceSpans)) {
+    const rs = jsonElement(item);
     const resource: OtlpResource = {
       valid: true,
       attributes: {},
@@ -732,7 +743,7 @@ function scanJson(body: Buffer, maxSpans: number): OtlpScan {
       resource.valid = false;
     }
     for (const scopeItem of jsonArray(rs.scopeSpans)) {
-      const ss = jsonObject(scopeItem);
+      const ss = jsonElement(scopeItem);
       const spans = jsonArray(ss.spans);
       const kept = Math.max(0, Math.min(spans.length, maxSpans - scan.spans));
       scan.spans += spans.length;

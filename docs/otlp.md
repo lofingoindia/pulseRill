@@ -83,6 +83,8 @@ Use a `BatchSpanProcessor` (the default of the Node and Python SDK setups): a `S
 
 The body may be at most `HM_MAX_OTLP_DECODED_BYTES` (default and maximum 4 MiB, the proxy's limit) as sent and after gzip decompression; inflation stops at the limit. An 8192-span batch of ordinary HTTP spans is 1.4–2.7 MB of protobuf, so it fits; the same batch in OTLP JSON is about three times larger and does not.
 
+An OTLP JSON body follows the protobuf JSON mapping as OTLP narrows it (hex ids, integer enums): a `null` field is an absent one, and a number may be quoted, with a fraction or an exponent (`"1.5"`, `"1e3"`).
+
 ## Identity
 
 Each resource's spans go to one source, from its resource attributes:

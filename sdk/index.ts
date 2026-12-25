@@ -1799,7 +1799,7 @@ export class MonitorClient {
     try {
       return traceStorage.run(context, work);
     } catch (failure) {
-      error = "failed";
+      error = failureClass(failure);
       failureType = errorType(failure);
       throw failure;
     } finally {

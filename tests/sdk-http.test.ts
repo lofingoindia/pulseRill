@@ -356,6 +356,14 @@ test("an AbortSignal timeout is a timeout and a refused fetch is unavailable", a
     // A library's TimeoutError that keeps the socket's code is still a timeout.
     const wrapped = Object.assign(new Error(), { name: "TimeoutError", code: "ECONNRESET" });
     await assert.rejects(monitor.span("wrapped", "internal", async () => Promise.reject(wrapped)));
+    // A synchronous span classifies its failure like any other.
+    const refused = Object.assign(new Error(), { code: "ECONNREFUSED" });
+    const fail = (error: Error) => () => {
+      throw error;
+    };
+    assert.throws(() => monitor.spanSync("sync.refused", "client", fail(refused)), refused);
+    assert.throws(() => monitor.spanSync("sync.wrapped", "client", fail(wrapped)), wrapped);
+    assert.throws(() => monitor.spanSync("sync.other", "client", fail(new TypeError())), TypeError);
     await monitor.flush();
     assert.deepEqual(
       spans
@@ -366,6 +374,9 @@ test("an AbortSignal timeout is a timeout and a refused fetch is unavailable", a
         ["timeout", "TimeoutError"],
         ["unavailable", "ECONNREFUSED"],
         ["timeout", "ECONNRESET"],
+        ["unavailable", "ECONNREFUSED"],
+        ["timeout", "ECONNRESET"],
+        ["failed", "TypeError"],
       ],
     );
   } finally {

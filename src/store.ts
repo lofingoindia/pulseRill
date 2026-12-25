@@ -3546,7 +3546,8 @@ export class Store {
       ),
       end = Math.ceil(query.to / finest) * finest;
     // [resolution, from, to) spans; the last one is the middle of the range.
-    // The hour being filled ends now, so it is whole for a range up to now.
+    // A range up to now holds all there is of the hour being filled: its one
+    // hourly row saves reading the finer ones.
     const spans = [
       [finest, from, end <= now ? end : Math.ceil(now / 3600000) * 3600000],
     ];

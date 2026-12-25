@@ -376,6 +376,8 @@ test("Service details: a service that only sends traces shows where its numbers 
     "Serving requests",
   );
   await expect(page.getByRole("img", { name: /^http.requests/ })).toBeVisible();
+  // No animations: axe must not read text that still fades in.
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await page.getByText("How health is decided", { exact: true }).click();
   for (const colorScheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme });

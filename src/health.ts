@@ -300,9 +300,13 @@ export function evaluateHealth(store: Store, now = Date.now()) {
       // The time between two reports of the source, in evaluations.
       const cadence = Math.ceil(evidence.freshnessMs / 30000);
       let streak = 1;
-      // What it sent while the collector was off is lost, so it gets the time
-      // to report again.
-      if (observed === "silent" && missed > cadence) streak = -cadence;
+      // What it sent while the collector was off, or refused it, is lost. Its
+      // silence counts from now on, after the time a packet is fresh for.
+      if (
+        observed === "silent" &&
+        (missed > cadence || previous?.reason === "source_disabled")
+      )
+        streak = -2 * cadence;
       else if (
         previous &&
         condition(previous.candidate, previous.reason) === observed

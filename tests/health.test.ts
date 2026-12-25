@@ -630,25 +630,37 @@ test("a daily job with its cadence set may miss one run, and its next heartbeat 
   }
 });
 
-test("after the collector was off, a slow source gets the time to send its next report", () => {
-  for (const alive of [true, false]) {
-    const s = simulate();
-    try {
-      s.cadence(3600);
-      s.beat("Healthy", "process_alive");
-      s.tick();
-      // The reports of three hours are lost; the next is due in 50 minutes.
-      s.clock.now += 3 * 3600000;
-      s.quiet(50);
-      assert.deepEqual(s.incidents(), []);
-      if (alive) s.beat("Healthy", "process_alive");
-      s.quiet(14);
-      assert.deepEqual(s.events(), alive ? [] : ["opened"]);
-    } finally {
-      s.f.destroy();
+for (const [name, pause] of Object.entries<(s: ReturnType<typeof simulate>) => void>({
+  "the collector was off": (s) => {
+    s.clock.now += 5 * 3600000;
+  },
+  "its source was suspended": (s) => {
+    s.enable(false);
+    s.tick(5 * 3600000);
+    s.tick();
+    s.enable(true);
+  },
+}))
+  test(`after ${name}, a slow source gets the time to send its next report`, () => {
+    for (const alive of [true, false]) {
+      const s = simulate();
+      try {
+        // It reports every two hours, and each report matters.
+        s.cadence(3700);
+        s.beat("Healthy", "process_alive");
+        s.tick();
+        // The reports of five hours are lost; the next is due in 110 minutes.
+        pause(s);
+        s.quiet(110);
+        assert.deepEqual(s.incidents(), []);
+        if (alive) s.beat("Healthy", "process_alive");
+        s.quiet(17);
+        assert.deepEqual(s.events(), alive ? [] : ["opened"]);
+      } finally {
+        s.f.destroy();
+      }
     }
-  }
-});
+  });
 
 test("a service that stopped more than a day ago opens no incident, as after an update", () => {
   for (const [hours, events] of [
@@ -683,7 +695,7 @@ test("a source enabled again gets the time to start before its silence counts", 
     s.enable(false);
     s.quiet(20);
     s.enable(true);
-    s.quiet(2.5);
+    s.quiet(4.5);
     assert.deepEqual(s.incidents(), []);
     s.quiet(1);
     assert.deepEqual(s.events(), ["opened"]);

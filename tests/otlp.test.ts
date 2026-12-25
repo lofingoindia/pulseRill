@@ -53,7 +53,9 @@ import { ProtoReader } from "../src/otlp-wire.js";
 import {
   MonitorError,
   normalizeAttributes,
+  normalizeSpanV2,
   redactUrls,
+  type SpanV2,
   type TracesBatchV2,
 } from "../src/protocol.js";
 
@@ -1137,6 +1139,55 @@ test("multi-service credentials: issue rules, metadata, rotation and v1/v2 inges
     assert.equal(disabled.credential.active, false);
   } finally {
     await c.close();
+  }
+});
+
+test("many values over their limit are redacted once, like a protocol v2 span's, in bounded time", () => {
+  const length = 2100;
+  const list = (text: string) => ({ kvlistValue: { values: [{ key: "t", value: { stringValue: text } }] } });
+  const source = (value: object) => ({
+    ...otlpSpan(Date.now()),
+    status: { code: 2, message: "m".repeat(length) },
+    attributes: Array.from({ length: 128 }, (_, index) => ({ key: "k" + index, value })),
+  });
+  // Each pattern finds as many candidates as it can.
+  for (const part of ["-a b ", '"a":1,', "a=1&"]) {
+    const text = ("x://h?" + part.repeat(length)).slice(0, length);
+    for (const [name, value] of Object.entries({ text: { stringValue: text }, list: list(text) })) {
+      const start = process.cpuUsage();
+      for (let index = 0; index < 15; index++) {
+        const span = decodeOtlpSpan("json", source(value)) as SpanV2;
+        // Left whole: normalizeSpanV2 redacts and cuts it, and need not do so
+        // twice. Of a list only the items are cut before, not its JSON text.
+        const decoded = span.attributes!.k0 as string;
+        assert.ok(name === "text" ? decoded === text : decoded.length > 2048);
+        assert.equal(span.status!.message!.length, length);
+        const stored = normalizeSpanV2(span);
+        assert.ok((stored.attributes.k127 as string).length <= 2048);
+        assert.equal(stored.status.message!.length, 256);
+      }
+      const { user, system } = process.cpuUsage(start);
+      assert.ok(user + system < 5e6, `${name} ${part}: ${user + system} microseconds of CPU`);
+    }
+  }
+});
+
+test("a resource's long values are redacted and cut when it is decoded, not for every chunk of its spans", () => {
+  const long = "x://u:S3CRET@db " + "a".repeat(3000);
+  const body = otlpRequest([
+    {
+      // An identity key, so its id is taken from the redacted value too.
+      resource: { "service.name": "api", "service.instance.id": long, text: long, list: [long] },
+      spans: [otlpSpan(Date.now())],
+    },
+  ]);
+  for (const encoding of encodings) {
+    const [{ attributes }] = scanOtlpTraces(encode(body, encoding), encoding, 1).resources;
+    assert.equal(attributes["service.name"], "api");
+    for (const key of ["service.instance.id", "text", "list"]) {
+      assert.equal(String(attributes[key]).length, 2048, `${encoding} ${key}`);
+      assert.doesNotMatch(String(attributes[key]), /S3CRET/);
+    }
   }
 });
 

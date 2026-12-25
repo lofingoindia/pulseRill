@@ -71,17 +71,22 @@ const statusName = (value: number) => statusCodes[value] ?? "invalid";
 const maxCount = 4294967295;
 
 /**
- * A text over its limit, cut. Its secrets are redacted first: one across the
- * cut would lose the part that identifies it. A text within its limit is
- * redacted when the span is stored (normalizeSpanV2).
+ * A text over `cap`, the most the span schema takes, cut to `length`. Its
+ * secrets are redacted first: one across the cut would lose the part that
+ * identifies it. Any other text is left whole and is redacted, then cut, once:
+ * when the span is stored (normalizeSpanV2).
  */
-const shorten = (text: string, length: number) =>
-  text.length > length ? truncate(redactText(text), length) : text;
+const shorten = (text: string, length: number, cap = length) =>
+  text.length > cap ? truncate(redactText(text), length) : text;
 
-/** Collects one attribute map under the v2 limits. */
+/**
+ * Collects one attribute map under the v2 limits. A string value over
+ * `valueLength` is redacted and cut here; any other is left to the storage step.
+ */
 class AttributeMap {
   readonly entries = new Map<string, AttributeValue>();
   dropped = 0;
+  constructor(readonly valueLength: number = traceSafetyCapsV2.attributeValueLength) {}
   full() {
     return this.entries.size >= traceLimitsV2.attributes;
   }
@@ -102,6 +107,12 @@ class AttributeMap {
   }
 }
 
+/**
+ * A resource's attributes. Its values are cut to their stored length here: the
+ * storage step redacts a resource again for every chunk of its spans.
+ */
+const resourceMap = () => new AttributeMap(traceLimitsV2.attributeValueLength);
+
 /** A decoded AnyValue before it becomes an attribute value. */
 type Plain = string | number | boolean | Plain[] | { [key: string]: Plain };
 const drop: unique symbol = Symbol("drop");
@@ -116,8 +127,6 @@ function int64Value(value: bigint): Plain {
 function doubleValue(value: number): Plain {
   return Number.isFinite(value) ? value : String(value);
 }
-const isLong = (value: Plain) =>
-  typeof value === "string" && value.length > traceLimitsV2.attributeValueLength;
 /**
  * The JSON text of a list. Its strings are redacted and cut first: escaped
  * quotes hide a credential from redactText, and escapes make a long string up
@@ -132,10 +141,14 @@ const jsonText = (value: Plain) =>
 /**
  * The v2 attribute value of a decoded AnyValue: primitives and homogeneous
  * primitive arrays as they are; any other array, a key-value list or bytes
- * (already base64) as their JSON text. A value over the limit is redacted and
+ * (already base64) as their JSON text. A value over `length` is redacted and
  * cut like normalizeAttributes does, for the same reason as in `shorten`.
  */
-function attributeValue(key: string, value: Decoded): AttributeValue | undefined {
+function attributeValue(
+  key: string,
+  value: Decoded,
+  length: number,
+): AttributeValue | undefined {
   if (value === drop) return undefined;
   const list = Array.isArray(value),
     type = list ? typeof value[0] : "object";
@@ -144,6 +157,7 @@ function attributeValue(key: string, value: Decoded): AttributeValue | undefined
     (list && type !== "object" && value.every((item) => typeof item === type))
       ? (value as AttributeValue)
       : jsonText(value);
+  const isLong = (item: Plain) => typeof item === "string" && item.length > length;
   return (Array.isArray(kept) ? kept.some(isLong) : isLong(kept))
     ? storedValue(key, kept)
     : kept;
@@ -246,7 +260,7 @@ function protoAttribute(r: ProtoReader, map: AttributeMap) {
     return;
   }
   const { key, value } = protoKeyValue(r, 0);
-  map.add(key, attributeValue(key, value));
+  map.add(key, attributeValue(key, value, map.valueLength));
 }
 const hex = (r: ProtoReader) => {
   const { start, end } = r.bytes();
@@ -456,7 +470,14 @@ function wireSpan(s: {
     durationMs: Number(s.end - s.start) / 1e6,
     status:
       s.status?.message && code === "error"
-        ? { code, message: shorten(s.status.message, traceLimitsV2.statusMessageLength) }
+        ? {
+            code,
+            message: shorten(
+              s.status.message,
+              traceLimitsV2.statusMessageLength,
+              traceSafetyCapsV2.statusMessageLength,
+            ),
+          }
         : { code },
     attributes: s.attributes.object(),
     events: s.events,
@@ -498,7 +519,7 @@ function protoScopeSpans(r: ProtoReader, scan: OtlpScan, maxSpans: number): Otlp
   return scope;
 }
 function protoResourceSpans(r: ProtoReader, scan: OtlpScan, maxSpans: number): OtlpResource {
-  const attributes = new AttributeMap();
+  const attributes = resourceMap();
   const resource: OtlpResource = {
     valid: true,
     attributes: {},
@@ -659,7 +680,7 @@ function jsonAttributes(value: unknown, map: AttributeMap) {
     }
     const kv = jsonElement(item);
     const key = jsonString(kv.key);
-    map.add(key, attributeValue(key, jsonAnyValue(kv.value, 0)));
+    map.add(key, attributeValue(key, jsonAnyValue(kv.value, 0), map.valueLength));
   }
 }
 function jsonSpan(value: unknown): Record<string, unknown> {
@@ -734,7 +755,7 @@ function scanJson(body: Buffer, maxSpans: number): OtlpScan {
     };
     try {
       const r = jsonObject(rs.resource);
-      const map = new AttributeMap();
+      const map = resourceMap();
       jsonAttributes(r.attributes, map);
       resource.attributes = map.object();
       resource.droppedAttributesCount = Math.min(

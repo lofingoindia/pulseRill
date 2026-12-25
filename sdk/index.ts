@@ -3401,7 +3401,14 @@ export class MonitorClient {
     if (this.stopped || this.runtimeTimer) return;
     this.delay = monitorEventLoopDelay({ resolution: loopResolutionMs });
     this.delay.enable();
-    this.runtimeTimer = setInterval(() => this.recordRuntime(), 15000);
+    this.runtimeTimer = setInterval(() => {
+      try {
+        this.recordRuntime();
+      } catch {
+        // process.memoryUsage() throws when the process is out of file descriptors.
+        this.dropped++;
+      }
+    }, 15000);
     this.runtimeTimer.unref();
   }
   private recordRuntime() {

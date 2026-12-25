@@ -3547,10 +3547,20 @@ export class Store {
       ),
       end = Math.ceil(query.to / finest) * finest;
     // [resolution, from, to) spans; the last one is the middle of the range.
-    // A range up to now holds all there is of the hour being filled: its one
-    // hourly row saves reading the finer ones.
+    // A range up to now holds all there is of the hour being filled, and its one
+    // hourly row saves reading the finer ones. Not when the clock was turned back
+    // since: that row then holds what was dated later than now, too.
+    const whole =
+      end > now &&
+      !this.one(
+        "SELECT 1 FROM rollups WHERE app=? AND environment=? AND resolution=? AND bucket>=? LIMIT 1",
+        query.app,
+        query.environment,
+        finest,
+        end,
+      );
     const spans = [
-      [finest, from, end <= now ? end : Math.ceil(now / 3600000) * 3600000],
+      [finest, from, whole ? Math.ceil(now / 3600000) * 3600000 : end],
     ];
     for (const coarser of [300000, 3600000]) {
       if (coarser <= finest) continue;

@@ -175,6 +175,20 @@ test("a total covers the whole range whatever the resolution of the points", asy
   );
 });
 
+test("a total up to now leaves out what a clock that was turned back since dated later", async (t) => {
+  const h = await recorded(t, 7),
+    now = clock - 30 * minute + 12345;
+  t.mock.method(Date, "now", () => now);
+  for (const length of [15 * minute, hour, 3 * hour]) {
+    const data = await h.read(now - length, now),
+      routes = await h.read(now - length, now, { aggregate: "route" }),
+      start = clock - 30 * minute - length;
+    assert.equal(data.total?.value, h.sent(start, clock - 29 * minute));
+    assert.equal(data.total?.value, values(data));
+    assert.equal(data.total?.value, values(routes));
+  }
+});
+
 test("a total says what it covers when finer rows or older history are gone", async (t) => {
   const h = await recorded(t, 7);
   const top = clock - 20 * minute;

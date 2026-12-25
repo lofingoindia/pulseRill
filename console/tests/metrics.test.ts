@@ -5,9 +5,12 @@ import {
   graphSeries,
   counterTotal,
   coverage,
+  date,
+  dayAndTime,
   histogramSummary,
   percentile,
   perMinute,
+  timeOfDay,
 } from "../src/lib/metrics.js";
 import type { MetricPoint, Metrics, MetricTotal } from "../src/api/types.js";
 import { queryWith } from "../src/lib/navigation.js";
@@ -136,7 +139,7 @@ test("a rate divides by the time the total covers, and that time is named when i
     total: total({ from: 10.5 * hour, to: 11 * hour, value: 1800 }),
   });
   assert.equal(perMinute(since), 60);
-  assert.match(coverage(since)!, /^since /);
+  assert.equal(coverage(since), `since ${dayAndTime(10.5 * hour)}`);
   // A few seconds after a first report are not a rate of thousands.
   assert.equal(
     perMinute(answer({ total: total({ to: 2000, value: 50 }) })),
@@ -201,4 +204,35 @@ test("a change needs both periods and something to compare with", () => {
     null,
   );
   assert.equal(change({ current: total(), previous: total() }, p95), null);
+});
+
+test("times are shown in the local zone with its name, also when daylight saving time ends", (t) => {
+  const zone = process.env.TZ;
+  t.after(() => {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  });
+  // The name depends on the language: GMT+5:30 or IST, EDT or GMT-4.
+  const shows = (time: number, day: string, clock: string, name: RegExp) => {
+    const text = date(time);
+    assert.match(text, name);
+    assert(text.includes(`${clock}:00`), text);
+    assert.match(text, new RegExp(`\\b${day}\\b`));
+    assert.equal(timeOfDay(time), clock);
+    assert(dayAndTime(time).endsWith(clock), dayAndTime(time));
+    // No tick mark names another day or time than the tooltip.
+    assert(text.startsWith(dayAndTime(time)), text);
+  };
+  process.env.TZ = "Asia/Kolkata";
+  shows(Date.UTC(2026, 11, 23, 18, 30), "24", "00:00", /GMT\+5:30|IST/);
+  shows(Date.UTC(2026, 11, 24, 1, 1), "24", "06:31", /GMT\+5:30|IST/);
+  // 01:30 comes twice in New York on 1 November 2026.
+  process.env.TZ = "America/New_York";
+  shows(Date.UTC(2026, 10, 1, 5, 30), "1", "01:30", /EDT|GMT-4/);
+  shows(Date.UTC(2026, 10, 1, 6, 30), "1", "01:30", /EST|GMT-5/);
+  // And 02:00 does not come at all in Berlin on 29 March 2026.
+  process.env.TZ = "Europe/Berlin";
+  shows(Date.UTC(2026, 2, 29, 0, 59), "29", "01:59", /CET|GMT\+1/);
+  shows(Date.UTC(2026, 2, 29, 1, 0), "29", "03:00", /CEST|GMT\+2/);
+  assert.equal(date(null), "No data");
 });

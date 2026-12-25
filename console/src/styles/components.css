@@ -1837,6 +1837,9 @@
     color: var(--pr-muted);
     font-size: 12px;
   }
+  .availability-axis time:last-child {
+    text-align: right;
+  }
   .availability-readout {
     min-height: 18px;
     color: var(--pr-text-secondary);

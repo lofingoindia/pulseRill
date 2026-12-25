@@ -128,7 +128,10 @@ test("Service details: compact evidence, metric kinds, keyboard inspection, gaps
   ).toHaveAttribute("href", /app=restaurant.*environment=production/);
   await chart.focus();
   await expect(page.getByRole("tooltip")).toContainText("47.2 ms");
-  await expect(page.getByRole("tooltip")).toContainText("UTC");
+  await expect(page.getByRole("tooltip")).toContainText(
+    // With the name of the zone.
+    /(\d\d:){2}\d\d [A-Z]/,
+  );
   await page.keyboard.press("End");
   await expect(page.getByRole("tooltip")).toBeVisible();
   await capture(page, "service-detail-chart-tooltip");

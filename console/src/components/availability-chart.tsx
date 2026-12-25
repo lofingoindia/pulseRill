@@ -2,11 +2,9 @@ import { useId, useState } from "react";
 import { Clock3 } from "lucide-react";
 import type { Availability } from "../api/types";
 import { Empty, Status, Table } from "./ui";
-import { num } from "../lib/metrics";
+import { date, num } from "../lib/metrics";
 
 const states = ["healthy", "degraded", "down", "idle", "unknown"] as const;
-const utc = (time: number) =>
-  new Date(time).toISOString().replace("T", " ").replace(".000Z", " UTC");
 
 export function AvailabilityChart({
   data,
@@ -29,7 +27,7 @@ export function AvailabilityChart({
     .sort((a, b) => a.bucket - b.bucket);
   const point = active === null ? undefined : points[active];
   const pointLabel = point
-    ? `${utc(point.bucket)} · ${point.samples} samples · ${states
+    ? `${date(point.bucket)} · ${point.samples} samples · ${states
         .filter((state) => point[state] > 0)
         .map((state) => `${state} ${point[state]}`)
         .join(" · ")}`
@@ -109,8 +107,8 @@ export function AvailabilityChart({
         })}
       </div>
       <div className="availability-axis">
-        <time>{utc(from)}</time>
-        <time>{utc(to)}</time>
+        <time>{date(from)}</time>
+        <time>{date(to)}</time>
       </div>
       <div className="availability-readout" aria-live="polite">
         {point && <span id={tooltipId}>{pointLabel}</span>}
@@ -127,7 +125,7 @@ export function AvailabilityChart({
           rowKey={(value) => `${value.service}/${value.bucket}`}
           caption="Status sample counts"
           columns={[
-            { title: "Time slot (UTC)", render: (value) => utc(value.bucket) },
+            { title: "Time slot", render: (value) => date(value.bucket) },
             ...states.map((state) => ({
               title: state[0].toUpperCase() + state.slice(1),
               render: (value: Availability) => num(value[state]),

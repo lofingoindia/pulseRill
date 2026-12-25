@@ -3,7 +3,7 @@ import { Clock3 } from "lucide-react";
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
 import type { Metrics } from "../api/types";
-import { graphSeries, num } from "../lib/metrics";
+import { date, dayAndTime, graphSeries, num, timeOfDay } from "../lib/metrics";
 import { Empty, Notice, Table } from "./ui";
 import { useTheme } from "../app/theme";
 const paletteSize = 5;
@@ -29,27 +29,10 @@ function SeriesKey({ index }: { index: number }) {
     </svg>
   );
 }
-const utc = (seconds: number) =>
-  new Date(seconds * 1000)
-    .toISOString()
-    .replace("T", " ")
-    .replace(/:\d\d\.000Z$/, " UTC");
 const compact = new Intl.NumberFormat("en", {
   notation: "compact",
   maximumFractionDigits: 1,
 });
-const clockTime = {
-  timeZone: "UTC",
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-} as const;
-const timeOfDay = new Intl.DateTimeFormat("en", clockTime),
-  dayAndTime = new Intl.DateTimeFormat("en", {
-    ...clockTime,
-    month: "short",
-    day: "numeric",
-  });
 /** Puts the plot's cursor on a moment on its axis. */
 function point(
   plot: uPlot,
@@ -189,13 +172,13 @@ export default function MetricChart({
             grid: { show: false },
             ticks: { show: true, stroke: gridColor, width: 1, size: 4 },
             size: 32,
-            space: 70,
+            // A day with its time is wider than a time.
+            space: (_plot, _axis, min, max) => (max - min > 86400 ? 100 : 70),
             values: (_plot, splits) =>
               splits.map((value) =>
                 (latest.current.data.to - latest.current.data.from > 86400000
                   ? dayAndTime
-                  : timeOfDay
-                ).format(new Date(value * 1000)),
+                  : timeOfDay)(value * 1000),
               ),
           },
           {
@@ -324,7 +307,7 @@ export default function MetricChart({
                 : { left: cursor.left + 14 }
             }
           >
-            <time>{utc(series.times[index])}</time>
+            <time>{date(series.times[index] * 1000)}</time>
             {shown.map((reading) => (
               <div key={reading.name}>
                 <SeriesKey index={reading.position} />
@@ -349,8 +332,8 @@ export default function MetricChart({
       <details className="chart-data">
         <summary>View data</summary>
         <p className="chart-footnote">
-          {num(data.resolution / 1000)}s buckets, UTC. Gaps mean nothing was
-          reported
+          {num(data.resolution / 1000)}s buckets, in your local time. Gaps mean
+          nothing was reported
           {field !== "value" ? "; percentiles are bucket estimates" : ""}.
         </p>
         <Table
@@ -362,8 +345,8 @@ export default function MetricChart({
           }
           columns={[
             {
-              title: "UTC time",
-              render: (point) => new Date(point.bucket).toISOString(),
+              title: "Time",
+              render: (point) => date(point.bucket),
             },
             {
               title: "Source",

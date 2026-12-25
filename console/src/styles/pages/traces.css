@@ -338,7 +338,6 @@
     overflow: hidden;
     font-size: 16px;
     font-weight: 600;
-    white-space: nowrap;
   }
   .trace-summary dd.has-errors {
     color: var(--pr-error);
@@ -922,7 +921,6 @@
     }
     .trace-summary dd {
       font-size: 14.5px;
-      white-space: normal;
     }
     dialog.span-panel {
       width: 100vw;

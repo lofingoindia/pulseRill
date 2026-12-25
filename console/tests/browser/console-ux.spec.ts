@@ -1221,9 +1221,12 @@ test("ux: what someone inspects in a chart stays, with current values, when the 
   later = 300000;
   await refresh();
   await expect(tooltip.locator("time")).not.toHaveText(moment!);
-  const minutes = (text: string | null) =>
-    Date.parse(text!.replace(" UTC", "Z")) / 60000;
-  expect(minutes(await shown()) - minutes(moment)).toBe(5);
+  const minutes = (text: string | null) => {
+    const [, hour, minute] = /(\d\d):(\d\d):00/.exec(text!)!;
+    return Number(hour) * 60 + Number(minute);
+  };
+  // Midnight may pass in between.
+  expect((minutes(await shown()) - minutes(moment) + 1440) % 1440).toBe(5);
   await page.mouse.move(0, 0);
   await expect(tooltip).toHaveCount(0);
 

@@ -13,15 +13,25 @@ export const bytes = (value: number | null | undefined) =>
     : value < 1048576
       ? num(value / 1024, " KiB")
       : num(value / 1048576, " MiB");
+// Every time on screen is in the browser's zone, where uPlot also puts its
+// ticks, and on a 24-hour clock like the range dialog, so an incident can be
+// found in a chart by eye.
+const clock = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" } as const,
+  day = { month: "short", day: "numeric" } as const;
+export const timeOfDay = (value: number) =>
+  new Date(value).toLocaleString(undefined, clock);
+export const dayAndTime = (value: number) =>
+  new Date(value).toLocaleString(undefined, { ...day, ...clock });
+/** A moment in full. The zone's name tells the repeated hour apart when
+ * daylight saving time ends. */
 export const date = (value: number | null | undefined) =>
   value == null
     ? "No data"
     : new Date(value).toLocaleString(undefined, {
-        month: "short",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
+        ...day,
+        ...clock,
         second: "2-digit",
+        timeZoneName: "short",
       });
 export const duration = (milliseconds: number) => {
   const seconds = Math.max(0, Math.round(milliseconds / 1000));
@@ -78,15 +88,8 @@ export function perMinute(data: Metrics | undefined) {
     ? data.total.value / Math.max(1, (data.total.to - data.total.from) / 60000)
     : null;
 }
-const time = (value: number) =>
-  new Date(value).toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
 export const period = ({ from, to }: { from: number; to: number }) =>
-  `from ${time(from)} to ${time(to)}`;
+  `from ${dayAndTime(from)} to ${dayAndTime(to)}`;
 /**
  * What a total covers, in words, when it is not the range asked for: history
  * starts later, or only five-minute or hourly rows are left of it. Not for a
@@ -99,7 +102,7 @@ export function coverage(data: Metrics | undefined) {
     slack = Math.max(60000, (data.to - data.from) / 50);
   if (data.from - from >= slack || Math.abs(to - data.to) >= slack)
     return period(data.total);
-  return from - data.from >= slack ? `since ${time(from)}` : null;
+  return from - data.from >= slack ? `since ${dayAndTime(from)}` : null;
 }
 /** The percentage by which a figure changed from the previous period. */
 export function change(

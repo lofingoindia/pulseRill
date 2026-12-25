@@ -26,7 +26,12 @@ test("URL credentials and web tokens are matched exactly as by the plain, slower
   const url = /([a-z][a-z0-9+.-]*:\/\/)([^\s/?#@]*@)?([^\s?#]*)(\?[^\s#]*)?(#\S*)?/gi;
   const token = /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*/g;
   const parameters = (part = "") =>
-    part.slice(0, 1) + part.slice(1).replace(/(^|&)(token=)[^&]*/g, `$1$2${redacted}`);
+    part.slice(0, 1) +
+    part
+      .slice(1)
+      .replace(/(^|&)(token=)[^&]*/g, `$1$2${redacted}`)
+      // A further URL in this one.
+      .replace(/([?#]token=)[^&?#]+/g, `$1${redacted}`);
   let changed = 0;
   const same = (text: string, actual: string, expected: string) => {
     assert.equal(actual, expected, JSON.stringify(text));
@@ -39,17 +44,54 @@ test("URL credentials and web tokens are matched exactly as by the plain, slower
     same(
       text,
       redactUrls(text),
-      text.replace(
-        url,
-        (_match, scheme, user, rest, query, fragment) =>
-          `${scheme}${user ? redacted + "@" : ""}${rest}${parameters(query)}${parameters(fragment)}`,
-      ),
+      text
+        .replace(
+          url,
+          (_match, scheme, user, rest, query, fragment) =>
+            `${scheme}${user ? redacted + "@" : ""}${rest}${parameters(query)}${parameters(fragment)}`,
+        )
+        .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@]*@/gi, `$1${redacted}@`),
     );
   assert.ok(changed > 500, `${changed} URLs were redacted`);
   changed = 0;
   for (const text of texts(["eyJ", "eyJabcd", ".", ".abcd", "abcd", "a", "_", "-", " "], 20000))
     same(text, redactText(text), text.replace(token, redacted));
   assert.ok(changed > 500, `${changed} tokens were redacted`);
+});
+
+test("the credentials of every URL in a run without whitespace are redacted", () => {
+  for (const [text, expected] of [
+    ["redis://u:S3CRET@h1,redis://u:S3CRET@h2", `redis://${redacted}@h1,redis://${redacted}@h2`],
+    ["http://h1?a=1,http://h2?token=S3CRET", `http://h1?a=1,http://h2?token=${redacted}`],
+    ["http://h1?=http://h2?token=S3CRET&a=1", `http://h1?=http://h2?token=${redacted}&a=1`],
+    [
+      "http://h1?next=http://u:S3CRET@h2?token=S3CRET&a=1#x=http://h3#token=S3CRET",
+      `http://h1?next=http://${redacted}@h2?token=${redacted}&a=1#x=http://h3#token=${redacted}`,
+    ],
+    // Compact JSON: only the credentials go, whatever the next members are.
+    [
+      '{"password":"redis://h1?x","b":"redis://u:S3CRET@h2?a=1","c":"http://h3?token=S3CRET","d":"e@f g"}',
+      `{"password":"${redacted}","b":"redis://${redacted}@h2?a=1","c":"http://h3?token=${redacted}","d":"e@f g"}`,
+    ],
+    ['{"a":"http://h1","b":"redis://h2","c":"e@f g"}', '{"a":"http://h1","b":"redis://h2","c":"e@f g"}'],
+  ]) {
+    assert.equal(redactText(text), expected);
+    // A long OTLP value is redacted like a short one, before the cut.
+    const attributes = [{ key: "note", value: { stringValue: text + " tail".repeat(1000) } }];
+    const span = decodeOtlpSpan("json", {
+      traceId: "a".repeat(32),
+      spanId: "b".repeat(16),
+      name: "x",
+      kind: 2,
+      startTimeUnixNano: "1000000",
+      endTimeUnixNano: "2000000",
+      attributes,
+    });
+    assert.equal(
+      normalizeSpanV2(spanV2Schema.parse(span)).attributes.note,
+      (expected + " tail".repeat(1000)).slice(0, 2048),
+    );
+  }
 });
 
 test("the names of query parameters are compared decoded, also next to malformed escapes", () => {
@@ -130,6 +172,8 @@ test("redaction takes time in proportion to the text, whatever it contains", () 
   for (const [name, text] of Object.entries({
     scheme: "a".repeat(size) + " ://",
     token: "-eyJaaaa".repeat(size / 8),
+    urls: "a://b:c".repeat(size / 7),
+    parameters: "a://?" + "?token".repeat(size / 6) + "x=y",
     argument: `--${"a_".repeat(8000)}b=x `.repeat(32),
   })) {
     const { result, ms } = cost(text);

@@ -671,29 +671,34 @@ const redactName = (text: string) =>
     /(?<=([A-Za-z][A-Za-z0-9_.-]*))=[^\s&;,]+/g,
     (match, name) => (namesSecretPath(name) ? `=${redacted}` : match),
   );
+// Credential names are ASCII, so only those escapes are decoded.
+// decodeURIComponent throws at a malformed one, which is slow to catch for
+// every name of a long query.
+const secretParameter = (name: string) =>
+  secretParameters.has(
+    secretName(
+      name.replace(/%([0-7][0-9a-f])/gi, (_match, hex) =>
+        String.fromCharCode(parseInt(hex, 16)),
+      ),
+    ),
+  );
 function redactQuery(query: string) {
   return query
     .split("&")
     .map((pair) => {
       const separator = pair.indexOf("=");
-      if (separator < 1) return pair;
-      // Credential names are ASCII, so only those escapes are decoded.
-      // decodeURIComponent throws at a malformed one, which is slow to catch
-      // for every name of a long query.
-      const name = pair
-        .slice(0, separator)
-        .replace(/%([0-7][0-9a-f])/gi, (_match, hex) =>
-          String.fromCharCode(parseInt(hex, 16)),
-        );
-      return secretParameters.has(secretName(name))
-        ? pair.slice(0, separator + 1) + redacted
-        : pair;
+      if (separator > 0 && secretParameter(pair.slice(0, separator)))
+        return pair.slice(0, separator + 1) + redacted;
+      // The parameters of a further URL in this one (see redactUrls).
+      return pair.replace(/(?<=[?#]([^=?#]+)=)[^"?#]+/g, (value, name) =>
+        secretParameter(name) ? redacted : value,
+      );
     })
     .join("&");
 }
 /** Credentials inside every URL in a text (user info, credential parameters). */
 export function redactUrls(text: string) {
-  return text.replace(
+  const value = text.replace(
     // The scheme is a lookbehind, so a long run of its characters is scanned
     // from "://" once instead of from every letter.
     /(?<=[a-z][a-z0-9+.-]*):\/\/([^\s/?#@]*@)?([^\s?#]*)(\?[^\s#]*)?(#\S*)?/gi,
@@ -712,6 +717,10 @@ export function redactUrls(text: string) {
         .map((part) => (part ? part[0] + redactQuery(part.slice(1)) : ""))
         .join(""),
   );
+  // A match runs to the next whitespace, also over further URLs: in a list
+  // (`redis://a,redis://b`), compact JSON or a parameter. This is for their user
+  // info, which a quote ends: what follows it belongs to the next JSON member.
+  return value.replace(/(?<=[a-z][a-z0-9+.-]*):\/\/[^\s/?#@"]*@/gi, `://${redacted}@`);
 }
 function redactValue(key: string, value: AttributeValue): AttributeValue {
   if (namesSecretPath(key))

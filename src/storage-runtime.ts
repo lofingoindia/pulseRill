@@ -343,7 +343,7 @@ export async function createStorageRuntime(
     timeout: 3000,
     // No maxSockets: a stream, running request, password check or unread
     // answer never waits for a socket another kind holds. Each kind has its
-    // own limit, unread answers that of the public connections.
+    // own limit; for unread answers it is their size (unreadBytes).
     maxFreeSockets: 8,
   });
   const delay = monitorEventLoopDelay({ resolution: 20 });

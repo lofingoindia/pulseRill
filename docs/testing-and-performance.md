@@ -69,4 +69,6 @@ Artifact policy: one heavyweight invocation at a time; 1 GiB aggregate transient
 
 ## SDK overhead gate (T6v2)
 
-`npm run bench:overhead` is the release gate for what the SDK costs a host application: a pre-registered duet benchmark (baseline and SDK processes side by side on pinned CPUs) with an A/A calibration and CPU and latency budgets. It needs Linux, Node 24, `taskset` and at least 4 CPUs, takes 8 to 16 minutes, and writes `raw.json` and `report.md`. See [bench/overhead/README.md](../bench/overhead/README.md) for the method and what counts as a decisive run. The gate is not met yet; the README states the current result.
+`npm run bench:overhead` is the release gate for what the SDK costs a host application: a pre-registered duet benchmark (baseline and SDK processes side by side on pinned CPUs) with an A/A calibration and CPU and latency budgets. It needs Linux, Node 24, `taskset` and at least 4 CPUs, takes about 17 to 18 minutes, and writes `raw.json` and `report.md`. See [bench/overhead/README.md](../bench/overhead/README.md) for the method and what counts as a decisive run. The gate is not met yet; the README states the current result.
+
+`npm run bench:abba` is a quick check for developers: this build of the SDK against none or, with `--against`, another build, in one process. In a few minutes it finds a hot path that became slower; it cannot show that the budgets are met.

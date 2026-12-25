@@ -30,6 +30,7 @@
     "check:hygiene": "bash scripts/check-hygiene.sh",
     "check:docs-install": "node scripts/check-docs-install.mjs",
     "bench:overhead": "bash scripts/bench-overhead.sh",
+    "bench:abba": "node bench/overhead/abba.mjs",
     "test:bench": "node --test bench/overhead/*.test.mjs"
   },
   "dependencies": {

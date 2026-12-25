@@ -341,7 +341,7 @@ test(
           delayMs?: number;
           concurrency?: number;
           performanceCount?: number;
-          deterministicSampling?: boolean;
+          negotiate?: boolean;
         } = {},
       ) => {
         const childProcess = spawn(
@@ -808,8 +808,10 @@ test(
           commandCost.queueEventsReadCommands = 0;
         },
       );
-      const traceProducer = source("trace-producer", 0.1),
-        traceWorker = source("trace-worker", 0.1),
+      // Rate 1: every root below is retained. Case 18's worker process samples no
+      // roots of its own, so its span shows that it follows the producer's decision.
+      const traceProducer = source("trace-producer", 1),
+        traceWorker = source("trace-worker", 1),
         key = randomBytes(32).toString("hex");
       traceProducer.heartbeat("Healthy", "connected");
       traceWorker.heartbeat("Healthy", "connected");
@@ -833,12 +835,11 @@ test(
       await run(
         "18 real HTTP producer and independent process worker have verified links and fresh roots",
         async () => {
-          const random = context.mock.method(Math, "random", () => 0);
           traceQueue = await queue("trace");
           const child = await spawnWorker("trace", {
-            monitor: sourceOptions("trace-worker", "process-trace", 0.1),
+            monitor: sourceOptions("trace-worker", "process-trace"),
             peer: { service: "trace-producer", key },
-            deterministicSampling: true,
+            negotiate: true,
           });
           const publisher = producer(traceQueue, traceProducer, {
             trust: outgoing,
@@ -911,7 +912,6 @@ test(
               retained: true,
             });
           } finally {
-            random.mock.restore();
             await new Promise<void>((accept) => server.close(() => accept()));
           }
         },
@@ -919,104 +919,99 @@ test(
       await run(
         "19 native jobs with unsigned, malformed, expired and other-queue metadata start unlinked roots",
         async () => {
-          const random = context.mock.method(Math, "random", () => 0);
+          const old = context.mock.method(Date, "now", () =>
+            Math.floor(
+              globalThis.performance.timeOrigin +
+                globalThis.performance.now() -
+                4000000,
+            ),
+          );
+          let expired: string;
           try {
-            const old = context.mock.method(Date, "now", () =>
-              Math.floor(
-                globalThis.performance.timeOrigin +
-                  globalThis.performance.now() -
-                  4000000,
-              ),
-            );
-            let expired: string;
-            try {
-              expired =
-                "health-monitor-message-v1:" +
-                JSON.stringify(
-                  outgoing.sign(
-                    identity("trace"),
-                    "trace-worker",
-                    "00-" + "1".repeat(32) + "-" + "2".repeat(16) + "-01",
-                  ),
-                );
-            } finally {
-              old.mock.restore();
-            }
-            const wrong = await traceProducer.span(
-              "queue.schedule",
-              "client",
-              async () =>
-                bullmqMessageMetadata(
-                  outgoing,
-                  identity("bulk"),
+            expired =
+              "health-monitor-message-v1:" +
+              JSON.stringify(
+                outgoing.sign(
+                  identity("trace"),
                   "trace-worker",
-                ),
-            );
-            const parent =
-              "00-" + "3".repeat(32) + "-" + "4".repeat(16) + "-01";
-            const unsigned = outgoing.sign(
-              identity("trace"),
-              "trace-worker",
-              parent,
-            )!;
-            const tampered = {
-              ...unsigned,
-              "x-monitor-message-proof":
-                unsigned["x-monitor-message-proof"].slice(0, -2) + "AA",
-            };
-            const foreign = new MessageTraceTrust(
-              { ...traceProducer.options, app: "foreign" },
-              {
-                destinations: [
-                  { ...identity("trace"), service: "trace-worker", key },
-                ],
-              },
-            ).sign(identity("trace"), "trace-worker", parent);
-            const invalid = [
-                undefined,
-                "health-monitor-message-v1:{broken",
-                expired,
-                wrong?.metadata,
-                "health-monitor-message-v1:" +
-                  JSON.stringify({ traceparent: parent }),
-                "health-monitor-message-v1:" + JSON.stringify(tampered),
-                "health-monitor-message-v1:" + JSON.stringify(foreign),
-              ],
-              before = (await traceSpans("trace-worker", "trace")).length;
-            const jobs: Job[] = [];
-            for (const metadata of invalid)
-              jobs.push(
-                await traceQueue.add(
-                  "untrusted",
-                  {},
-                  metadata ? { telemetry: { metadata } } : {},
+                  "00-" + "1".repeat(32) + "-" + "2".repeat(16) + "-01",
                 ),
               );
-            await worker("trace", async () => true, {}, traceWorker, {
-              trust: incoming,
-            });
-            await until(async () =>
-              (await Promise.all(jobs.map((job) => job.getState()))).every(
-                (state) => state === "completed",
-              ),
-            );
-            await flush();
-            const added = (await traceSpans("trace-worker", "trace")).filter(
-              (span) => span.name.startsWith("process ") && span.link === null,
-            );
-            assert.ok(added.length >= invalid.length);
-            assert.ok(
-              added.every(
-                (span) => span.boundary === "public" && span.parent === null,
-              ),
-            );
-            assert.ok(
-              (await traceSpans("trace-worker", "trace")).length >=
-                before + invalid.length,
-            );
           } finally {
-            random.mock.restore();
+            old.mock.restore();
           }
+          const wrong = await traceProducer.span(
+            "queue.schedule",
+            "client",
+            async () =>
+              bullmqMessageMetadata(
+                outgoing,
+                identity("bulk"),
+                "trace-worker",
+              ),
+          );
+          const parent =
+            "00-" + "3".repeat(32) + "-" + "4".repeat(16) + "-01";
+          const unsigned = outgoing.sign(
+            identity("trace"),
+            "trace-worker",
+            parent,
+          )!;
+          const tampered = {
+            ...unsigned,
+            "x-monitor-message-proof":
+              unsigned["x-monitor-message-proof"].slice(0, -2) + "AA",
+          };
+          const foreign = new MessageTraceTrust(
+            { ...traceProducer.options, app: "foreign" },
+            {
+              destinations: [
+                { ...identity("trace"), service: "trace-worker", key },
+              ],
+            },
+          ).sign(identity("trace"), "trace-worker", parent);
+          const invalid = [
+              undefined,
+              "health-monitor-message-v1:{broken",
+              expired,
+              wrong?.metadata,
+              "health-monitor-message-v1:" +
+                JSON.stringify({ traceparent: parent }),
+              "health-monitor-message-v1:" + JSON.stringify(tampered),
+              "health-monitor-message-v1:" + JSON.stringify(foreign),
+            ],
+            before = (await traceSpans("trace-worker", "trace")).length;
+          const jobs: Job[] = [];
+          for (const metadata of invalid)
+            jobs.push(
+              await traceQueue.add(
+                "untrusted",
+                {},
+                metadata ? { telemetry: { metadata } } : {},
+              ),
+            );
+          await worker("trace", async () => true, {}, traceWorker, {
+            trust: incoming,
+          });
+          await until(async () =>
+            (await Promise.all(jobs.map((job) => job.getState()))).every(
+              (state) => state === "completed",
+            ),
+          );
+          await flush();
+          const added = (await traceSpans("trace-worker", "trace")).filter(
+            (span) => span.name.startsWith("process ") && span.link === null,
+          );
+          assert.ok(added.length >= invalid.length);
+          assert.ok(
+            added.every(
+              (span) => span.boundary === "public" && span.parent === null,
+            ),
+          );
+          assert.ok(
+            (await traceSpans("trace-worker", "trace")).length >=
+              before + invalid.length,
+          );
         },
       );
       await run(
@@ -1216,63 +1211,57 @@ test(
       await run(
         "26 owner bulk metadata helper links real bulk jobs without altering data",
         async () => {
-          const random = context.mock.method(Math, "random", () => 0);
-          try {
-            const handle = await queue("bulk");
-            const jobs = await traceProducer.span(
-              "queue.bulk",
-              "client",
-              async () => {
-                const telemetry = bullmqMessageMetadata(
-                  outgoing,
-                  identity("bulk"),
-                  "trace-worker",
-                );
-                return handle.addBulk(
-                  [1, 2].map((value) => ({
-                    name: "bulk",
-                    data: { value },
-                    opts: { telemetry },
-                  })),
-                );
-              },
-            );
-            await worker(
-              "bulk",
-              async (job) => {
-                assert.ok([1, 2].includes(job.data.value));
-                return true;
-              },
-              {},
-              traceWorker,
-              { trust: incoming },
-            );
-            await until(async () =>
-              (await Promise.all(jobs.map((job) => job.getState()))).every(
-                (state) => state === "completed",
-              ),
-            );
-            await flush();
-            const root = (await traceSpans("trace-producer")).find(
-              (span) => span.name === "queue.bulk",
-            );
-            assert.ok(root);
-            assert.equal(
-              (await traceSpans("trace-worker")).filter(
-                (span) => span.link === root.trace,
-              ).length,
-              2,
-            );
-          } finally {
-            random.mock.restore();
-          }
+          const handle = await queue("bulk");
+          const jobs = await traceProducer.span(
+            "queue.bulk",
+            "client",
+            async () => {
+              const telemetry = bullmqMessageMetadata(
+                outgoing,
+                identity("bulk"),
+                "trace-worker",
+              );
+              return handle.addBulk(
+                [1, 2].map((value) => ({
+                  name: "bulk",
+                  data: { value },
+                  opts: { telemetry },
+                })),
+              );
+            },
+          );
+          await worker(
+            "bulk",
+            async (job) => {
+              assert.ok([1, 2].includes(job.data.value));
+              return true;
+            },
+            {},
+            traceWorker,
+            { trust: incoming },
+          );
+          await until(async () =>
+            (await Promise.all(jobs.map((job) => job.getState()))).every(
+              (state) => state === "completed",
+            ),
+          );
+          await flush();
+          const root = (await traceSpans("trace-producer")).find(
+            (span) => span.name === "queue.bulk",
+          );
+          assert.ok(root);
+          assert.equal(
+            (await traceSpans("trace-worker")).filter(
+              (span) => span.link === root.trace,
+            ).length,
+            2,
+          );
         },
       );
       await run(
         "27 real flows retain waiting-children dependency semantics and verified provenance",
         async () => {
-          const random = context.mock.method(Math, "random", () => 0),
-            flow = new FlowProducer({ connection });
+          const flow = new FlowProducer({ connection });
           flow.on("error", () => {});
           try {
             const parent = await queue("flow-parent");
@@ -1349,7 +1338,6 @@ test(
               2,
             );
           } finally {
-            random.mock.restore();
             await flow.close();
           }
         },
@@ -1357,121 +1345,111 @@ test(
       await run(
         "28 native v6 Job Scheduler preserves owner schedule and template metadata",
         async () => {
-          const random = context.mock.method(Math, "random", () => 0);
-          try {
-            const handle = await queue("scheduler");
-            let completed = 0;
-            const job = await traceProducer.span(
-              "queue.schedule",
-              "client",
-              async () =>
-                handle.upsertJobScheduler(
-                  "safe-scheduler",
-                  { every: 250, limit: 2 },
-                  {
-                    name: "scheduled",
-                    data: { private: "NATIVE-OWNER-ONLY" },
-                    opts: {
-                      telemetry: bullmqMessageMetadata(
-                        outgoing,
-                        identity("scheduler"),
-                        "trace-worker",
-                      ),
-                    },
+          const handle = await queue("scheduler");
+          let completed = 0;
+          const job = await traceProducer.span(
+            "queue.schedule",
+            "client",
+            async () =>
+              handle.upsertJobScheduler(
+                "safe-scheduler",
+                { every: 250, limit: 2 },
+                {
+                  name: "scheduled",
+                  data: { private: "NATIVE-OWNER-ONLY" },
+                  opts: {
+                    telemetry: bullmqMessageMetadata(
+                      outgoing,
+                      identity("scheduler"),
+                      "trace-worker",
+                    ),
                   },
-                ),
-            );
-            await worker(
-              "scheduler",
-              async (actual) => {
-                assert.equal(actual.data.private, "NATIVE-OWNER-ONLY");
-                completed++;
-                return true;
-              },
-              {},
-              traceWorker,
-              { trust: incoming },
-            );
-            await until(() => completed === 2);
-            await until(async () => (await job.getState()) === "completed");
-            await handle.removeJobScheduler("safe-scheduler");
-            await flush();
-            const root = (await traceSpans("trace-producer")).find(
-              (span) =>
-                span.name === "queue.schedule" &&
-                span.trace === producerTrace(job),
-            );
-            assert.ok(root);
-            assert.ok(
-              (await traceSpans("trace-worker")).filter(
-                (span) => span.link === root.trace,
-              ).length >= 2,
-            );
-          } finally {
-            random.mock.restore();
-          }
+                },
+              ),
+          );
+          await worker(
+            "scheduler",
+            async (actual) => {
+              assert.equal(actual.data.private, "NATIVE-OWNER-ONLY");
+              completed++;
+              return true;
+            },
+            {},
+            traceWorker,
+            { trust: incoming },
+          );
+          await until(() => completed === 2);
+          await until(async () => (await job.getState()) === "completed");
+          await handle.removeJobScheduler("safe-scheduler");
+          await flush();
+          const root = (await traceSpans("trace-producer")).find(
+            (span) =>
+              span.name === "queue.schedule" &&
+              span.trace === producerTrace(job),
+          );
+          assert.ok(root);
+          assert.ok(
+            (await traceSpans("trace-worker")).filter(
+              (span) => span.link === root.trace,
+            ).length >= 2,
+          );
         },
       );
       await run(
         "29 signed configured retry generates fresh worker roots linked to one producer",
         async () => {
-          const random = context.mock.method(Math, "random", () => 0);
-          try {
-            for (const owner of workers.filter(
-              (value) => value.name === "trace",
-            ))
-              await owner.close();
-            const job = await producer(traceQueue, traceProducer, {
-              trust: outgoing,
-              messageMetadata: true,
-              destinationService: "trace-worker",
-            }).add(
-              "signed-retry",
-              {},
-              { attempts: 2, backoff: { type: "fixed", delay: 100 } },
-            );
-            await worker(
-              "trace",
-              async (actual) => {
-                if (!actual.attemptsMade) throw Error("NATIVE-OWNER-ONLY");
-                return true;
-              },
-              {},
-              traceWorker,
-              { trust: incoming },
-            );
-            await until(async () => (await job.getState()) === "completed");
-            await flush();
-            const publish = (await traceSpans("trace-producer")).find(
+          for (const owner of workers.filter(
+            (value) => value.name === "trace",
+          ))
+            await owner.close();
+          const job = await producer(traceQueue, traceProducer, {
+            trust: outgoing,
+            messageMetadata: true,
+            destinationService: "trace-worker",
+          }).add(
+            "signed-retry",
+            {},
+            { attempts: 2, backoff: { type: "fixed", delay: 100 } },
+          );
+          await worker(
+            "trace",
+            async (actual) => {
+              if (!actual.attemptsMade) throw Error("NATIVE-OWNER-ONLY");
+              return true;
+            },
+            {},
+            traceWorker,
+            { trust: incoming },
+          );
+          await until(async () => (await job.getState()) === "completed");
+          await flush();
+          const publish = (await traceSpans("trace-producer")).find(
+            (span) =>
+              span.name.startsWith("publish ") &&
+              span.trace === producerTrace(job),
+          );
+          assert.ok(publish);
+          const attempts = (await traceSpans("trace-worker", "trace")).filter(
+            (span) => span.link === publish.trace,
+          );
+          assert.equal(attempts.length, 2);
+          assert.deepEqual(
+            attempts.map((span) => span.job?.attempt).sort(),
+            [1, 2],
+          );
+          assert.ok(
+            attempts.every(
               (span) =>
-                span.name.startsWith("publish ") &&
-                span.trace === producerTrace(job),
-            );
-            assert.ok(publish);
-            const attempts = (await traceSpans("trace-worker", "trace")).filter(
-              (span) => span.link === publish.trace,
-            );
-            assert.equal(attempts.length, 2);
-            assert.deepEqual(
-              attempts.map((span) => span.job?.attempt).sort(),
-              [1, 2],
-            );
-            assert.ok(
-              attempts.every(
-                (span) =>
-                  span.producerLink?.spanId === publish.id &&
-                  span.producerLink.retained,
-              ),
-            );
-            assert.notEqual(attempts[0].trace, attempts[1].trace);
-            assert.ok(
-              attempts.every(
-                (span) => span.parent === null && span.boundary === "internal",
-              ),
-            );
-          } finally {
-            random.mock.restore();
-          }
+                span.producerLink?.spanId === publish.id &&
+                span.producerLink.retained,
+            ),
+          );
+          assert.notEqual(attempts[0].trace, attempts[1].trace);
+          assert.ok(
+            attempts.every(
+              (span) => span.parent === null && span.boundary === "internal",
+            ),
+          );
         },
       );
       await run(
@@ -1520,55 +1498,50 @@ test(
       await run(
         "31 signed delayed native execution retains provenance and genuine eligibility",
         async () => {
-          const random = context.mock.method(Math, "random", () => 0);
-          try {
-            for (const owner of workers.filter(
-              (value) => value.name === "trace",
-            ))
-              await owner.close();
-            const eligible = Date.now() + 300;
-            const job = await producer(traceQueue, traceProducer, {
-              trust: outgoing,
-              messageMetadata: true,
-              destinationService: "trace-worker",
-            }).add(
-              "signed-delayed",
-              {},
-              { timestamp: eligible - 300, delay: 300 },
-            );
-            assert.equal(await job.getState(), "delayed");
-            await worker(
-              "trace",
-              async () => {
-                await pause(25);
-                return true;
-              },
-              {},
-              traceWorker,
-              { trust: incoming, eligibleAt: () => eligible },
-            );
-            await until(async () => (await job.getState()) === "completed");
-            await flush();
-            const execution = (await traceSpans("trace-worker", "trace")).find(
-              (span) => span.link === producerTrace(job),
-            );
-            assert.ok(execution);
-            assert.equal(execution.parent, null);
-            assert.equal(execution.boundary, "internal");
-            assert.ok(execution.duration >= 20);
-            assert.equal(
-              metrics("trace-worker", "queue.queue_wait", "trace").reduce(
-                (n, p) => n + p.count,
-                0,
-              ),
-              1,
-            );
-            const evidence = JSON.stringify(f.store.all("SELECT * FROM spans"));
-            assert.equal(evidence.includes("NATIVE-OWNER-ONLY"), false);
-            assert.equal(evidence.includes(key), false);
-          } finally {
-            random.mock.restore();
-          }
+          for (const owner of workers.filter(
+            (value) => value.name === "trace",
+          ))
+            await owner.close();
+          const eligible = Date.now() + 300;
+          const job = await producer(traceQueue, traceProducer, {
+            trust: outgoing,
+            messageMetadata: true,
+            destinationService: "trace-worker",
+          }).add(
+            "signed-delayed",
+            {},
+            { timestamp: eligible - 300, delay: 300 },
+          );
+          assert.equal(await job.getState(), "delayed");
+          await worker(
+            "trace",
+            async () => {
+              await pause(25);
+              return true;
+            },
+            {},
+            traceWorker,
+            { trust: incoming, eligibleAt: () => eligible },
+          );
+          await until(async () => (await job.getState()) === "completed");
+          await flush();
+          const execution = (await traceSpans("trace-worker", "trace")).find(
+            (span) => span.link === producerTrace(job),
+          );
+          assert.ok(execution);
+          assert.equal(execution.parent, null);
+          assert.equal(execution.boundary, "internal");
+          assert.ok(execution.duration >= 20);
+          assert.equal(
+            metrics("trace-worker", "queue.queue_wait", "trace").reduce(
+              (n, p) => n + p.count,
+              0,
+            ),
+            1,
+          );
+          const evidence = JSON.stringify(f.store.all("SELECT * FROM spans"));
+          assert.equal(evidence.includes("NATIVE-OWNER-ONLY"), false);
+          assert.equal(evidence.includes(key), false);
         },
       );
     } finally {

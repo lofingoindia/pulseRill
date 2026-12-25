@@ -688,8 +688,10 @@ test(
       await run(
         "19 native message headers link sampled HTTP publisher and fresh consumer execution traces",
         async () => {
-          const tracedProducer = source("traced-publisher", 0.1),
-            tracedWorker = source("traced-consumer", 0.1),
+          // The consumer samples no roots of its own: its span shows that it
+          // follows the verified producer's decision.
+          const tracedProducer = source("traced-publisher", 1),
+            tracedWorker = source("traced-consumer"),
             key = randomBytes(32).toString("hex");
           const sender = new MessageTraceTrust(tracedProducer.options, {
             destinations: [
@@ -707,7 +709,6 @@ test(
             destinationService: tracedWorker.options.service,
           });
           try {
-            context.mock.method(Math, "random", () => 0);
             tracedProducer.heartbeat("Healthy", "connected");
             tracedWorker.heartbeat("Healthy", "connected");
             await tracedProducer.flush();
@@ -770,7 +771,6 @@ test(
               false,
             );
           } finally {
-            context.mock.restoreAll();
             publishing.dispose();
           }
         },

@@ -29,7 +29,7 @@ const report = {
   productionQualified: false,
   performanceEvidence: false,
   sampling:
-    "0.01 ceilings; deterministic random draw only inside enabled functional fixtures",
+    "0.01 ceilings; enabled functional fixtures send a caller's sampled traceparent, which is followed at any ceiling",
   versions: { node: process.versions.node, rabbitmq: "4.3.6", redis: "8.0.5" },
   checks: [],
   workloads: [],
@@ -222,79 +222,84 @@ async function exercise(kind, mode) {
     const id = randomUUID(),
       delayMs = kind === "hotel" ? 600 : 0;
     const businessIds = [id];
-    const previousRandom = Math.random;
+    // At a ceiling of 0.01 almost no root is kept. A caller's sampled traceparent is
+    // followed at any ceiling, so exactly these requests are traced.
+    const callerTrace = randomBytes(16).toString("hex");
+    const traced = mode === "enabled" && {
+      headers: {
+        traceparent: `00-${callerTrace}-${randomBytes(8).toString("hex")}-01`,
+      },
+    };
     let completed;
-    try {
-      if (mode === "enabled") Math.random = () => 0; // Prove retained semantics at unchanged source ceilings.
-      const sentAt = Date.now();
+    const sentAt = Date.now();
+    response = await request(resource, {
+      method: "POST",
+      ...traced,
+      body: JSON.stringify({ id, delayMs }),
+    });
+    assert.equal(
+      response.status,
+      202,
+      "Native producer must actually accept work",
+    );
+    await response.body.cancel();
+    await until(async () => {
+      const result = await request(resource + "/" + id);
+      if (result.status === 404) {
+        await result.body.cancel();
+        return false;
+      }
+      assert.equal(result.status, 200);
+      completed = await result.json();
+      return completed.state === "completed";
+    });
+    assert.equal(completed.id, id);
+    assert.equal(completed.delay_ms, delayMs);
+    assert.equal(
+      application.database.read(id).completed_at,
+      completed.completed_at,
+    );
+    if (delayMs)
+      assert.ok(
+        completed.completed_at >= sentAt + delayMs - 10,
+        "Delayed jobs cannot complete before source eligibility",
+      );
+    response = await request(resource, {
+      method: "POST",
+      ...traced,
+      body: JSON.stringify({ id, delayMs }),
+    });
+    assert.equal(response.status, 202);
+    await response.body.cancel();
+    await sleep(150);
+    assert.equal(
+      application.database.read(id).completed_at,
+      completed.completed_at,
+      "Duplicate business work must preserve original completion",
+    );
+    if (kind === "hotel") {
+      const regularId = randomUUID();
+      businessIds.push(regularId);
       response = await request(resource, {
         method: "POST",
-        body: JSON.stringify({ id, delayMs }),
+        ...traced,
+        body: JSON.stringify({ id: regularId }),
       });
-      assert.equal(
-        response.status,
-        202,
-        "Native producer must actually accept work",
-      );
+      assert.equal(response.status, 202);
       await response.body.cancel();
       await until(async () => {
-        const result = await request(resource + "/" + id);
+        const result = await request(resource + "/" + regularId);
         if (result.status === 404) {
           await result.body.cancel();
           return false;
         }
         assert.equal(result.status, 200);
-        completed = await result.json();
-        return completed.state === "completed";
+        await result.body.cancel();
+        return application.database.read(regularId)?.delay_ms === 0;
       });
-      assert.equal(completed.id, id);
-      assert.equal(completed.delay_ms, delayMs);
-      assert.equal(
-        application.database.read(id).completed_at,
-        completed.completed_at,
+      record(
+        `hotel/${mode}: regular and delayed jobs both complete through the native worker`,
       );
-      if (delayMs)
-        assert.ok(
-          completed.completed_at >= sentAt + delayMs - 10,
-          "Delayed jobs cannot complete before source eligibility",
-        );
-      response = await request(resource, {
-        method: "POST",
-        body: JSON.stringify({ id, delayMs }),
-      });
-      assert.equal(response.status, 202);
-      await response.body.cancel();
-      await sleep(150);
-      assert.equal(
-        application.database.read(id).completed_at,
-        completed.completed_at,
-        "Duplicate business work must preserve original completion",
-      );
-      if (kind === "hotel") {
-        const regularId = randomUUID();
-        businessIds.push(regularId);
-        response = await request(resource, {
-          method: "POST",
-          body: JSON.stringify({ id: regularId }),
-        });
-        assert.equal(response.status, 202);
-        await response.body.cancel();
-        await until(async () => {
-          const result = await request(resource + "/" + regularId);
-          if (result.status === 404) {
-            await result.body.cancel();
-            return false;
-          }
-          assert.equal(result.status, 200);
-          await result.body.cancel();
-          return application.database.read(regularId)?.delay_ms === 0;
-        });
-        record(
-          `hotel/${mode}: regular and delayed jobs both complete through the native worker`,
-        );
-      }
-    } finally {
-      Math.random = previousRandom;
     }
     record(
       `${kind}/${mode}: real queue-to-durable-database completion and business idempotency`,
@@ -387,6 +392,7 @@ async function exercise(kind, mode) {
         "Protected native producer link must be retained in its exact application",
       );
       assert.equal(execution.producerLink.service, "http-api");
+      assert.equal(execution.producerLink.traceId, callerTrace);
       assert.notEqual(
         execution.trace,
         execution.producerLink.traceId,

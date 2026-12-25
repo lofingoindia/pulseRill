@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { connect } from "node:net";
 import { setTimeout as pause } from "node:timers/promises";
 import { fixture } from "./fixture.js";
+import { attrs, nanos, otlpRequest, spanId, traceId } from "./otlp-encode.js";
 import { createStorageRuntime } from "../src/storage-runtime.js";
 
 // Requests no ordinary client sends, over raw sockets. Whatever arrives, the
@@ -53,8 +54,8 @@ async function started(env: NodeJS.ProcessEnv = {}, mount: { release?: SharedArr
       }
       assert.deepEqual(failures, []);
       assert.deepEqual(
-        [execution.active, execution.pending, execution.bytes, execution.failed],
-        [0, 0, 0, false],
+        [execution.active, execution.pending, execution.bytes, execution.uploading],
+        [0, 0, 0, 0],
       );
       const ready = await fetch(endpoint + "/readyz");
       await ready.body?.cancel();
@@ -373,6 +374,142 @@ test("a request that does not arrive in time gets 408 within seconds of its dead
     ]))
       assert.equal(status(answer), 408, answer);
     assert.ok(performance.now() - started < 6000);
+    await r.recovered();
+  } finally {
+    await r.close();
+  }
+});
+
+test("stalled uploads share a budget: past it the oldest is refused, and a sender that keeps going is served", async () => {
+  const r = await started();
+  const stalled: ReturnType<typeof stall>[] = [];
+  /** Announces a body, sends all but its end and waits for what it is answered. */
+  const stall = (path: string, bytes: number) => {
+    let answer = "";
+    const socket = connect(r.port, "127.0.0.1", () =>
+      socket.write(
+        `POST ${path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: ${bytes}\r\n\r\n${"x".repeat(bytes - 1)}`,
+      ),
+    );
+    socket.on("error", () => {});
+    socket.on("data", (chunk) => (answer += chunk));
+    return { socket, answer: () => answer };
+  };
+  const uploading = async () => (await r.runtime.snapshot()).execution.uploading as number;
+  const until = async (done: () => boolean | Promise<boolean>) => {
+    for (const end = Date.now() + 5000; !(await done()) && Date.now() < end; ) await pause(10);
+    assert.ok(await done());
+  };
+  try {
+    const { uploadBytes, uploadFreeBytes } = r.runtime.limits;
+    const native = r.f.config.traceBodyBytes,
+      otlp = r.f.config.otlpDecodedBytes;
+    // Fills the budget, one after another so that their order is known.
+    let held = 0;
+    for (const [path, bytes] of [
+      ["/v1/ingest/traces", native],
+      ["/v1/traces", otlp],
+      ["/v1/traces", otlp],
+      ["/v1/traces", otlp],
+      ["/v1/traces", uploadBytes - native - 3 * otlp + 5 * uploadFreeBytes],
+    ] as const) {
+      stalled.push(stall(path, bytes));
+      held += bytes - 1 - uploadFreeBytes;
+      await until(async () => (await uploading()) === held);
+    }
+    assert.ok(held <= uploadBytes && held > uploadBytes - 100);
+    assert.deepEqual(stalled.map((upload) => upload.answer()), ["", "", "", "", ""]);
+    // An exporter's requests of about 400 KB each.
+    const values = Object.fromEntries(
+      Array.from({ length: 14 }, (_, i) => ["k" + i, "x".repeat(2000)]),
+    );
+    const send = async () => {
+      const spans = Array.from({ length: 14 }, () => ({
+        traceId: traceId(),
+        spanId: spanId(),
+        name: "work",
+        kind: 1,
+        startTimeUnixNano: nanos(Date.now() - 500),
+        endTimeUnixNano: nanos(Date.now() - 100),
+        attributes: attrs(values),
+        status: {},
+      }));
+      const resource = {
+        "service.name": "api",
+        "service.namespace": "restaurant",
+        "deployment.environment.name": "test",
+      };
+      const body = JSON.stringify(otlpRequest([{ resource, spans }]));
+      assert.ok(body.length > 5 * uploadFreeBytes);
+      const response = await fetch(r.endpoint + "/v1/traces", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer " + r.f.ingest.token,
+        },
+        body,
+      });
+      assert.deepEqual([response.status, await response.json()], [200, {}]);
+    };
+    for (let i = 0; i < 3; i++) await send();
+    // Only the oldest had to go, and it was told so. Its memory is free again.
+    await until(() => stalled[0].answer().endsWith("}"));
+    const [head, body] = stalled[0].answer().split("\r\n\r\n");
+    assert.match(head, /^HTTP\/1\.1 503 /);
+    assert.match(head, /\r\nretry-after: 1\r\n/i);
+    assert.deepEqual(JSON.parse(body), { error: "storage_capacity" });
+    assert.deepEqual(stalled.slice(1).map((upload) => upload.answer()), ["", "", "", ""]);
+    assert.equal(await uploading(), held - (native - 1 - uploadFreeBytes));
+    // It may still send the rest: its connection is not reset, but goes on.
+    stalled[0].socket.write("xGET /readyz HTTP/1.1\r\nHost: x\r\n\r\n");
+    await until(() => /}HTTP\/1\.1 200 /.test(stalled[0].answer()));
+    // One more large upload pushes out the next oldest, an export.
+    stalled.push(stall("/v1/traces", otlp));
+    await until(() => stalled[1].answer().endsWith("}"));
+    const [exportHead, status] = stalled[1].answer().split("\r\n\r\n");
+    assert.match(exportHead, /^HTTP\/1\.1 503 [^]*\r\nretry-after: 1\r\n/i);
+    assert.deepEqual(JSON.parse(status), { code: 14, message: "storage_capacity" });
+    await send();
+    // Senders that leave take their bytes with them.
+    for (const { socket } of stalled) socket.destroy();
+    await until(async () => (await uploading()) === 0);
+    await r.recovered();
+  } finally {
+    for (const { socket } of stalled) socket.destroy();
+    await r.close();
+  }
+});
+
+test("a body counts against the upload budget only while the front keeps it", async () => {
+  const r = await started();
+  try {
+    const bytes = 3 * r.runtime.limits.uploadFreeBytes;
+    const head = (start: string, ...lines: string[]) =>
+      [start + " HTTP/1.1", "Host: x", "Connection: close", ...lines, "", ""].join("\r\n");
+    const json = "Content-Type: application/json";
+    const part = "x".repeat(bytes);
+    const chunk = `${bytes.toString(16)}\r\n${part}\r\n`;
+    for (const [data, expected] of [
+      [head("POST /v1/ingest/metrics", json, "Content-Length: " + bytes) + part, 401],
+      // Over the route's limit, which only shows as it arrives.
+      [
+        head("POST /v1/ingest/metrics", json, "Transfer-Encoding: chunked") +
+          chunk.repeat(3) +
+          "0\r\n\r\n",
+        413,
+      ],
+      // Refused before any of the body is read.
+      [head("POST /v1/ingest/metrics", "Content-Type: @", "Content-Length: " + bytes) + part, 415],
+    ] as const) {
+      assert.equal(status(await r.send(data)), expected);
+      await r.recovered();
+    }
+    // The front ignores the body of a GET request, here an unfinished one.
+    const held = r.send(head("GET /fixture/hold", "Content-Length: " + 2 * bytes) + part);
+    await pause(500);
+    const { execution } = await r.runtime.snapshot();
+    assert.deepEqual([execution.active, execution.uploading], [1, 0]);
+    assert.equal(status(await held), 200);
     await r.recovered();
   } finally {
     await r.close();

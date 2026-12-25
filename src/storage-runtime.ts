@@ -288,6 +288,11 @@ export async function createStorageRuntime(
   const limits = Object.freeze({
     requests: 32,
     bytes: 8 * 1024 ** 2,
+    // All request bodies still arriving; nobody checked their senders yet. The
+    // first part of each is free, so small packets never wait on large ones;
+    // HM_MAX_CONNECTIONS bounds those parts.
+    uploadBytes: 16 * 1024 ** 2,
+    uploadFreeBytes: 65536,
     active: 8,
     // Running OTLP exports. One can take a few hundred milliseconds (chunked,
     // see otlp.ts) and holds up to HM_MAX_OTLP_DECODED_BYTES inflated, so
@@ -344,6 +349,7 @@ export async function createStorageRuntime(
   >();
   let nextId = 0,
     queuedBytes = 0,
+    uploading = 0,
     active = 0,
     otlpActive = 0,
     authActive = 0,
@@ -371,8 +377,14 @@ export async function createStorageRuntime(
     const failure = otlpFailure(request.headers["content-type"], statusCode, code);
     return reply.code(statusCode).headers(failure.headers).send(failure.body);
   };
+  const uploadsFull = Object.assign(Error("storage_capacity"), { statusCode: 503 });
   // Requests the front itself refuses, such as a body over its limit.
   app.setErrorHandler((error, request, reply) => {
+    if (error === uploadsFull) {
+      rejected++;
+      reply.header("Retry-After", "1");
+      return refuse(request, reply, 503, "storage_capacity");
+    }
     const statusCode = (error as { statusCode?: number }).statusCode ?? 503;
     const client = statusCode >= 400 && statusCode < 500;
     refuse(
@@ -382,13 +394,52 @@ export async function createStorageRuntime(
       statusCode === 413 ? "body_limit" : client ? "invalid_request" : "storage_unavailable",
     );
   });
-  // Fastify closes the connection after refusing an oversized body. Closing
-  // while a reverse proxy still sends that body resets its connection, and the
-  // proxy may answer its client 502, which exporters retry, instead of this
-  // 413. So read and discard the rest first, but only for five seconds and
-  // 8 MiB (twice the largest body the proxy passes on), then close.
+  /** Refuses a body past its free part, by when it got there: oldest first. */
+  const uploads = new Set<() => void>();
+  app.addHook("preParsing", (_request, reply, payload, done) => {
+    let received = 0,
+      held = 0;
+    // Fastify's body reader listens for errors exactly while it keeps a body:
+    // not for a GET request, nor once it has refused the body itself (413).
+    const kept = () => payload.listenerCount("error") > 0;
+    const release = () => {
+      payload.off("data", count);
+      uploads.delete(refuseUpload);
+      uploading -= held;
+      held = 0;
+    };
+    const refuseUpload = () => {
+      release();
+      // The reader drops what it has and answers with this error.
+      if (kept()) payload.emit("error", uploadsFull);
+    };
+    const count = (chunk: Buffer) => {
+      if (!kept()) return release();
+      received += chunk.length;
+      if (received <= limits.uploadFreeBytes) return;
+      uploading += received - limits.uploadFreeBytes - held;
+      held = received - limits.uploadFreeBytes;
+      uploads.add(refuseUpload);
+      // The oldest go first, and never this one, which just made progress: a
+      // few stalled uploads cannot keep the others out.
+      for (const refuseOldest of uploads) {
+        if (uploading <= limits.uploadBytes) break;
+        if (refuseOldest !== refuseUpload) refuseOldest();
+      }
+    };
+    payload.on("data", count);
+    payload.once("end", release);
+    // Not the request's own close: once answered, an unfinished one has none.
+    reply.raw.once("close", release);
+    done(null, payload);
+  });
+  // Fastify closes the connection after refusing a body it has not read whole.
+  // Closing while a reverse proxy still sends that body resets its connection,
+  // and the proxy may answer its client 502, which exporters retry, instead of
+  // this 413 or 503. So read and discard the rest first, but only for five
+  // seconds and 8 MiB (twice the largest body the proxy passes on), then close.
   app.addHook("onSend", async (request, reply) => {
-    if (reply.statusCode !== 413) return;
+    if (reply.statusCode !== 413 && reply.statusCode !== 503) return;
     const { raw } = request;
     if (raw.complete || raw.destroyed) return;
     reply.removeHeader("connection");
@@ -861,6 +912,7 @@ export async function createStorageRuntime(
         active,
         pending: work.size,
         bytes: queuedBytes,
+        uploading,
         queuePeak,
         retainedQueuePeak,
         bytePeak,

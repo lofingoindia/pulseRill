@@ -320,6 +320,7 @@
   }
   .trace-summary > div {
     display: grid;
+    align-content: start;
     gap: 2px;
     min-width: 0;
     padding: 12px 18px;
@@ -347,6 +348,7 @@
   }
   .service-dots {
     display: flex;
+    flex-wrap: wrap;
     gap: 4px 12px;
     min-width: 0;
     overflow: hidden;
@@ -354,6 +356,8 @@
   .service-dots .service-chip {
     font-size: 13px;
     font-weight: 550;
+    overflow-wrap: anywhere;
+    white-space: normal;
   }
   .timeline-aside {
     display: flex;

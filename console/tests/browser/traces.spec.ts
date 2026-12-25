@@ -789,3 +789,64 @@ test("traces: partial traces, producer links and span links, stored or not", asy
     page.locator("tr", { has: page.getByText(partialTrace.slice(-8)) }),
   ).toContainText("partial");
 });
+
+test("traces: the summary names a few services in full and counts many", async ({
+  page,
+  monitor,
+}) => {
+  const now = Date.now() - 20000,
+    names = [
+      "api",
+      "notification-fulfilment-service",
+      "warehouse-replenishment-forecast-calculation-worker",
+      "zone-service",
+    ];
+  for (const [at, service] of names.entries()) {
+    const { token } = register(monitor, { service, type: "api" });
+    // The first trace has the first three services, the second all four.
+    for (const trace of at < 3 ? [1, 2] : [2])
+      await v2(monitor, token, service, [
+        {
+          traceId: traceId(trace),
+          spanId: spanId(at + 1),
+          ...(at ? { parentId: spanId(1) } : {}),
+          name: `GET /${service}`,
+          kind: "server",
+          start: now + at,
+          durationMs: 100,
+        },
+      ]);
+  }
+  await signIn(page);
+  const services = page.locator(".trace-summary .summary-services"),
+    chips = services.locator(".service-chip"),
+    legend = page.locator(".lane-legend li");
+  await page.goto(`/traces/${traceId(1)}?${scope}`);
+  await expect(chips).toHaveText(names.slice(0, 3));
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await shot(page, `trace-services-${width}`);
+    // No name runs over the next one or out of its cell.
+    await expect
+      .poll(() =>
+        chips.evaluateAll((chips) =>
+          chips
+            .filter((chip) => {
+              const text = document.createRange();
+              text.selectNodeContents(chip);
+              return (
+                text.getBoundingClientRect().right >
+                chip.getBoundingClientRect().right + 1
+              );
+            })
+            .map((chip) => chip.textContent),
+        ),
+      )
+      .toEqual([]);
+    await noHorizontalOverflow(page);
+  }
+  await page.goto(`/traces/${traceId(2)}?${scope}`);
+  await expect(services).toHaveText("4");
+  await expect(legend).toHaveText(names);
+  await shot(page, "trace-services-many-390");
+});

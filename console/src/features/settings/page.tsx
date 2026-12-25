@@ -37,7 +37,7 @@ const fields: Record<keyof Policy, Field> = {
   staleSeconds: {
     label: "Mark stale after",
     unit: "seconds",
-    hint: "A service with no new data for this long shows as No heartbeat.",
+    hint: "A service with no heartbeat for this long shows as No heartbeat. If nothing else arrives either, an incident opens three minutes later.",
   },
   failureObservations: {
     label: "Checks before failing",

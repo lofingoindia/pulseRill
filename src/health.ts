@@ -25,17 +25,44 @@ const rank: Record<HealthStatus, number> = {
   Degraded: 2,
   Down: 3,
 };
-/** Down and Degraded are one failure, Healthy and Idle one recovery. */
-const condition = (status: HealthStatus) =>
+/**
+ * Down and Degraded are one failure, Healthy and Idle one recovery. Unknown is
+ * silence, or packets that say nothing about health.
+ */
+const condition = (status: HealthStatus, reason?: string) =>
   status === "Unknown"
-    ? "unknown"
+    ? reason === "stopped_reporting"
+      ? "silent"
+      : "unknown"
     : rank[status] > rank.Unknown
       ? "failing"
       : "working";
+/**
+ * How many evaluations, 15 s apart, find a service silent before that is an
+ * incident. With the default freshness it is about five minutes after its last
+ * packet. Evaluations are counted, not time: while the collector is off, no
+ * source can report.
+ */
+const silentEvaluations = 12;
+/**
+ * When any instance last sent something. Traces do not count, they say nothing
+ * about health (#167), and neither does a time from before the clock was turned
+ * back.
+ */
+const lastPacket = (store: Store, service: Registration, now: number) =>
+  store.one<{ seen: number | null }>(
+    "SELECT MAX(last_seen) AS seen FROM instances WHERE app=? AND environment=? AND service=? AND boot<>? AND last_seen<=?",
+    service.app,
+    service.environment,
+    service.service,
+    traceBoot,
+    now + packetClockSkewMs,
+  )!.seen;
 export function serviceEvidence(
   store: Store,
   service: Registration,
   now = Date.now(),
+  seen = lastPacket(store, service, now),
 ) {
   const policy = store.policy(service).policy;
   // No packet dated later is accepted, so later data is from before the clock
@@ -78,7 +105,12 @@ export function serviceEvidence(
     : "Unknown";
   let reason =
     fresh.find((o) => o.status === status)?.reason ??
-    (enabled ? "telemetry_stale" : "source_disabled");
+    (!enabled
+      ? "source_disabled"
+      : // Without heartbeats, silence may only mean that nothing was measured.
+        observations.length && seen !== null && now - seen > freshnessMs
+        ? "stopped_reporting"
+        : "telemetry_stale");
   // Only a new heartbeat behind the status is new evidence of it: a healthy
   // instance must not confirm the failure of another one.
   let confirming = fresh.filter(
@@ -211,7 +243,8 @@ export function serviceEvidence(
       reason = "worker_idle";
     }
   }
-  // An instance disappearing does not prove it is down (it may have intentionally scaled in).
+  // An instance disappearing does not prove it is down (it may have
+  // intentionally scaled in); all of them being silent is "stopped_reporting".
   return {
     candidate: status,
     reason,
@@ -243,8 +276,17 @@ export function evaluateHealth(store: Store, now = Date.now()) {
   let changed = false;
   store.ensureStorage(false, 65536);
   store.transaction(() => {
+    const tick = Math.floor(now / 15000);
+    // How long ago the last evaluation was, in evaluations. More than one or
+    // two: the collector was off, or could not write.
+    const missed =
+      tick -
+      (store.one<{ tick: number | null }>(
+        "SELECT MAX(tick) AS tick FROM availability_ticks",
+      )!.tick ?? tick);
     for (const service of store.services()) {
-      const evidence = serviceEvidence(store, service, now),
+      const seen = lastPacket(store, service, now);
+      const evidence = serviceEvidence(store, service, now, seen),
         policy = store.policy(service).policy;
       const previous = store.one<State>(
         "SELECT * FROM service_state WHERE app=? AND environment=? AND service=?",
@@ -254,11 +296,21 @@ export function evaluateHealth(store: Store, now = Date.now()) {
       );
       const evaluated = previous?.evaluated ?? 0,
         newEvidence = evidence.evidenceId > evaluated;
-      const observed = condition(evidence.candidate);
-      const streak =
-        previous && condition(previous.candidate) === observed
-          ? previous.streak + Number(newEvidence)
-          : 1;
+      const observed = condition(evidence.candidate, evidence.reason);
+      // The time between two reports of the source, in evaluations.
+      const cadence = Math.ceil(evidence.freshnessMs / 30000);
+      let streak = 1;
+      // What it sent while the collector was off is lost, so it gets the time
+      // to report again.
+      if (observed === "silent" && missed > cadence) streak = -cadence;
+      else if (
+        previous &&
+        condition(previous.candidate, previous.reason) === observed
+      )
+        // Without evidence, each evaluation counts that finds none.
+        streak =
+          previous.streak +
+          Number(newEvidence || evidence.candidate === "Unknown");
       let status = previous?.status ?? "Unknown";
       const confirmed =
         observed === "failing"
@@ -271,7 +323,7 @@ export function evaluateHealth(store: Store, now = Date.now()) {
         condition(status) !== observed ||
         rank[evidence.candidate] > rank[status] ||
         (newEvidence && previous?.candidate === evidence.candidate);
-      if (observed === "unknown") status = "Unknown";
+      if (evidence.candidate === "Unknown") status = "Unknown";
       else if (confirmed && settled) status = evidence.candidate;
       if (status !== previous?.status) changed = true;
       const changedAt = status === previous?.status ? previous.changed : now;
@@ -293,14 +345,34 @@ export function evaluateHealth(store: Store, now = Date.now()) {
         service.environment,
         service.service,
       );
+      // What stopped more than a day ago is no news: it was dead before an
+      // update to this rule, or was stopped while the collector was off. A slow
+      // source can take up to four cadences to get here.
+      const stopped =
+        observed === "silent" &&
+        streak >= silentEvaluations &&
+        now - seen! <= 86400000 + 2 * evidence.freshnessMs;
+      // An incident about silence alone does not wait for a second heartbeat
+      // that comes with the next run of a job: three minutes of Healthy or Idle
+      // end it too. So do other packets, once a cadence passed without a
+      // heartbeat: a source that is back but failing says so by then.
+      const back =
+        incident?.status === "Unknown" &&
+        (observed === "working"
+          ? now - changedAt >= silentEvaluations * 15000
+          : observed === "unknown" &&
+            seen !== null &&
+            now - seen <= evidence.freshnessMs &&
+            streak > Math.min(cadence, silentEvaluations));
       // Nothing can recover a disabled source: its incident ends, and history
       // says why instead of claiming a recovery.
       const closing = !store.sourcePolicy(service).policy.enabled
         ? "source_disabled"
-        : observed === "working" && streak >= policy.recoveryObservations
+        : back ||
+            (observed === "working" && streak >= policy.recoveryObservations)
           ? "resolved"
           : undefined;
-      if (status === "Down" || status === "Degraded") {
+      if (status === "Down" || status === "Degraded" || stopped) {
         if (!incident) {
           const id = Number(
             store.run(
@@ -330,11 +402,17 @@ export function evaluateHealth(store: Store, now = Date.now()) {
           // While it recovers, the status is still the failure's and the
           // evidence is not: the incident keeps the cause it had.
           evidence.candidate === status &&
-          (incident.status !== status || incident.reason !== evidence.reason)
+          (incident.reason !== evidence.reason ||
+            (!stopped && incident.status !== status))
         ) {
+          // A failing service that stops reporting keeps the status it had. For
+          // a Degraded one that is worse, a Down one was announced as such.
+          const worse = stopped
+            ? incident.status === "Degraded"
+            : rank[status] > rank[incident.status];
           store.run(
             "UPDATE incidents SET status=?,reason=?,updated=? WHERE id=?",
-            status,
+            stopped ? incident.status : status,
             evidence.reason,
             now,
             incident.id,
@@ -343,9 +421,9 @@ export function evaluateHealth(store: Store, now = Date.now()) {
             "INSERT INTO incident_events(incident,at,code) VALUES(?,?,?)",
             incident.id,
             now,
-            rank[status] > rank[incident.status] ? "escalated" : "updated",
+            stopped ? "stopped_reporting" : worse ? "escalated" : "updated",
           );
-          if (rank[status] > rank[incident.status] && policy.alertsEnabled)
+          if (worse && policy.alertsEnabled)
             store.run(
               "INSERT OR IGNORE INTO alerts(incident,event,due) VALUES(?,'escalated',?)",
               incident.id,
@@ -375,7 +453,6 @@ export function evaluateHealth(store: Store, now = Date.now()) {
         changed = true;
       }
       // Occupancy samples at a fixed 15s evaluator cadence; missing time is not converted to uptime.
-      const tick = Math.floor(now / 15000);
       const sampled = store.run(
         "INSERT INTO availability_ticks VALUES(?,?,?,?) ON CONFLICT(app,environment,service) DO UPDATE SET tick=excluded.tick WHERE tick<excluded.tick",
         service.app,

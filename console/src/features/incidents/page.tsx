@@ -112,7 +112,7 @@ function IncidentList() {
             ? rows.length
               ? `${rows.length} open${acknowledged ? `, ${acknowledged} acknowledged` : ""}. Incidents resolve automatically when the service recovers.`
               : "Nothing needs attention right now."
-            : "Incidents open when a service is down or degraded for consecutive checks."
+            : "Incidents open when a service is down or degraded for consecutive checks, or stops reporting."
         }
       />
       <SectionNavigation
@@ -204,9 +204,9 @@ function IncidentList() {
                 </span>
                 <strong className="empty-title">No open incidents</strong>
                 <p>
-                  Every service in this scope is reporting without sustained
-                  failures. A service that stops reporting shows as No
-                  heartbeat.
+                  No service in this scope has a sustained failure. One that
+                  stops reporting shows as No heartbeat, and an incident opens
+                  after about five minutes.
                 </p>
                 <button
                   className="button secondary"
@@ -246,6 +246,13 @@ function IncidentList() {
           Acknowledging records that someone is looking; it does not change
           health or close the incident.
         </p>
+        <p>
+          An incident also opens when every instance of a service stops
+          reporting for about five minutes. The service may have crashed, or it
+          cannot reach the collector. For a job that runs once an hour or once a
+          day, set the expected cadence in its service settings, so the time
+          between two runs is not taken for an outage.
+        </p>
       </EvidenceNote>
     </div>
   );
@@ -253,6 +260,7 @@ function IncidentList() {
 
 const timelineTone: Record<string, string> = {
   opened: "down",
+  stopped_reporting: "down",
   resolved: "healthy",
   recovered: "healthy",
   acknowledged: "info",

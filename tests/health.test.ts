@@ -6,7 +6,10 @@ import { evaluateHealth } from "../src/health.js";
 import type { Incident, State } from "../src/store.js";
 import type { HealthStatus } from "../src/protocol.js";
 
-/** The `api` source on a simulated clock: `tick` moves it 15 s, one evaluation. */
+/**
+ * The `api` source on a simulated clock: `tick` evaluates once and moves the
+ * clock on, by the 15 s between two evaluations unless told otherwise.
+ */
 function simulate(env: NodeJS.ProcessEnv = {}) {
   const f = fixture({ NODE_ENV: "test", ...env }),
     { store } = f;
@@ -35,9 +38,13 @@ function simulate(env: NodeJS.ProcessEnv = {}) {
       f.credential,
       clock.now,
     );
-  const tick = () => {
+  const tick = (ms = 15000) => {
     evaluateHealth(store, clock.now);
-    clock.now += 15000;
+    clock.now += ms;
+  };
+  /** `minutes` in which nothing arrives. */
+  const quiet = (minutes: number) => {
+    for (let i = 0; i < minutes * 4; i++) tick();
   };
   return {
     f,
@@ -45,6 +52,27 @@ function simulate(env: NodeJS.ProcessEnv = {}) {
     packet,
     beat,
     tick,
+    quiet,
+    /** `minutes` with a heartbeat of each instance in every one. */
+    alive(
+      minutes: number,
+      instances = ["node-1"],
+      status: HealthStatus = "Healthy",
+      reason = "process_alive",
+    ) {
+      for (let i = 0; i < minutes; i++) {
+        for (const instance of instances) beat(status, reason, instance);
+        quiet(1);
+      }
+    },
+    /** How often the source is registered to report. */
+    cadence: (seconds: number) =>
+      store.run(
+        "UPDATE services SET config=json_set(config,'$.expectedCadenceSeconds',?)",
+        seconds,
+      ),
+    enable: (enabled: boolean) =>
+      store.run("UPDATE services SET policy=?", JSON.stringify({ enabled })),
     /** One metrics packet with HTTP requests of `node-1`, `errors` of them failed. */
     requests: (value: number, errors: number, duration?: number[]) =>
       store.ingestMetrics(
@@ -256,12 +284,10 @@ test("an instance that recovers leaves no new evidence for the one still failing
 
 test("disabling a source ends its incident without calling it a recovery, and re-enabling starts afresh", () => {
   const s = simulate();
-  const enable = (enabled: boolean) =>
-    s.f.store.run("UPDATE services SET policy=?", JSON.stringify({ enabled }));
   try {
     for (let i = 0; i < 3; i++) s.observe("Down", "unavailable");
     assert.equal(s.incidents()[0].resolved, null);
-    enable(false);
+    s.enable(false);
     s.tick();
     const [incident] = s.incidents();
     assert.ok(incident.resolved);
@@ -271,7 +297,7 @@ test("disabling a source ends its incident without calling it a recovery, and re
     const { status, reason } = s.state();
     assert.deepEqual([status, reason], ["Unknown", "source_disabled"]);
     s.tick();
-    enable(true);
+    s.enable(true);
     // Its last Down heartbeat is still fresh, but the failure must confirm itself again.
     s.tick();
     s.observe("Down", "unavailable");
@@ -367,6 +393,294 @@ test("a small service whose requests all fail opens one incident, and closes it 
     for (let i = 0; i < 10; i++) minute(0);
     assert.deepEqual(s.events(), ["opened", "resolved"]);
     assert.equal(s.state().status, "Healthy");
+  } finally {
+    s.f.destroy();
+  }
+});
+
+const nodes = ["node-1", "node-2", "node-3", "node-4", "node-5"];
+
+test("a service whose every instance stops reporting opens one incident about five minutes later", () => {
+  const s = simulate();
+  try {
+    s.alive(2, nodes);
+    const last = s.clock.now - 60000;
+    s.quiet(30);
+    const [incident] = s.incidents();
+    assert.deepEqual([incident.status, incident.reason], ["Unknown", "stopped_reporting"]);
+    const after = (incident.opened - last) / 1000;
+    assert.ok(after >= 270 && after <= 300, `${after} s after the last heartbeat`);
+    assert.deepEqual([s.state().status, s.state().reason], ["Unknown", "stopped_reporting"]);
+    assert.deepEqual(s.events(), ["opened"]);
+    // Back: Healthy at once, resolved by the second healthy heartbeat.
+    s.alive(1);
+    assert.equal(s.state().status, "Healthy");
+    assert.deepEqual(s.events(), ["opened"]);
+    s.alive(1);
+    assert.deepEqual(s.events(), ["opened", "resolved"]);
+    assert.deepEqual(s.alerts(), ["opened", "resolved"]);
+  } finally {
+    s.f.destroy();
+  }
+});
+
+test("a service that starts, reports once and dies again every six minutes is one incident", () => {
+  const s = simulate();
+  try {
+    for (let i = 0; i < 5; i++) {
+      s.beat("Healthy", "process_alive");
+      s.quiet(6);
+    }
+    assert.deepEqual(s.events(), ["opened"]);
+  } finally {
+    s.f.destroy();
+  }
+});
+
+for (const [name, run] of Object.entries<(s: ReturnType<typeof simulate>) => void>({
+  "one of three instances stops": (s) => {
+    s.alive(2, nodes.slice(0, 3));
+    s.alive(10, nodes.slice(1, 3));
+  },
+  "it is scaled in from five instances to one": (s) => {
+    s.alive(2, nodes);
+    s.alive(10);
+  },
+  "a rolling deploy gives every instance a new name": (s) => {
+    for (let i = 0; i < 4; i++) s.alive(3, nodes.slice(i, i + 2));
+  },
+  "its one instance restarts within 90 seconds": (s) => {
+    s.alive(2);
+    s.quiet(1.5);
+    s.alive(10);
+  },
+  "the collector is off for ten minutes": (s) => {
+    s.alive(2);
+    s.clock.now += 600000;
+    s.quiet(1); // Until the next heartbeat.
+    s.alive(10);
+  },
+  "it never reported": (s) => s.quiet(10),
+  "it is stopped after its source was suspended": (s) => {
+    s.alive(2);
+    s.enable(false);
+    s.quiet(10);
+  },
+  "it never sent a heartbeat, and no request comes for a while": (s) => {
+    s.clock.now += 30000;
+    s.requests(1, 0);
+    s.quiet(10);
+  },
+  "its heartbeats stop but not its metrics": (s) => {
+    s.clock.now += 30000;
+    s.alive(1);
+    for (let i = 0; i < 10; i++) {
+      s.requests(1, 0);
+      s.quiet(1);
+    }
+  },
+}))
+  test(`a service opens no incident for silence when ${name}`, () => {
+    const s = simulate();
+    try {
+      run(s);
+      assert.deepEqual(s.incidents(), []);
+    } finally {
+      s.f.destroy();
+    }
+  });
+
+test("a silent service that comes back failing turns its incident into that failure", () => {
+  const s = simulate();
+  try {
+    s.clock.now += 30000;
+    s.alive(2);
+    s.quiet(10);
+    // Its first metrics arrive before its first heartbeat.
+    s.requests(1, 1);
+    s.quiet(0.75);
+    s.alive(4, ["node-1"], "Down", "unavailable");
+    const [incident, ...more] = s.incidents();
+    assert.deepEqual([incident.status, incident.reason], ["Down", "unavailable"]);
+    assert.deepEqual(more, []);
+    s.alive(2);
+    assert.deepEqual(s.events(), ["opened", "escalated", "resolved"]);
+    assert.deepEqual(s.alerts(), ["opened", "escalated", "resolved"]);
+  } finally {
+    s.f.destroy();
+  }
+});
+
+test("a failing service that stops reporting has this added to its open incident", () => {
+  // Only for a Degraded service is it worse than what the receiver knows.
+  for (const [status, alerts] of [
+    ["Degraded", ["opened", "escalated"]],
+    ["Down", ["opened"]],
+  ] as const) {
+    const s = simulate();
+    try {
+      s.alive(3, ["node-1"], status, "unavailable");
+      s.quiet(10);
+      const [silent] = s.incidents();
+      assert.deepEqual([silent.status, silent.reason], [status, "stopped_reporting"]);
+      assert.equal(s.state().status, "Unknown");
+      assert.deepEqual(s.events(), ["opened", "stopped_reporting"]);
+      assert.deepEqual(s.alerts(), alerts);
+      s.alive(3, ["node-1"], status, "unavailable");
+      const [back] = s.incidents();
+      assert.deepEqual([back.status, back.reason], [status, "unavailable"]);
+      s.alive(2);
+      assert.deepEqual(s.events(), ["opened", "stopped_reporting", "updated", "resolved"]);
+      assert.equal(s.incidents().length, 1);
+    } finally {
+      s.f.destroy();
+    }
+  }
+});
+
+test("without heartbeats, new packets end an incident for silence, but traces do not", () => {
+  const s = simulate();
+  try {
+    s.clock.now += 30000;
+    s.alive(1); // The only heartbeat it ever sends.
+    s.requests(1, 0);
+    s.quiet(10);
+    assert.deepEqual(s.events(), ["opened"]);
+    s.f.store.ingestTraces(
+      {
+        ...s.packet("node-1"),
+        version: 2,
+        resource: { attributes: {} },
+        spans: [
+          {
+            traceId: randomUUID().replaceAll("-", ""),
+            spanId: "00f067aa0ba902b7",
+            name: "op",
+            kind: "internal",
+            start: s.clock.now - 10,
+            durationMs: 1,
+          },
+        ],
+      },
+      s.f.credential,
+      s.clock.now,
+    );
+    s.quiet(2);
+    assert.deepEqual(s.events(), ["opened"]);
+    s.requests(1, 0);
+    s.quiet(1.5);
+    assert.deepEqual(s.events(), ["opened", "resolved"]);
+  } finally {
+    s.f.destroy();
+  }
+});
+
+test("a source that reports Unknown is back, too, when it reports again", () => {
+  const s = simulate();
+  try {
+    s.alive(2, ["node-1"], "Unknown", "not_configured");
+    s.quiet(6);
+    assert.deepEqual(s.events(), ["opened"]);
+    s.alive(2, ["node-1"], "Unknown", "not_configured");
+    assert.deepEqual(s.events(), ["opened", "resolved"]);
+  } finally {
+    s.f.destroy();
+  }
+});
+
+test("a daily job with its cadence set may miss one run, and its next heartbeat ends the incident", () => {
+  const s = simulate();
+  // One heartbeat a run; between the runs one evaluation an hour is enough.
+  const day = (runs: boolean) => {
+    if (runs) s.beat("Healthy", "process_alive");
+    for (let i = 0; i < 24; i++) s.tick(3600000);
+  };
+  try {
+    s.cadence(86400);
+    for (let i = 0; i < 3; i++) day(true);
+    day(false);
+    assert.deepEqual(s.incidents(), []);
+    s.quiet(4);
+    assert.deepEqual(s.events(), ["opened"]);
+    s.beat("Healthy", "process_alive");
+    s.quiet(4);
+    assert.deepEqual(s.events(), ["opened", "resolved"]);
+  } finally {
+    s.f.destroy();
+  }
+});
+
+test("after the collector was off, a slow source gets the time to send its next report", () => {
+  for (const alive of [true, false]) {
+    const s = simulate();
+    try {
+      s.cadence(3600);
+      s.beat("Healthy", "process_alive");
+      s.tick();
+      // The reports of three hours are lost; the next is due in 50 minutes.
+      s.clock.now += 3 * 3600000;
+      s.quiet(50);
+      assert.deepEqual(s.incidents(), []);
+      if (alive) s.beat("Healthy", "process_alive");
+      s.quiet(14);
+      assert.deepEqual(s.events(), alive ? [] : ["opened"]);
+    } finally {
+      s.f.destroy();
+    }
+  }
+});
+
+test("a service that stopped more than a day ago opens no incident, as after an update", () => {
+  for (const [hours, events] of [
+    [23, ["opened"]],
+    [25, []],
+  ] as const) {
+    const s = simulate();
+    try {
+      s.alive(2);
+      s.clock.now += hours * 3600000;
+      // What the version before the rule leaves of a silent service.
+      s.f.store.run(
+        "UPDATE service_state SET status='Unknown',candidate='Unknown',reason='telemetry_stale',streak=1",
+      );
+      s.quiet(10);
+      assert.deepEqual(s.events(), events, `${hours} hours`);
+      // Once it reports again, its next silence is news.
+      s.alive(2);
+      s.quiet(6);
+      assert.equal(s.incidents().at(-1)!.resolved, null);
+      assert.equal(s.incidents().length, events.length + 1);
+    } finally {
+      s.f.destroy();
+    }
+  }
+});
+
+test("a source enabled again gets the time to start before its silence counts", () => {
+  const s = simulate();
+  try {
+    s.alive(2);
+    s.enable(false);
+    s.quiet(20);
+    s.enable(true);
+    s.quiet(2.5);
+    assert.deepEqual(s.incidents(), []);
+    s.quiet(1);
+    assert.deepEqual(s.events(), ["opened"]);
+  } finally {
+    s.f.destroy();
+  }
+});
+
+test("silence is noticed after the clock was turned back", () => {
+  const s = simulate();
+  try {
+    s.alive(2, nodes);
+    s.clock.now -= 3600000;
+    s.alive(2);
+    assert.deepEqual(s.incidents(), []);
+    s.quiet(6); // The other instances were last seen in an hour.
+    assert.deepEqual(s.events(), ["opened"]);
   } finally {
     s.f.destroy();
   }

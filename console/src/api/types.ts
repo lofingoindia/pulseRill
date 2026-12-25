@@ -71,6 +71,8 @@ export type Service = Registration & {
     errorRate: number | null;
     p95: number | null;
     samples: number;
+    /** Requests, errors and latency are counted from its OTLP server spans. */
+    fromTraces: boolean;
     backlog: number | null;
     oldestDueSeconds: number | null;
   };

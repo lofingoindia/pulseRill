@@ -7,6 +7,7 @@ import {
   selectOption,
 } from "./fixtures.js";
 import AxeBuilder from "@axe-core/playwright";
+import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
@@ -314,4 +315,81 @@ test("Service traces show the end of their ids, which tells traces of one second
       await audit(page);
     }
   }
+});
+
+test("Service details: a service that only sends traces shows where its numbers and status come from", async ({
+  page,
+  monitor,
+}) => {
+  const { token } = register(monitor, {
+    service: "orders",
+    type: "api",
+    metricNames: ["http.requests", "http.errors", "http.duration"],
+  });
+  const now = Date.now();
+  const span = (status: number) => ({
+    traceId: randomBytes(16).toString("hex"),
+    spanId: randomBytes(8).toString("hex"),
+    name: "GET /orders/{id}",
+    kind: 2, // SERVER
+    startTimeUnixNano: `${now - 40}000000`,
+    endTimeUnixNano: `${now - 5}000000`,
+    attributes: [
+      { key: "http.request.method", value: { stringValue: "GET" } },
+      { key: "http.response.status_code", value: { intValue: status } },
+    ],
+  });
+  const sent = await fetch(monitor.origin + "/v1/traces", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + token,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      resourceSpans: [
+        {
+          resource: {
+            attributes: [
+              { key: "service.name", value: { stringValue: "orders" } },
+            ],
+          },
+          scopeSpans: [{ spans: [200, 200, 200, 500].map(span) }],
+        },
+      ],
+    }),
+  });
+  expect(await sent.json()).toEqual({});
+  monitor.evaluate();
+  await signIn(page);
+  await page.setViewportSize({ width: 1536, height: 1024 });
+  await page.goto("/services/orders?app=restaurant&environment=production");
+  const header = page.locator(".service-header");
+  await expect(header.getByText("Healthy", { exact: true })).toBeVisible();
+  await expect(
+    header.getByText("Receiving traces", { exact: true }),
+  ).toBeVisible();
+  await expect(header.getByText("Requests arriving")).toBeVisible();
+  const stats = page.locator(".stats-strip");
+  await expect(stats).toContainText("Traces, no heartbeat");
+  await expect(stats).toContainText("1 of 4 traced requests");
+  await expect(page.locator(".evidence-list")).toContainText(
+    "Serving requests",
+  );
+  await expect(page.getByRole("img", { name: /^http.requests/ })).toBeVisible();
+  await page.getByText("How health is decided", { exact: true }).click();
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    for (const [name, width, height] of [
+      ["desktop", 1536, 1024],
+      ["mobile", 390, 844],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await capture(page, `service-detail-traces-${colorScheme}-${name}`);
+      await audit(page);
+    }
+  }
+  await page.goto("/integrations?app=restaurant&environment=production");
+  await expect(
+    page.getByText("Receiving traces", { exact: true }),
+  ).toBeVisible();
 });

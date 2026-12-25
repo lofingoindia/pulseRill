@@ -169,6 +169,10 @@ const service = registrationSchema
       errorRate: nullable,
       p95: nullable,
       samples: number,
+      fromTraces: z.boolean().meta({
+        description:
+          "True when requests, errors, timeouts and p95 are counted from the server spans received over OTLP and not from metrics the service sends itself. Sampling lowers these counts.",
+      }),
       backlog: nullable,
       oldestDueSeconds: nullable,
     }),

@@ -8,16 +8,92 @@
 import { existsSync, statSync, statfsSync } from "node:fs";
 import type { Store } from "./store.js";
 import {
+  buckets,
   engineFilterValues,
   labelKeys,
+  labelsSchema,
   spanFromV1,
   type Attributes,
   type InternalEvent,
   type InternalLink,
   type InternalSpan,
+  type Metric,
+  type MetricName,
   type Span,
 } from "./protocol.js";
+import type { Labels } from "../sdk/types.js";
 import { ExpectedError } from "./expected-error.js";
+
+const methods = new Set<unknown>(labelsSchema.shape.method.unwrap().options);
+/**
+ * The request a server span stands for, by the rules the SDK counts requests
+ * with: a 5xx answer or a failed span is an error, a 4xx answer is not.
+ */
+export function spanRequest(span: InternalSpan, now: number) {
+  const method = span.attributes["http.request.method"],
+    // Some proxies send the status as text.
+    status = Number(span.attributes["http.response.status_code"]);
+  return {
+    // It ended before its span arrived, whatever the sender's clock says.
+    end: Math.min(Math.floor(span.start + span.durationMs), now),
+    durationMs: span.durationMs,
+    labels: (methods.has(method) ? { method } : {}) as Labels,
+    outcome:
+      status === 504
+        ? "timeout"
+        : status >= 500
+          ? "server_error"
+          : status >= 400
+            ? "client_error"
+            : span.status.code === "error"
+              ? "server_error"
+              : "success",
+  } as const;
+}
+/**
+ * The HTTP metrics of these requests, named and labelled like the SDK's but
+ * without a route, which would cost several series each. One metrics packet's
+ * times and entries for each minute in which a request ended.
+ */
+export function requestMetrics(requests: ReturnType<typeof spanRequest>[]) {
+  const minutes = new Map<
+    number,
+    { start: number; end: number; metrics: Map<string, Metric> }
+  >();
+  for (const { end, durationMs, labels, outcome } of requests) {
+    const start = Math.floor(end / 60000) * 60000;
+    let minute = minutes.get(start);
+    if (!minute)
+      minutes.set(start, (minute = { start, end, metrics: new Map() }));
+    minute.end = Math.max(minute.end, end);
+    const { metrics } = minute;
+    const entry = (name: MetricName, extra: Labels = {}) => {
+      const key = `${name} ${labels.method} ${extra.outcome}`;
+      let found = metrics.get(key);
+      if (!found)
+        metrics.set(key, (found = { name, labels: { ...labels, ...extra } }));
+      return found;
+    };
+    const count = (name: MetricName, extra?: Labels) => {
+      const counter = entry(name, extra);
+      counter.value = (counter.value ?? 0) + 1;
+    };
+    count("http.requests", { outcome });
+    if (outcome === "server_error" || outcome === "timeout")
+      count("http.errors");
+    if (outcome === "timeout") count("http.timeouts");
+    const duration = entry("http.duration"),
+      slot = buckets.findIndex((bound) => durationMs <= bound);
+    duration.count = (duration.count ?? 0) + 1;
+    duration.sum = (duration.sum ?? 0) + durationMs;
+    duration.buckets ??= Array<number>(buckets.length + 1).fill(0);
+    duration.buckets[slot < 0 ? buckets.length : slot]++;
+  }
+  return [...minutes.values()].map(({ metrics, ...times }) => ({
+    ...times,
+    metrics: [...metrics.values()],
+  }));
+}
 
 /** One bit per value of every closed span filter, so a trace list filter on
  * any of them reads only the summary row. v1 vocabulary (the stored `kind`,

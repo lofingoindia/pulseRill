@@ -28,7 +28,9 @@ import {
   otelView,
   parentsFirst,
   readSummary,
+  requestMetrics,
   spanBytesSql,
+  spanRequest,
   summarize,
   summaryBackfillEstimate,
   summaryBackfillNeed,
@@ -327,6 +329,12 @@ const otlpSourceKey = (source: Scope & { service: string }) =>
  * never listed by health (see admitTraceInstance).
  */
 export const traceBoot = "traces";
+/**
+ * The instance under which `rollups` keeps the requests counted from OTLP
+ * server spans: one for the whole service, so they cost a few series however
+ * many instances send spans. No sender has it, an instance id is not empty.
+ */
+export const spanInstance = "";
 /** Stored columns of a v1 span: the v1 columns as before; v2 columns empty
  * (its OpenTelemetry view is derived on read with spanFromV1). */
 function v1Columns(span: Span) {
@@ -472,6 +480,8 @@ export class Store {
     string,
     { at: number; spans: number; traces: number }
   >();
+  /** When countRequests last warned, by service. */
+  private readonly uncountedWarnings = new Map<string, number>();
   /** Receives the rate-limited quota drop warning (the server's logger). */
   warn: (fields: object, message: string) => void = () => {};
   private maintenanceCursor = 0;
@@ -1566,7 +1576,7 @@ export class Store {
     return { service, sourcePolicy };
   }
   /** One batch and its points against the global and per-app per-minute budgets. */
-  private chargeIngest(app: string, points: number, now: number) {
+  private chargeIngest(app: string, points: number, now: number, batches = 1) {
     const bucket = Math.floor(now / 60000) * 60000;
     const budget = this.ingestionBudget();
     for (const [key, batchLimit, pointLimit] of [
@@ -1585,14 +1595,15 @@ export class Store {
         bucket,
       );
       if (
-        (quota?.batches ?? 0) >= batchLimit ||
+        (quota?.batches ?? 0) + batches > batchLimit ||
         (quota?.points ?? 0) + points > pointLimit
       )
         throw new MonitorError(429, "ingest_quota");
       this.run(
-        "INSERT INTO ingest_quota VALUES(?,?,1,?) ON CONFLICT(app,bucket) DO UPDATE SET batches=batches+1,points=points+excluded.points",
+        "INSERT INTO ingest_quota VALUES(?,?,?,?) ON CONFLICT(app,bucket) DO UPDATE SET batches=batches+excluded.batches,points=points+excluded.points",
         key,
         bucket,
+        batches,
         points,
       );
     }
@@ -1603,6 +1614,7 @@ export class Store {
     sourcePolicy: SourcePolicy,
     points: number,
     now: number,
+    batches = 1,
   ) {
     if (points > sourcePolicy.maxPointsPerMinute)
       throw new MonitorError(413, "batch_limit");
@@ -1615,16 +1627,17 @@ export class Store {
       bucket,
     );
     if (
-      (quota?.batches ?? 0) >= sourcePolicy.maxBatchesPerMinute ||
+      (quota?.batches ?? 0) + batches > sourcePolicy.maxBatchesPerMinute ||
       (quota?.points ?? 0) + points > sourcePolicy.maxPointsPerMinute
     )
       throw new MonitorError(429, "source_ingest_quota");
     this.run(
-      "INSERT INTO source_ingest_quota VALUES(?,?,?,?,1,?) ON CONFLICT(app,environment,service,bucket) DO UPDATE SET batches=batches+1,points=points+excluded.points",
+      "INSERT INTO source_ingest_quota VALUES(?,?,?,?,?,?) ON CONFLICT(app,environment,service,bucket) DO UPDATE SET batches=batches+excluded.batches,points=points+excluded.points",
       source.app,
       source.environment,
       source.service,
       bucket,
+      batches,
       points,
     );
   }
@@ -1899,11 +1912,27 @@ export class Store {
     );
     return { duplicate: false, service, sourcePolicy, result: null };
   }
-  ingestMetrics(batch: MetricsBatch, credential: Credential, now = Date.now()) {
-    if (batch.metrics.length > this.config.maxBatchMetrics)
+  /**
+   * One metrics packet, or (with `admitted`) the requests counted from the
+   * spans of an admitted trace packet: those have no receipt of their own and
+   * cost their points, but no second batch.
+   */
+  ingestMetrics(
+    batch: MetricsBatch,
+    credential: Credential,
+    now = Date.now(),
+    admitted?: ReturnType<Store["receipt"]>,
+  ) {
+    if (!admitted && batch.metrics.length > this.config.maxBatchMetrics)
       throw new MonitorError(413, "batch_limit");
     return this.transaction(() => {
-      const receipt = this.receipt(batch, "metrics", batch, credential, now);
+      const receipt =
+        admitted ?? this.receipt(batch, "metrics", batch, credential, now);
+      if (admitted) {
+        const points = batch.metrics.length;
+        this.chargeIngest(batch.app, points, now, 0);
+        this.chargeSource(batch, receipt.sourcePolicy, points, now, 0);
+      }
       // Entries dropped one by one (see below) are reported in the ack.
       const rejected = {
         rejectedMetrics: 0,
@@ -2125,8 +2154,8 @@ export class Store {
           storageChanges.set(key, current);
         }
       }
-      // receipt() charged every entry to the point budgets; a dropped entry
-      // stores nothing, so it is refunded in the same transaction.
+      // Every entry was charged to the point budgets; a dropped entry stores
+      // nothing, so it is refunded in the same transaction.
       if (rejected.rejectedMetrics) {
         const bucket = Math.floor(now / 60000) * 60000;
         this.run(
@@ -2412,6 +2441,8 @@ export class Store {
       // Spans this packet stored: a later cut in the packet that deletes one
       // takes back its quota charge.
       const inserted = new Set<string>();
+      // OTLP: the requests of the server spans this packet stored.
+      const requests: ReturnType<typeof spanRequest>[] = [];
       // OTLP: spans of this request (an earlier chunk included) that a cut
       // deleted. The request has not been answered yet, so they are reported
       // as trace_cycle_or_depth rejects instead of as stored.
@@ -2916,11 +2947,17 @@ export class Store {
           inserted.add(span.traceId + "/" + span.spanId);
         }
         state.stored++;
-        const stored =
-          batch.version === 1
-            ? v1Columns(span as Span)
-            : v2Columns(normalizeSpanV2(span as SpanV2), (resource ??=
-                this.spanResource(batch, now)));
+        let stored: ReturnType<typeof v1Columns | typeof v2Columns>;
+        if (batch.version === 1) stored = v1Columns(span as Span);
+        else {
+          const normalized = normalizeSpanV2(span as SpanV2);
+          stored = v2Columns(
+            normalized,
+            (resource ??= this.spanResource(batch, now)),
+          );
+          if (otlp && normalized.kind === "server")
+            requests.push(spanRequest(normalized, now));
+        }
         storageBytes += this.one<{ bytes: number }>(
           `INSERT INTO spans(app,environment,service,instance,trace,id,parent,link,name,kind,start,duration,error,attributes,received,boundary,capture_reason,producer,job,otel_kind,status_code,status_message,trace_state,otel_attributes,events,links,dropped_attributes,dropped_events,dropped_links,resource) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ${spanBytesSql} AS bytes`,
           batch.app,
@@ -3122,6 +3159,8 @@ export class Store {
       }
       if (refused.size)
         this.refuseTraces(scopeKey, refused, now + maxSpanAge, now);
+      if (requests.length && !this.countsRequests(batch, now))
+        this.countRequests(batch, requests, credential, receipt, now);
       // The request's own record changes only once nothing can roll back.
       if (otlp) {
         for (const key of inserted) otlp.request.inserted.add(key);
@@ -3161,6 +3200,81 @@ export class Store {
     );
     request.charged.add(otlpAppKey(group)).add(otlpSourceKey(group));
     return result;
+  }
+  /**
+   * Whether the service sent http.requests of its own within activeSeriesMs,
+   * as the PulseRill SDK does. Its spans are then the same requests again.
+   */
+  private countsRequests(source: Scope & { service: string }, now: number) {
+    const hour = Math.floor(now / 3600000) * 3600000;
+    return !!this.one(
+      "SELECT 1 FROM rollups WHERE app=? AND environment=? AND service=? AND metric='http.requests' AND resolution=3600000 AND bucket IN (?,?) AND instance<>? AND received BETWEEN ? AND ? LIMIT 1",
+      source.app,
+      source.environment,
+      source.service,
+      hour,
+      hour - 3600000,
+      spanInstance,
+      now - activeSeriesMs,
+      now,
+    );
+  }
+  /**
+   * Adds the requests of stored server spans to the service's HTTP metrics,
+   * within the same quotas and series ceilings as sent ones. The spans stay
+   * stored when one of these refuses the numbers. Health may then miss errors,
+   * so it warns, at most once an hour per service.
+   */
+  private countRequests(
+    { app, environment, service }: Scope & { service: string },
+    requests: ReturnType<typeof spanRequest>[],
+    credential: Credential,
+    receipt: ReturnType<Store["receipt"]>,
+    now: number,
+  ) {
+    for (const minute of requestMetrics(requests)) {
+      let refused: string | undefined;
+      try {
+        [refused] = Object.keys(
+          this.ingestMetrics(
+            {
+              version: 1,
+              app,
+              environment,
+              service,
+              instance: spanInstance,
+              boot: traceBoot,
+              sequence: 1,
+              ...minute,
+            },
+            credential,
+            now,
+            receipt,
+          ).rejectReasons,
+        );
+      } catch (error) {
+        if (
+          !(error instanceof MonitorError) ||
+          !["ingest_quota", "source_ingest_quota", "batch_limit"].includes(
+            error.code,
+          )
+        )
+          throw error;
+        refused = error.code;
+      }
+      if (!refused) continue;
+      const key = JSON.stringify([app, environment, service]),
+        reason = refused;
+      this.withTransaction(() => {
+        if (now - (this.uncountedWarnings.get(key) ?? -Infinity) < 3600000)
+          return;
+        this.uncountedWarnings.set(key, now);
+        this.warn(
+          { code: "span_requests_uncounted", app, environment, service, reason },
+          `requests in the spans of ${app}/${environment}/${service} are missing from its metrics and health: ${reason === "series_limit" ? "the service or its app is at its series ceiling" : "a metric point quota is used up"}`,
+        );
+      });
+    }
   }
   /**
    * Remembers the traces a quota refused whole in this packet, or refused

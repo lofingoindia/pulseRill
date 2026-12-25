@@ -107,6 +107,11 @@ test("an alert's outcome says whether it was sent, is retried or will not be sen
   );
 });
 
+test("the reasons of a status that comes from traces read as plain words", () => {
+  assert.equal(reasonLabel("requests_served"), "Serving requests");
+  assert.equal(reasonLabel("too_few_requests"), "Too few requests to tell");
+});
+
 test("a suspended source reads the same as in its settings", () => {
   assert.equal(reasonLabel("source_disabled"), "Ingestion suspended");
 });

@@ -100,17 +100,41 @@ Values are made into ids: characters an id does not allow become `-` (`order ser
 
 A protocol v2 packet carries its identity in the packet; its `resource` may repeat `service.name`, `service.namespace`, `deployment.environment.name` and `service.instance.id` but not contradict them (`422 resource_service_mismatch`, `422 resource_identity_mismatch`). They decide authorization and where spans are stored, so a contradiction is a misconfiguration to fix, not to overwrite silently.
 
-Instance admission bounds the instances a source's spans come from: at most `HM_MAX_INSTANCES` (or the source's `maxInstances`) distinct instances that sent spans in the last five minutes; another is refused as `instance_identity_limit` until one of them has been idle for five minutes, so new instance ids on every restart or deploy keep working. Trace instances, from any credential and route, are counted apart from the instances that send metrics, heartbeats, queues and events, and are not listed in health: a services credential cannot take a source's health instance slots.
+Instance admission bounds the instances a source's spans come from: at most `HM_MAX_INSTANCES` (or the source's `maxInstances`) distinct instances that sent spans in the last five minutes; another is refused as `instance_identity_limit` until one of them has been idle for five minutes, so new instance ids on every restart or deploy keep working. Trace instances, from any credential and route, are counted apart from the instances that send metrics, heartbeats, queues and events, and are not listed in health: a services credential cannot take a source's health instance slots. What the server spans say about requests does count for health, see [requests, errors and health](#requests-errors-and-health).
 
 ## Credentials
 
 | Credential                                                                     | May send                                                                                                       |
 | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
 | Source credential (`service`)                                                  | every signal (metrics, heartbeats, queues, events, traces) for its own service only                            |
-| Services credential (`services`: a list of services, or `*` for every service of the scope, later ones too) | traces only (`POST /v1/traces`, `POST /v1/ingest/traces` v1 and v2), for the listed services; other signals get `403 source_denied` |
+| Services credential (`services`: a list of services, or `*` for every service of the scope, later ones too) | traces only (`POST /v1/traces`, `POST /v1/ingest/traces` v1 and v2), for the listed services; other signals get `403 source_denied`. Server spans count toward [health](#requests-errors-and-health) |
 | read or admin credential                                                       | no ingest (`403 credential_scope_denied`)                                                                       |
 
 A services credential is meant for a Collector that forwards many services. It covers one app and environment. Each source still applies its own checks: a disabled source refuses its spans (`source_disabled`) and the others are stored; an unregistered service is `unknown_source`. The cap of four active credentials per source counts every services credential that lists the source. Issue one online with `POST /v1/credentials` (`action: "issue"`, `services` in place of `service`, and the environment's `revision` from `GET /v1/registrations`); every listed service must be registered and under its cap. Rotation with an overlap checks the cap for every listed service; a disabled source does not block it.
+
+## Requests, errors and health
+
+The collector counts the server spans of `POST /v1/traces` as requests, so a service that sends only traces has a request rate, an error rate, a latency and a health status. It adds them to the metrics the PulseRill SDK sends (`http.requests`, `http.errors`, `http.timeouts` and `http.duration`), in the minute the span ended. The Console draws these when they are among the metrics of the service (Services, the service, Settings).
+
+- Each stored span of kind `SERVER` is one request, HTTP or not (gRPC, for example). A span that was refused, or stored by an earlier attempt of the same export, is not counted. If a proxy or a framework adds a second server span to a request under the same `service.name`, both count.
+- A 5xx answer is an error, and 504 also a timeout. A 4xx answer is not an error. Without a status of 400 or more, a span with status `ERROR` is one.
+- The labels are the method and the outcome. There is no route, so the Performance page shows these requests as "No route", and no instance: the counts are those of the service.
+- **A service that sends `http.requests` itself, as the PulseRill SDK does, is not counted from its traces**, because its spans are the same requests. This is decided for the whole service: do not mix instances that send the metric with instances that send only traces. Counting from traces stops with the first such packet and starts an hour after the last one.
+- **Sampling.** Only received spans can be counted. With head sampling (`OTEL_TRACES_SAMPLER_ARG`, for example) the number of requests is too low, while the error rate and the latency stay right on average. A sampler that prefers failed or slow traces, such as the Collector's tail sampling, makes both too high, and healthy services can look Degraded: count before you sample, raise the error-rate threshold of the environment, or turn its alerts off.
+- They take about four series for each request method of a service, 2 MB of disk a day when every minute has successful and failed requests, and use the same limits as sent metrics: the series ceilings (`HM_MAX_SERIES`, `HM_MAX_APP_SERIES`), the point quotas and the app's metric storage share. When a ceiling or a quota refuses them, the spans are stored all the same, but the numbers and health miss those requests. The collector's log says so once an hour per service (`span_requests_uncounted`).
+
+What health makes of them, over the last five minutes:
+
+| The service | Status |
+| --- | --- |
+| sends heartbeats, or a probe checks it | as before, and Degraded when its requests fail or are slow ([thresholds](incident-runbook.md)) |
+| sends no heartbeat, and its requests fail or are slow | Degraded, with an incident after three observations (one a minute) |
+| sends no heartbeat, and fewer than half of its requests fail, or fewer than the threshold from 100 requests on | Healthy (`requests_served`) |
+| sends no heartbeat, and has only a few requests, most of them failed | Unknown (`too_few_requests`) |
+| sends no heartbeat and no request | Unknown. This opens no incident, because no requests can mean no traffic. An open incident stays open until requests succeed |
+| sent heartbeats and stopped | Unknown, with the incident of [a service that stops reporting](incident-runbook.md#a-service-that-stops-reporting), or Degraded when its requests fail. Successful requests do not make it Healthy again, also after a move from the PulseRill SDK to OpenTelemetry alone: that takes until the last heartbeat is older than the 1-minute detail, seven days by default |
+
+So a service that sends only traces and crashes is not reported. Add an HTTP probe (`HM_PROBES_FILE`, [configuration](configuration.md)) for a service whose silence must raise an alert. In `GET /v1/services`, `signals.fromTraces` is `true` when the numbers come from traces; `freshness` and `instances` stay about heartbeats.
 
 ## Responses
 

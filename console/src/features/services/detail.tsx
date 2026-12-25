@@ -291,7 +291,9 @@ export default function ServiceDetail() {
                       }
                       detail={
                         value.freshness == null
-                          ? "Waiting for the first heartbeat"
+                          ? value.signals.fromTraces
+                            ? "Traces, no heartbeat"
+                            : "Waiting for the first heartbeat"
                           : `Expected every ${num(source?.expectedCadenceSeconds, "s")}`
                       }
                     />
@@ -313,7 +315,7 @@ export default function ServiceDetail() {
                       }
                       detail={
                         value.signals.requests
-                          ? `${num(value.signals.errors)} of ${num(value.signals.requests)} requests`
+                          ? `${num(value.signals.errors)} of ${num(value.signals.requests)} ${value.signals.fromTraces ? "traced requests" : "requests"}`
                           : "No requests reported"
                       }
                     />
@@ -449,7 +451,10 @@ export default function ServiceDetail() {
                           environment's error and latency thresholds. A status
                           changes only after consecutive observations agree.
                           Without a fresh heartbeat the status shows No
-                          heartbeat, which is never counted as healthy.
+                          heartbeat, which is never counted as healthy, unless
+                          the service's OpenTelemetry traces show how its
+                          requests do. Traces never hide that heartbeats
+                          stopped.
                         </p>
                       </details>
                     </Panel>

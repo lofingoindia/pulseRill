@@ -95,6 +95,8 @@ export const reasonLabels: Record<string, string> = {
   not_configured: "Not set up",
   api_error_rate: "High error rate",
   api_latency: "Slow responses",
+  requests_served: "Serving requests",
+  too_few_requests: "Too few requests to tell",
   probe_failed: "Check failed",
   probe_latency: "Slow check",
   http_probe_failed: "HTTP check failed",

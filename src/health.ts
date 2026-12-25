@@ -1,5 +1,6 @@
 import {
   packetClockSkewMs,
+  spanInstance,
   traceBoot,
   type Store,
   type State,
@@ -45,9 +46,9 @@ const condition = (status: HealthStatus, reason?: string) =>
  */
 const silentEvaluations = 12;
 /**
- * When any instance last sent something. Traces do not count, they say nothing
- * about health (#167), and neither does a time from before the clock was turned
- * back.
+ * When any instance last sent something. Traces do not count: a traces-only
+ * credential must not hide that a source went silent (#167). Neither does a
+ * time from before the clock was turned back.
  */
 const lastPacket = (store: Store, service: Registration, now: number) =>
   store.one<{ seen: number | null }>(
@@ -116,7 +117,8 @@ export function serviceEvidence(
   let confirming = fresh.filter(
     (o) => condition(o.status) === condition(status),
   );
-  const rows = store.all<{
+  const window = store.all<{
+    instance: string;
     metric: string;
     value: number;
     count: number;
@@ -124,7 +126,7 @@ export function serviceEvidence(
     measured: number;
     labels: string;
   }>(
-    "SELECT metric,value,count,buckets,measured,labels FROM rollups WHERE app=? AND environment=? AND service=? AND resolution=60000 AND bucket>=? AND bucket<=? ORDER BY measured DESC LIMIT ?",
+    "SELECT instance,metric,value,count,buckets,measured,labels FROM rollups WHERE app=? AND environment=? AND service=? AND resolution=60000 AND bucket>=? AND bucket<=? ORDER BY measured DESC LIMIT ?",
     service.app,
     service.environment,
     service.service,
@@ -132,6 +134,14 @@ export function serviceEvidence(
     latest,
     store.config.maxSeries * store.config.maxInstances * 6,
   );
+  // Both only while a source starts to count its own requests: those are the
+  // same ones again.
+  const fromTraces = !window.some(
+      (r) => r.metric === "http.requests" && r.instance !== spanInstance,
+    ),
+    rows = fromTraces
+      ? window
+      : window.filter((r) => r.instance !== spanInstance);
   const sum = (metric: string) =>
     rows
       .filter((r) => r.metric === metric)
@@ -219,7 +229,20 @@ export function serviceEvidence(
     requests >= 100
       ? errors / requests >= policy.errorRate
       : requests > 0 && errors >= 5 && errors / requests >= 0.5;
-  if (fresh.length && (status === "Healthy" || status === "Idle")) {
+  // Without a heartbeat, the requests in its traces tell how a service does:
+  // failing ones always, the others unless the source stopped reporting. They
+  // are no heartbeat, and must not hide that one is missing.
+  const traced = !fresh.length && enabled && fromTraces && requests > 0;
+  if (traced && reason !== "stopped_reporting") {
+    if (requests >= 100 || errors / requests < 0.5) {
+      status = "Healthy";
+      reason = "requests_served";
+    } else reason = "too_few_requests";
+  }
+  if (
+    traced ||
+    (fresh.length && (status === "Healthy" || status === "Idle"))
+  ) {
     if (failing) {
       status = "Degraded";
       reason = "api_error_rate";
@@ -266,6 +289,7 @@ export function serviceEvidence(
       errorRate: requests ? errors / requests : null,
       p95,
       samples,
+      fromTraces: fromTraces && requests > 0,
       backlog: backlog ?? null,
       oldestDueSeconds: oldestDue ?? null,
     },
@@ -279,11 +303,11 @@ export function evaluateHealth(store: Store, now = Date.now()) {
     const tick = Math.floor(now / 15000);
     // How long ago the last evaluation was, in evaluations. More than one or
     // two: the collector was off, or could not write.
-    const missed =
-      tick -
-      (store.one<{ tick: number | null }>(
-        "SELECT MAX(tick) AS tick FROM availability_ticks",
-      )!.tick ?? tick);
+    const last =
+        store.one<{ tick: number | null }>(
+          "SELECT MAX(tick) AS tick FROM availability_ticks",
+        )!.tick ?? tick,
+      missed = tick - last;
     for (const service of store.services()) {
       const seen = lastPacket(store, service, now);
       const evidence = serviceEvidence(store, service, now, seen),
@@ -294,8 +318,11 @@ export function evaluateHealth(store: Store, now = Date.now()) {
         service.environment,
         service.service,
       );
+      // Requests in traces count once a minute, as heartbeats usually come.
       const evaluated = previous?.evaluated ?? 0,
-        newEvidence = evidence.evidenceId > evaluated;
+        newEvidence = evidence.coverage.reportingInstances
+          ? evidence.evidenceId > evaluated
+          : Math.floor(tick / 4) !== Math.floor(last / 4);
       const observed = condition(evidence.candidate, evidence.reason);
       // The time between two reports of the source, in evaluations.
       const cadence = Math.ceil(evidence.freshnessMs / 30000);

@@ -5573,6 +5573,10 @@
                               "samples": {
                                 "type": "number"
                               },
+                              "fromTraces": {
+                                "type": "boolean",
+                                "description": "True when requests, errors, timeouts and p95 are counted from the server spans received over OTLP and not from metrics the service sends itself. Sampling lowers these counts."
+                              },
                               "backlog": {
                                 "type": [
                                   "null",
@@ -5593,6 +5597,7 @@
                               "errorRate",
                               "p95",
                               "samples",
+                              "fromTraces",
                               "backlog",
                               "oldestDueSeconds"
                             ],
@@ -6704,6 +6709,10 @@
                               "samples": {
                                 "type": "number"
                               },
+                              "fromTraces": {
+                                "type": "boolean",
+                                "description": "True when requests, errors, timeouts and p95 are counted from the server spans received over OTLP and not from metrics the service sends itself. Sampling lowers these counts."
+                              },
                               "backlog": {
                                 "type": [
                                   "null",
@@ -6724,6 +6733,7 @@
                               "errorRate",
                               "p95",
                               "samples",
+                              "fromTraces",
                               "backlog",
                               "oldestDueSeconds"
                             ],
@@ -8387,6 +8397,10 @@
                                   "samples": {
                                     "type": "number"
                                   },
+                                  "fromTraces": {
+                                    "type": "boolean",
+                                    "description": "True when requests, errors, timeouts and p95 are counted from the server spans received over OTLP and not from metrics the service sends itself. Sampling lowers these counts."
+                                  },
                                   "backlog": {
                                     "type": [
                                       "null",
@@ -8407,6 +8421,7 @@
                                   "errorRate",
                                   "p95",
                                   "samples",
+                                  "fromTraces",
                                   "backlog",
                                   "oldestDueSeconds"
                                 ],
@@ -9707,6 +9722,10 @@
                               "samples": {
                                 "type": "number"
                               },
+                              "fromTraces": {
+                                "type": "boolean",
+                                "description": "True when requests, errors, timeouts and p95 are counted from the server spans received over OTLP and not from metrics the service sends itself. Sampling lowers these counts."
+                              },
                               "backlog": {
                                 "type": [
                                   "null",
@@ -9727,6 +9746,7 @@
                               "errorRate",
                               "p95",
                               "samples",
+                              "fromTraces",
                               "backlog",
                               "oldestDueSeconds"
                             ],
@@ -10828,6 +10848,10 @@
                               "samples": {
                                 "type": "number"
                               },
+                              "fromTraces": {
+                                "type": "boolean",
+                                "description": "True when requests, errors, timeouts and p95 are counted from the server spans received over OTLP and not from metrics the service sends itself. Sampling lowers these counts."
+                              },
                               "backlog": {
                                 "type": [
                                   "null",
@@ -10848,6 +10872,7 @@
                               "errorRate",
                               "p95",
                               "samples",
+                              "fromTraces",
                               "backlog",
                               "oldestDueSeconds"
                             ],
@@ -11949,6 +11974,10 @@
                               "samples": {
                                 "type": "number"
                               },
+                              "fromTraces": {
+                                "type": "boolean",
+                                "description": "True when requests, errors, timeouts and p95 are counted from the server spans received over OTLP and not from metrics the service sends itself. Sampling lowers these counts."
+                              },
                               "backlog": {
                                 "type": [
                                   "null",
@@ -11969,6 +11998,7 @@
                               "errorRate",
                               "p95",
                               "samples",
+                              "fromTraces",
                               "backlog",
                               "oldestDueSeconds"
                             ],
@@ -13078,6 +13108,10 @@
                             "samples": {
                               "type": "number"
                             },
+                            "fromTraces": {
+                              "type": "boolean",
+                              "description": "True when requests, errors, timeouts and p95 are counted from the server spans received over OTLP and not from metrics the service sends itself. Sampling lowers these counts."
+                            },
                             "backlog": {
                               "type": [
                                 "null",
@@ -13098,6 +13132,7 @@
                             "errorRate",
                             "p95",
                             "samples",
+                            "fromTraces",
                             "backlog",
                             "oldestDueSeconds"
                           ],

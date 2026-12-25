@@ -34,7 +34,7 @@ check "consumer resolves the package entry points" docker run --rm --network non
 # --- PulseRill, as deployed ---
 install_and_enroll
 SOURCE='[{"app":"shop","environment":"production","service":"orders-api","type":"api","displayName":"Orders API",
-  "metricNames":["http.requests","http.errors","http.duration","http.active","http.timeouts","db.operations","db.failures","db.duration","worker.processed","worker.failed","worker.duration","worker.active","process.rss","process.heap","process.uptime","process.cpu_ms","process.event_loop_ms","sdk.dropped","sdk.flush_failed"],
+  "metricNames":["http.requests","http.errors","http.duration","http.active","http.timeouts","db.operations","db.failures","db.duration","worker.processed","worker.failed","worker.duration","worker.active","process.rss","process.heap","process.uptime","process.cpu_ms","process.event_loop_ms","process.event_loop_max_ms","sdk.dropped","sdk.flush_failed"],
   "labels":{"route":["/orders","/orders/:id","/slow","/fail"],"operation":["orders.insert","orders.select","orders.fulfil"]},"dependencies":[],"expectedCadenceSeconds":15}]'
 register_source "$SOURCE" '{"role":"ingest","owner":"orders","scopes":[{"app":"shop","environment":"production"}],"service":"orders-api"}'
 

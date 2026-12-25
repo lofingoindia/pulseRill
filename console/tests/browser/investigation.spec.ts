@@ -347,6 +347,52 @@ test("investigation: charts show when errors started, on the Overview and on the
   await expect(panel(page, "Requests")).toHaveCount(0);
 });
 
+test("investigation: the Overview shows to the minute when one of thirty services started to fail", async ({
+  page,
+  monitor,
+}) => {
+  const services = Array.from({ length: 30 }, (_, index) =>
+    recordMinutes(
+      monitor,
+      `service-${index}`,
+      Array.from({ length: 60 }, (_, at) => ({
+        requests: 20,
+        errors: index === 7 && at >= 40 ? 15 : 0,
+      })),
+    ),
+  );
+  const { first: from } = services.at(-1)!;
+  await signIn(page);
+  await page.goto(`/overview?${scope}&from=${from}&to=${from + 60 * minute}`);
+  const rate = panel(page, "Error rate"),
+    chart = rate.getByRole("img", { name: /^Error rate/ });
+  await expect(chart).toHaveAttribute(
+    "aria-label",
+    /\. 60 points in 60 second buckets/,
+  );
+  await expect(rate.locator(".chart-legend")).toHaveCount(0);
+  await chart.focus();
+  const value = rate.getByRole("tooltip").locator("strong");
+  // The 40th minute is the last good one, 20 minutes before the end.
+  for (let at = 0; at < 39; at++) await page.keyboard.press("ArrowRight");
+  await expect(value).toHaveText("0%");
+  await page.keyboard.press("ArrowRight");
+  await expect(value).toHaveText("2.5%");
+  await page.keyboard.press("End");
+  await expect(value).toHaveText("2.5%");
+  // The volume keeps a line per service, and the figure above it their sum.
+  await expect(
+    panel(page, "Request volume").locator(".chart-legend"),
+  ).toBeVisible();
+  await expect(
+    page
+      .locator(".kpi")
+      .filter({ hasText: /^Requests/ })
+      .locator("strong"),
+  ).toHaveText("36,000");
+  await look(page, "overview-thirty-services");
+});
+
 test("investigation: dragging over a chart zooms the page to that time, and Back undoes it", async ({
   page,
   monitor,

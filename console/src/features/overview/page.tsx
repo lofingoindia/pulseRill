@@ -122,9 +122,16 @@ export default function OverviewPage() {
       aggregate: "1",
       limit: 250,
     }),
+    // For the error rate: one line of all services, so that it keeps fine slots
+    // where the requests per service above need coarser ones to fit.
+    allRequests = useResource<Metrics>("metrics", {
+      metric: "http.requests",
+      aggregate: "all",
+      limit: 250,
+    }),
     errors = useResource<Metrics>("metrics", {
       metric: "http.errors",
-      aggregate: "1",
+      aggregate: "all",
       limit: 250,
     }),
     latency = useResource<Metrics>("metrics", {
@@ -515,7 +522,7 @@ export default function OverviewPage() {
               aside={<span>Failed requests</span>}
             >
               <ErrorRateChart
-                requests={requests}
+                requests={allRequests}
                 errors={errors}
                 service={service || "All services"}
               />

@@ -71,7 +71,7 @@ const query = scopeSchema
       .optional(),
     cursor: z.string().max(1024).optional(),
     status: z.enum(["open", "resolved", "all"]).optional(),
-    aggregate: z.enum(["1", "route"]).optional(),
+    aggregate: z.enum(["1", "all", "route"]).optional(),
     downsample: z.literal("1").optional(),
     compare: z.literal("previous").optional(),
     event: code.optional(),

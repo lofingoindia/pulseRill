@@ -128,7 +128,8 @@ export function errorRates(
   service: string,
   now = Date.now(),
 ): Metrics {
-  // Errors come from fewer services, so their slots can be finer.
+  // Errors have fewer points where nothing failed, so their slots can still be
+  // fine where the requests just exceed the limit of points.
   const resolution = Math.max(requests.resolution, errors.resolution);
   const slots = new Map<
     number,

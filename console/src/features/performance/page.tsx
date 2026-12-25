@@ -435,7 +435,7 @@ export default function PerformancePage() {
                         <Tooltip content="Traces of this route">
                           <Link
                             className="route-link"
-                            to={`/traces?${queryWith(params, { service: value.service, route: value.labels.route })}`}
+                            to={`/traces?${queryWith(params, { service: value.service!, route: value.labels.route })}`}
                           >
                             {name}
                           </Link>

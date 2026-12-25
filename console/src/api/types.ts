@@ -102,7 +102,8 @@ export type Overview = Scope & {
   };
 };
 export type MetricPoint = Scope & {
-  service: string;
+  /** null: summed over every service (aggregate=all). */
+  service: string | null;
   /** null: summed over every instance. */
   instance: string | null;
   metric: string;

@@ -513,6 +513,35 @@ test("record() reports a metric it refuses once, by name and never by label valu
   }
 });
 
+test("each reason a collector drops metric entries for reaches onError as itself", async () => {
+  const reasons = [
+    "label_not_registered",
+    "custom_sample_limit",
+    "custom_storage_reservation",
+    "custom_series_limit",
+    "series_limit",
+    "unknown_metric",
+  ];
+  const events: ExportErrorEvent[] = [];
+  const client = new MonitorClient({
+    ...base,
+    onError: (event) => events.push(event),
+    transport: async (url: string | URL) =>
+      Response.json(
+        String(url).endsWith("/metrics")
+          ? { data: { rejectedSamples: 6, rejectReasons: Object.fromEntries(reasons.map((reason) => [reason, 1])) } }
+          : {},
+      ),
+  });
+  try {
+    client.record("http.requests", 1, { route: "/a" });
+    await client.flush();
+    assert.deepEqual(events.map((event) => event.code), reasons);
+  } finally {
+    await client.shutdown();
+  }
+});
+
 test("a metrics ack that drops samples without a documented reason still reports them", async () => {
   const events: object[] = [];
   const client = new MonitorClient({

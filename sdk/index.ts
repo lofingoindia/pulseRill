@@ -391,6 +391,7 @@ const metricRejectReasons = new Set([
   "custom_storage_reservation",
   "custom_series_limit",
   "series_limit",
+  "unknown_metric",
 ]);
 const credential = /^hm_[a-f0-9]{24}\.[A-Za-z0-9_-]{43}$/;
 const credentialRule =

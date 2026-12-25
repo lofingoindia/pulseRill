@@ -94,3 +94,54 @@ test("an open incident takes a new cause of the same failure", () => {
     s.f.destroy();
   }
 });
+
+test("alternating Down and Degraded is one failure: one incident, Down until Degraded repeats", () => {
+  const s = simulate();
+  try {
+    for (let i = 0; i < 20; i++) {
+      s.observe("Degraded", "worker_failed");
+      s.observe("Down", "unavailable");
+    }
+    assert.equal(s.state().status, "Down");
+    // Opened by the third observation, a Degraded one; the next one is worse.
+    assert.deepEqual(s.events(), ["opened", "escalated"]);
+    assert.deepEqual(s.alerts(), ["opened", "escalated"]);
+    const [incident] = s.incidents();
+    assert.deepEqual([incident.status, incident.reason], ["Down", "unavailable"]);
+    s.observe("Degraded", "worker_failed");
+    assert.equal(s.state().status, "Down");
+    s.tick(); // Reading the same observation again does not repeat it.
+    assert.equal(s.state().status, "Down");
+    s.observe("Degraded", "worker_failed");
+    assert.equal(s.state().status, "Degraded");
+    const [eased] = s.incidents();
+    assert.deepEqual([eased.status, eased.reason], ["Degraded", "worker_failed"]);
+    assert.deepEqual(s.events(), ["opened", "escalated", "updated"]);
+  } finally {
+    s.f.destroy();
+  }
+});
+
+test("alternating Healthy and Idle is one recovery and resolves the incident", () => {
+  const s = simulate();
+  try {
+    for (let i = 0; i < 3; i++) s.observe("Down", "unavailable");
+    s.observe("Healthy", "worker_active");
+    assert.equal(s.state().status, "Down");
+    s.observe("Idle", "worker_idle");
+    assert.equal(s.state().status, "Idle");
+    assert.ok(s.incidents()[0].resolved);
+    const { changed } = s.state();
+    for (let i = 0; i < 10; i++) {
+      s.observe("Healthy", "worker_active");
+      s.observe("Idle", "worker_idle");
+    }
+    assert.equal(s.state().changed, changed, "the status must not flap");
+    s.observe("Healthy", "worker_active");
+    s.observe("Healthy", "worker_active");
+    assert.equal(s.state().status, "Healthy");
+    assert.equal(s.incidents().length, 1);
+  } finally {
+    s.f.destroy();
+  }
+});

@@ -19,6 +19,13 @@ const rank: Record<HealthStatus, number> = {
   Degraded: 2,
   Down: 3,
 };
+/** Down and Degraded are one failure, Healthy and Idle one recovery. */
+const condition = (status: HealthStatus) =>
+  status === "Unknown"
+    ? "unknown"
+    : rank[status] > rank.Unknown
+      ? "failing"
+      : "working";
 export function serviceEvidence(
   store: Store,
   service: Registration,
@@ -213,21 +220,25 @@ export function evaluateHealth(store: Store, now = Date.now()) {
         service.service,
       );
       const newEvidence = evidence.evidenceId !== previous?.evaluated;
+      const observed = condition(evidence.candidate);
       const streak =
-        previous?.candidate === evidence.candidate
+        previous && condition(previous.candidate) === observed
           ? previous.streak + Number(newEvidence)
           : 1;
       let status = previous?.status ?? "Unknown";
-      if (evidence.candidate === "Unknown") status = "Unknown";
-      else if (["Healthy", "Idle"].includes(evidence.candidate)) {
-        if (
-          !previous ||
-          status === "Unknown" ||
-          streak >= policy.recoveryObservations
-        )
-          status = evidence.candidate;
-      } else if (streak >= policy.failureObservations)
-        status = evidence.candidate;
+      const confirmed =
+        observed === "failing"
+          ? streak >= policy.failureObservations
+          : status === "Unknown" || streak >= policy.recoveryObservations;
+      // Within one condition a worse status shows at once and any other when it
+      // repeats: alternating Down and Degraded stays Down, not an incident
+      // update every observation.
+      const settled =
+        condition(status) !== observed ||
+        rank[evidence.candidate] > rank[status] ||
+        (newEvidence && previous?.candidate === evidence.candidate);
+      if (observed === "unknown") status = "Unknown";
+      else if (confirmed && settled) status = evidence.candidate;
       if (status !== previous?.status) changed = true;
       const changedAt = status === previous?.status ? previous.changed : now;
       store.run(

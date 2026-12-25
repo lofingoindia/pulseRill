@@ -2265,7 +2265,8 @@ export class Store {
    * Health reads only the newest heartbeat of an instance: the last measured
    * one, but none from before the clock was turned back. The others go, a few
    * per heartbeat: a database from before this rule holds a week of them,
-   * which leave within a day (or by retention, if the instance is gone).
+   * which leave within a day at the default retention (or by retention, if
+   * the instance is gone).
    */
   private dropOlderHeartbeats(
     { app, environment, service, instance }: Heartbeat,

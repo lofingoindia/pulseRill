@@ -196,9 +196,10 @@ export async function createMonitor(
       ? {
           trustProxy: "127.0.0.1",
           serverFactory: (handler) => createServer({
-            // The front is the only client. It retires idle connections and
-            // times every request itself; a timer here would be overdue after
-            // a long storage stall and close a connection that holds a request.
+            // The only clients are the front and the Console's stream relay in
+            // this process. Both time their requests and streams themselves; a
+            // timer here would be overdue after a long storage stall and close
+            // a connection that holds a request.
             keepAliveTimeout: 0,
             headersTimeout: 0,
             requestTimeout: 0,

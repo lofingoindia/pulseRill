@@ -11,7 +11,7 @@ import { createStorageRuntime } from "../src/storage-runtime.js";
 // process stays up, every storage slot comes back and other callers are served.
 
 /** A storage runtime with the fixture routes, and how to call it byte by byte. */
-async function started(env: NodeJS.ProcessEnv = {}) {
+async function started(env: NodeJS.ProcessEnv = {}, mount: { release?: SharedArrayBuffer } = {}) {
   const f = fixture({ NODE_ENV: "test", HM_REQUESTS_PER_MINUTE: "1000", ...env });
   f.store.close();
   const runtime = await createStorageRuntime({
@@ -20,7 +20,7 @@ async function started(env: NodeJS.ProcessEnv = {}) {
     background: false,
     mount: {
       module: new URL("./storage-runtime-mount.js", import.meta.url).href,
-      options: {},
+      options: mount,
     },
   });
   const failures: string[] = [];
@@ -212,6 +212,50 @@ test("a request the front cannot send to the storage owner is refused and return
     await r.recovered();
   } finally {
     patched.undo();
+    await r.close();
+  }
+});
+
+test("a long storage stall refuses requests and ends; it does not cost the storage channel", async () => {
+  const r = await started();
+  try {
+    const read = async () => {
+      const response = await fetch(r.endpoint + "/fixture/client");
+      return [response.status, ((await response.json()) as { error?: string }).error];
+    };
+    // Leaves idle connections to the storage owner. Node would close them 6 s
+    // later, which is during the stall.
+    await Promise.all([read(), read(), read()]);
+    const stall = fetch(r.endpoint + "/fixture/busy?ms=6500", { method: "POST" });
+    await pause(100);
+    assert.deepEqual(await read(), [503, "storage_timeout"]);
+    assert.equal((await stall).status, 503);
+    await r.recovered();
+  } finally {
+    await r.close();
+  }
+});
+
+test("requests that outlive their callers do not cost the storage channel its connections", async () => {
+  // The public limit on connections, below the requests in progress.
+  const release = new SharedArrayBuffer(4);
+  const r = await started({ HM_MAX_CONNECTIONS: "10" }, { release });
+  try {
+    for (let i = 0; i < 24; i++)
+      await new Promise<void>((resolve) => {
+        const socket = connect(r.port, "127.0.0.1", () =>
+          socket.write(
+            "POST /console/auth/login HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n",
+          ),
+        );
+        socket.on("close", () => resolve());
+        setTimeout(() => socket.destroy(), 20);
+      });
+    assert.ok((await r.runtime.snapshot()).execution.pending > 10);
+    Atomics.store(new Int32Array(release), 0, 1);
+    await r.recovered();
+  } finally {
+    Atomics.store(new Int32Array(release), 0, 1);
     await r.close();
   }
 });

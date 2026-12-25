@@ -528,12 +528,12 @@ test("worker failure fails closed and releases ownership only with the dead work
 });
 
 test(
-  "the network owner closes idle storage-owner sockets before the owner's keep-alive deadline",
+  "only the network owner closes idle storage-owner sockets",
   { timeout: 20000 },
   async () => {
     // Reusing a socket at the instant the owner closes it resets the request,
-    // which the runtime must treat as a lost owner channel. The client side
-    // therefore has to retire idle sockets first (the owner closes them at 6 s).
+    // which the runtime must treat as a lost owner channel. The owner therefore
+    // never closes one, and the client side has to retire them.
     const f = fixture();
     f.store.close();
     const runtime = await createStorageRuntime({

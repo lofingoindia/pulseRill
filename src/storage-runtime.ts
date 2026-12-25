@@ -306,11 +306,10 @@ export async function createStorageRuntime(
   });
   const agent = new Agent({
     keepAlive: true,
-    // Retire idle upstream sockets before the storage owner does. Its server
-    // keeps Node's 5 s keep-alive (closing after 6 s), but without a client
-    // timeout Node ignores that hint, so a request could be written to a
-    // socket at the instant the owner closes it. That reset cannot be told
-    // apart from a lost owner channel and fails the whole runtime closed.
+    // Only this side retires idle sockets. The storage owner's server never
+    // closes one: after a stall it could close a socket this side has just
+    // written a request to. That reset cannot be told apart from a lost owner
+    // channel and fails the whole runtime closed.
     timeout: 3000,
     // A socket for every stream, running storage request and password
     // check, so none of them waits for a socket another kind holds.

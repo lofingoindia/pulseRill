@@ -61,9 +61,10 @@ export async function mountConsole(
       request.raw.socket.destroy();
     },
   });
-  // Holds the storage thread, as slow storage work does.
-  app.post("/fixture/busy", { config: { pulserill: true } }, async () => {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600);
+  // Holds the storage thread for `ms`, as slow storage work does.
+  app.post("/fixture/busy", { config: { pulserill: true } }, async (request) => {
+    const ms = Number((request.query as { ms?: string }).ms ?? 600);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
     return { done: true };
   });
   app.post(

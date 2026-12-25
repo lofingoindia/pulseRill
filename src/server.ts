@@ -194,7 +194,14 @@ export async function createMonitor(
     ...(options.transport
       ? {
           trustProxy: "127.0.0.1",
-          serverFactory: (handler) => createServer((request, response) => {
+          serverFactory: (handler) => createServer({
+            // The front is the only client. It retires idle connections and
+            // times every request itself; a timer here would be overdue after
+            // a long storage stall and close a connection that holds a request.
+            keepAliveTimeout: 0,
+            headersTimeout: 0,
+            requestTimeout: 0,
+          }, (request, response) => {
             const transport = options.transport!;
             if (request.headers["x-pulserill-transport"] !== transport.secret) {
               response.writeHead(403, { "content-type": "application/json" });
@@ -286,10 +293,12 @@ export async function createMonitor(
     // Requests the installed Console signed for an enabled Console user.
     consoleActors = new WeakSet<FastifyRequest>(),
     clients = new Set<Client>();
-  app.server.maxConnections = config.maxConnections;
-  // The front has applied Node's limit of 1000 header lines, then added its
-  // own: a second limit here would cut those off.
-  if (options.transport) app.server.maxHeadersCount = 0;
+  if (options.transport)
+    // The front has applied Node's limit of 1000 header lines, then added its
+    // own: a second limit here would cut those off. It bounds its connections
+    // too, and must not lose one it has already written a request to.
+    app.server.maxHeadersCount = 0;
+  else app.server.maxConnections = config.maxConnections;
   // Trace quota drops (#224), already limited to one line a minute per scope
   // and reason.
   store.warn = (fields, message) => app.log.warn(fields, message);

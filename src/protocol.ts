@@ -642,13 +642,16 @@ function redactQuery(query: string) {
     .split("&")
     .map((pair) => {
       const separator = pair.indexOf("=");
-      let name = separator < 0 ? pair : pair.slice(0, separator);
-      try {
-        name = decodeURIComponent(name);
-      } catch {
-        /* a malformed escape is compared as written */
-      }
-      return separator >= 0 && secretParameters.has(secretName(name))
+      if (separator < 1) return pair;
+      // Credential names are ASCII, so only those escapes are decoded.
+      // decodeURIComponent throws at a malformed one, which is slow to catch
+      // for every name of a long query.
+      const name = pair
+        .slice(0, separator)
+        .replace(/%([0-7][0-9a-f])/gi, (_match, hex) =>
+          String.fromCharCode(parseInt(hex, 16)),
+        );
+      return secretParameters.has(secretName(name))
         ? pair.slice(0, separator + 1) + redacted
         : pair;
     })

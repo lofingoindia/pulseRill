@@ -1407,6 +1407,9 @@ test("texts as long as a whole request are decoded in bounded time, whatever the
     scheme: "a".repeat(size) + "://",
     // Six characters each in JSON text.
     controls: "\0".repeat(size),
+    // Escapes that cannot be decoded, in parameters with and without a value.
+    names: "x://h?" + "%&".repeat(size / 2),
+    parameters: "x://h?" + "%%%=x&".repeat(size / 6),
   })) {
     const text = { stringValue };
     const source = {

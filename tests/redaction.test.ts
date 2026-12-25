@@ -45,6 +45,32 @@ test("URL credentials and web tokens are matched exactly as by the plain, slower
   assert.ok(changed > 500, `${changed} tokens were redacted`);
 });
 
+test("the names of query parameters are compared decoded, also next to malformed escapes", () => {
+  const decoded = (name: string) => {
+    try {
+      return decodeURIComponent(name);
+    } catch {
+      return name;
+    }
+  };
+  let changed = 0;
+  for (const query of texts(
+    ["token", "to%6Ben", "%74oken", "%54", "oken", "%", "%6", "%zz", "%ff", "%C3%A9", "%25", "=", "=", "x", "&", "&"],
+    20000,
+  )) {
+    const expected = query
+      .split("&")
+      .map((pair) => {
+        const [name, ...value] = pair.split("=");
+        return value.length && decoded(name).toLowerCase() === "token" ? `${name}=${redacted}` : pair;
+      })
+      .join("&");
+    assert.equal(redactUrls(`http://h?${query}`), `http://h?${expected}`);
+    if (expected !== query) changed++;
+  }
+  assert.ok(changed > 500, `${changed} queries were redacted`);
+});
+
 test("redaction takes time in proportion to the text, whatever it contains", () => {
   const size = 131072;
   const cost = (text: string) => {

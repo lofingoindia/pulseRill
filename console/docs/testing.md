@@ -55,4 +55,4 @@ Broker and native database containers are not provisioned by Console tests; engi
 
 Playwright writes safe snapshots under `test-results/screenshots`; a later run replaces that directory. Test fixtures are isolated and explicitly documented as fixtures.
 
-Inspect desktop/tablet/mobile overview plus applications, service controls, traces and settings. Check scrolling/overflow, axes, tooltips and tables in local time with the zone's name, readable labels, skeleton clearing, no fake continuous line and no clipped modal/actions. Axe catches automated rules, while Playwright proves basic keyboard behavior; neither substitutes for manual visual review.
+Inspect desktop/tablet/mobile overview plus applications, service controls, traces and settings. Check scrolling/overflow, axes, tooltips and tables in local time, tooltips and tables with the zone's name, readable labels, skeleton clearing, no fake continuous line and no clipped modal/actions. Axe catches automated rules, while Playwright proves basic keyboard behavior; neither substitutes for manual visual review.

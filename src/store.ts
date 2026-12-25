@@ -474,6 +474,8 @@ export class Store {
   private nextCheckpointAt = 0;
   lastCheckpoint: { at: number; busy: number; log: number; checkpointed: number } | null = null;
   private nextReclaimAt = 0;
+  /** Free pages the next maintenance pass returns to the disk under pressure. */
+  private reclaimPages = 16;
   private nextCopyCheckAt = 0;
   private readonly auditCleanupCursors = new Map<string, number>();
   lastMaintenance = {
@@ -3843,13 +3845,19 @@ export class Store {
           this.db.pragma("freelist_count", { simple: true }) as number;
         const freePages = free();
         // Under pressure free pages keep new spans out, so they go quickly:
-        // 1 MiB a pass, one pass after the other until none is left. Not
-        // while a reader holds the WAL back: moving pages would only grow it.
+        // up to 1 MiB a pass, one pass after the other until none is left.
+        // Not while a reader holds the WAL back: moving pages would only grow
+        // it. On a slow disk every pass keeps requests waiting, so one that
+        // took a quarter of a second halves the next one's share.
         const fast =
           pressure &&
           this.lastCheckpoint?.log === this.lastCheckpoint?.checkpointed;
+        this.reclaimPages =
+          fast && this.lastMaintenance.totalMs < 250
+            ? Math.min(256, this.reclaimPages * 2)
+            : Math.max(16, this.reclaimPages / 2);
         if (freePages >= 256 || (pressure && freePages > 0)) {
-          this.db.pragma(`incremental_vacuum(${fast ? 256 : 16})`);
+          this.db.pragma(`incremental_vacuum(${fast ? this.reclaimPages : 16})`);
           const left = free();
           report.pending ||= fast && left > 0 && left < freePages;
         }

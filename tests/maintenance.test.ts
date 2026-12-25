@@ -402,32 +402,49 @@ test("an idle collector makes one maintenance pass in ten seconds, until somethi
   }
 });
 
-test("under pressure free pages return to the disk within a few passes, and slowly while a reader holds the WAL", (t) => {
+test("under pressure free pages return to the disk within a few passes, and slowly on a slow disk or while a reader holds the WAL", (t) => {
   const f = fixture();
   const reader = new Database(f.store.filename, { readonly: true });
   try {
+    let clock = 0,
+      passMs = 0;
+    t.mock.method(performance, "now", () => clock);
     const free = () => f.store.db.pragma("freelist_count", { simple: true }) as number,
-      size = () => f.store.db.pragma("page_count", { simple: true }) as number;
+      size = () => f.store.db.pragma("page_count", { simple: true }) as number,
+      /** The pages each of the next passes returns. */
+      returned = (passes: number) =>
+        Array.from({ length: passes }, () => {
+          const before = free();
+          assert.equal(f.store.cleanup().pending, true);
+          return before - free();
+        });
     f.store.db.exec(
-      "CREATE TABLE filler(content); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000) INSERT INTO filler SELECT zeroblob(4000) FROM n; DROP TABLE filler",
+      "CREATE TABLE filler(content); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2000) INSERT INTO filler SELECT zeroblob(4000) FROM n; DROP TABLE filler",
     );
-    assert.ok(free() >= 1000);
+    assert.ok(free() >= 2000);
     const use = f.store.storage.bind(f.store);
     assert.equal(f.store.cleanup().pending, false, "without pressure they stay for reuse");
-    t.mock.method(f.store, "storage", () => ({ ...use(), pressure: "soft" as const }));
+    t.mock.method(f.store, "storage", () => {
+      clock += passMs;
+      return { ...use(), pressure: "soft" as const };
+    });
     reader.exec("BEGIN");
     reader.prepare("SELECT 1 FROM metadata").get();
     write(f.store);
-    let before = free();
+    const before = free();
     f.store.cleanup();
     assert.equal(before - free(), 16);
     reader.exec("ROLLBACK");
-    before = size();
+    const pages = size();
+    assert.deepEqual(returned(5), [32, 64, 128, 256, 256]);
+    passMs = 250;
+    assert.deepEqual(returned(6), [256, 128, 64, 32, 16, 16]);
+    passMs = 0;
     let passes = 1;
     while (f.store.cleanup().pending) passes++;
     assert.equal(free(), 0);
-    assert.ok(size() < before - 950, `${before} to ${size()} pages`);
-    assert.ok(passes <= 5, String(passes));
+    assert.ok(size() < pages - 1950, `${pages} to ${size()} pages`);
+    assert.ok(passes <= 7, String(passes));
   } finally {
     reader.close();
     f.destroy();

@@ -26,7 +26,7 @@ Leaf driver operations (`beginOperation`) never start traces: they record a span
 A trace id the SDK makes is the second the trace started (four bytes of Unix time) followed by twelve random bytes. Ids made one after another then sort next to each other, so the collector adds index entries together instead of writing to a different place on disk for each trace. Two things follow:
 
 - Anyone who sees a trace id, for example in a `traceparent` header sent to another company, can read the second the trace started. The rest is random, and sampling uses only that random part.
-- Ids made in the same second share their first characters. The Console shows the end of an id where it shows only a part; do the same in your own logs.
+- Ids made in the same second share their first characters. The Console's trace pages show the end of an id where they show only a part; do the same in your own logs.
 
 The collector accepts any valid trace id. OpenTelemetry SDKs make fully random ones by default. In OpenTelemetry JavaScript, the generator from [`@opentelemetry/id-generator-aws-xray`](https://www.npmjs.com/package/@opentelemetry/id-generator-aws-xray) makes ids of the same form, which reduces the collector's disk writes: pass `idGenerator: new AWSXRayIdGenerator()` to `NodeSDK`. It works without AWS.
 

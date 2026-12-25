@@ -15,7 +15,7 @@ import {
 const scope = "app=restaurant&environment=production";
 const hex = (seed: number, length: number) =>
   seed.toString(16).padStart(length, "0");
-// Distinct first eight characters: the list shows the ID's start.
+// Distinct last eight characters: the list shows the ID's end.
 const traceId = (seed: number) => "c".repeat(24) + hex(seed, 8);
 const spanId = (seed: number) => hex(seed, 16);
 

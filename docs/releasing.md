@@ -5,7 +5,7 @@ For maintainers. A release is a tag, a container image and the SDK's npm package
 ## 1. Prepare
 
 1. Set the product version in `package.json` and `console/package.json` (`npm version <version> --no-git-tag-version` in each folder also updates its lock file) and in the OpenAPI `info` of `src/server.ts`, then run `npm run export:contract`.
-2. The SDK has its own version, the same in `sdk/package.json` and `sdk/version.ts`. It changes when code under `sdk/` did (see [CONTRIBUTING](../CONTRIBUTING.md#pull-requests)). Update the archive name in the README's quick start with it.
+2. The SDK has its own version, the same in `sdk/package.json` and `sdk/version.ts`. It changes when code under `sdk/` did (see [CONTRIBUTING](../CONTRIBUTING.md#pull-requests)). Update the archive name in the README's quick start and the SDK's version in `examples/messaging/package-lock.json` with it.
 3. In `CHANGELOG.md`, turn "Unreleased" into the version and its date, and name the SDK version it contains.
 4. Name the new version where the docs name the current release: the `git clone --branch` commands of `README.md`, `docs/quickstart.md` and `deploy/README.md`, the trial command of `deploy/README.md`, and `PULSERILL_IMAGE` with the comment above it in `deploy/.env.example`. `npm run check:docs-install` lists every one that is left, and an SDK archive name left from step 2.
 

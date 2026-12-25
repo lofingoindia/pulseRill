@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Packages a release from a clean checkout into .local/release/<version>/:
 #   pulserill-<version>-linux-amd64.tar.gz     docker save of pulserill:<version>
-#   pulserill-sdk-<sdk version>.tgz      npm pack of sdk/ (dist + package.json)
+#   pulserill-sdk-<sdk version>.tgz      npm pack of sdk/ (dist, package.json, README, LICENSE)
 #   *.sha256                                    one checksum file per artifact
 #   manifest.json                               versions, commit, image ID, checksums
 # Only linux/amd64 is packaged: arm64 is not qualified.

@@ -27,7 +27,7 @@ Collector configuration is read at startup from environment; npm dev/start/opera
 | HM_MAX_INGEST_POINTS_PER_MINUTE               | 30000              | 1000–100000 globally                                                  |
 | HM_MAX_APP_BATCHES_PER_MINUTE                 | 600                | 30–3000 per app                                                       |
 | HM_MAX_APP_POINTS_PER_MINUTE                  | 10000              | 500–50000 per app                                                     |
-| HM_MAX_CONNECTIONS                            | 256                | 10–1000 accepted sockets                                              |
+| HM_MAX_CONNECTIONS                            | 256                | 10–1000 accepted sockets. A request must arrive whole, headers and body, within 10 s; one that has not is answered 408 and closed at most 2 s later, so a slow sender cannot keep a socket longer |
 | HM_MAX_SSE_CLIENTS                            | 50                 | 2–200 (1 is refused: the reserve below would leave the Console no stream); additionally ten per credential, except the installed Console's signed relay streams, which together may hold this total minus a one-fifth reserve (at least one) and are capped at eight per user and four per session |
 | HM_MAX_QUERY_DAYS / HM_MAX_QUERY_POINTS       | 180 / 1000         | 1–365 / 10–2000                                                       |
 | HM_MAX_TRACES_PER_MINUTE                      | 6000               | 1–60000 new traces per app; a trace protocol v2 or OTLP trace past it is refused whole (`trace_quota`, see [error codes](error-codes.md)), a v1 packet gets `429 trace_quota` |

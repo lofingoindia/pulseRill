@@ -271,6 +271,9 @@ export async function createStorageRuntime(
     bodyLimit: config.bodyBytes,
     requestTimeout: 10000,
     connectionTimeout: 15000,
+    // Node allows 60 s for the headers and looks for requests past either
+    // deadline only every 30 s unless told otherwise.
+    http: { headersTimeout: 10000, connectionsCheckingInterval: 2000 },
     forceCloseConnections: true,
   });
   app.server.maxConnections = config.maxConnections;

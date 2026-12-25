@@ -336,3 +336,45 @@ test("an OTLP export is one however its path is spelled: its limit and its error
     await r.close();
   }
 });
+
+test("a request that does not arrive in time gets 408 within seconds of its deadline; a steady one is served", async () => {
+  const r = await started();
+  try {
+    const { server } = r.runtime.app;
+    /** Sends `start`, then `part` every 200 ms, `parts` times or until answered. */
+    const trickle = (start: string, part: string, parts = Infinity) =>
+      new Promise<string>((resolve, reject) => {
+        let answer = "";
+        const socket = connect(r.port, "127.0.0.1", () => socket.write(start));
+        const timer = setInterval(() => {
+          if (parts-- > 0) socket.write(part);
+          else clearInterval(timer);
+        }, 200);
+        const overdue = setTimeout(() => socket.destroy(Error("no answer")), 8000);
+        socket.on("data", (chunk) => (answer += chunk));
+        socket.on("error", reject);
+        socket.on("close", () => {
+          clearInterval(timer);
+          clearTimeout(overdue);
+          resolve(answer);
+        });
+      });
+    const post = `POST /v1/traces HTTP/1.1\r\nHost: x\r\nConnection: close\r\n`;
+    // Three seconds: longer than Node waits between two looks at the deadlines.
+    const steady = await trickle(post + "Content-Length: 15\r\n\r\n", "x", 15);
+    assert.equal(status(steady), 401, steady);
+    assert.deepEqual([server.headersTimeout, server.requestTimeout], [10000, 10000]);
+    // The rest checks how soon a request past them is noticed.
+    server.headersTimeout = server.requestTimeout = 1000;
+    const started = performance.now();
+    for (const answer of await Promise.all([
+      trickle(post + "X: ", "x"),
+      trickle(post + "Transfer-Encoding: chunked\r\n\r\n", "1\r\nx\r\n"),
+    ]))
+      assert.equal(status(answer), 408, answer);
+    assert.ok(performance.now() - started < 6000);
+    await r.recovered();
+  } finally {
+    await r.close();
+  }
+});

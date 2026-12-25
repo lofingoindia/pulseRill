@@ -32,7 +32,7 @@ mkdir ~/hello-api   # the example app
 ```sh
 cd ~/pulseRill && npm ci --ignore-scripts && npm run build:sdk && npm pack ./sdk
 cd ~/hello-api && npm init -y
-npm install ~/pulseRill/pulserill-sdk-1.0.8.tgz
+npm install ~/pulseRill/pulserill-sdk-1.1.0.tgz
 ```
 
 **4. Save this as `~/hello-api/app.mjs`:**

@@ -344,11 +344,12 @@ test("maintenance and its checkpoints keep their pace after the clock was turned
   const cleanup = t.mock.method(f.store, "cleanup"),
     checkpoint = t.mock.method(f.store, "checkpoint");
   let monitor: Awaited<ReturnType<typeof createMonitor>> | undefined;
-  /** Passes, one every 1.1 s, and checkpoints during eleven seconds. */
+  /** Passes, one every 1.1 s, and checkpoints during eleven busy seconds. */
   const run = () => {
     const before = [cleanup.mock.callCount(), checkpoint.mock.callCount()];
     for (let elapsed = 0; elapsed < 11000; elapsed += 100) {
       wall += 100;
+      write(f.store);
       t.mock.timers.tick(100);
     }
     return [
@@ -365,6 +366,36 @@ test("maintenance and its checkpoints keep their pace after the clock was turned
     assert.deepEqual(run(), [10, 10]);
     wall -= 3600000;
     assert.deepEqual(run(), [10, 10]);
+  } finally {
+    await monitor?.close();
+    f.destroy();
+  }
+});
+
+test("an idle collector makes one maintenance pass in ten seconds, until something is written or storage is under pressure", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const f = fixture();
+  const cleanup = t.mock.method(f.store, "cleanup"),
+    use = f.store.storage.bind(f.store);
+  let pressure: ReturnType<typeof use>["pressure"] = "normal";
+  t.mock.method(f.store, "storage", () => ({ ...use(), pressure }));
+  let monitor: Awaited<ReturnType<typeof createMonitor>> | undefined;
+  /** Passes during `seconds`. */
+  const passes = (seconds: number) => {
+    const before = cleanup.mock.callCount();
+    for (let tick = 0; tick < seconds * 10; tick++) t.mock.timers.tick(100);
+    return cleanup.mock.callCount() - before;
+  };
+  try {
+    monitor = await createMonitor({ store: f.store, config: f.config, logger: false });
+    // Past the start and one health evaluation, which writes every 15 s.
+    passes(16);
+    assert.equal(passes(9.9), 1);
+    write(f.store);
+    assert.equal(passes(1.1), 1, "a write is followed by the next regular pass");
+    pressure = "soft";
+    passes(10);
+    assert.equal(passes(11), 10, "no pass is skipped under pressure");
   } finally {
     await monitor?.close();
     f.destroy();

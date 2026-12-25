@@ -1632,15 +1632,32 @@ export async function createMonitor(
     );
     // Counted in ticks: after the clock is turned back, a deadline on it would
     // not come until the old time returned.
-    let maintenanceWait = 0;
+    let maintenanceWait = 0,
+      idlePasses = 0,
+      changes: number | undefined;
+    const totalChanges = () =>
+      store.one<{ changes: number }>("SELECT total_changes() AS changes")!
+        .changes;
     timers.push(
       setInterval(
         () =>
           guarded(() => {
             if (maintenanceWait-- > 0) return;
+            // Nothing was written since a pass that found nothing to do, so
+            // another would only write and flush its own marker. What expires
+            // with time alone waits for the ninth, within ten seconds.
+            if (idlePasses < 8 && totalChanges() === changes) {
+              idlePasses++;
+              maintenanceWait = 10;
+              return;
+            }
+            idlePasses = 0;
+            changes = undefined;
+            const { pending, pressure, deletedRows } = store.cleanup();
             // Just over a second, or, with work pending, one tick without a pass,
             // so that slow passes do not run back to back.
-            maintenanceWait = store.cleanup().pending ? 1 : 10;
+            maintenanceWait = pending ? 1 : 10;
+            if (!pending && !pressure && !deletedRows) changes = totalChanges();
           }),
         100,
       ),

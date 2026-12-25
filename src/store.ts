@@ -484,6 +484,7 @@ export class Store {
     vacuumMs: 0,
     deletedRows: 0,
     pending: false,
+    pressure: false,
     exceededBudget: false,
   };
   constructor(
@@ -3607,6 +3608,7 @@ export class Store {
       vacuumMs: 0,
       deletedRows: 0,
       pending: false,
+      pressure: false,
       exceededBudget: false,
     };
     try {
@@ -3614,7 +3616,8 @@ export class Store {
         this.nextCopyCheckAt = now + 3600000;
         expirePreMigrationCopy(this.config.dataDir, now);
       }
-      const pressure = this.storage().pressure !== "normal";
+      const pressure = (report.pressure =
+        this.storage().pressure !== "normal");
       report.filesystemMs = performance.now() - started;
       const scopes = this.all<Scope>(
         "SELECT DISTINCT app,environment FROM services ORDER BY app,environment",

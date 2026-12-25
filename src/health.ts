@@ -229,11 +229,15 @@ export function serviceEvidence(
     requests >= 100
       ? errors / requests >= policy.errorRate
       : requests > 0 && errors >= 5 && errors / requests >= 0.5;
-  // Without a heartbeat, the requests in its traces tell how a service does:
-  // failing ones always, the others unless the source stopped reporting. They
-  // are no heartbeat, and must not hide that one is missing.
-  const traced = !fresh.length && enabled && fromTraces && requests > 0;
-  if (traced && reason !== "stopped_reporting") {
+  // The requests in its traces tell how a service does that never sent a
+  // heartbeat. They must not hide that one is missing: of a service that sent
+  // one, only failing requests count, and none once it stopped reporting.
+  const traced =
+    !fresh.length &&
+    reason === "telemetry_stale" &&
+    fromTraces &&
+    requests > 0;
+  if (traced && !observations.length) {
     if (requests >= 100 || errors / requests < 0.5) {
       status = "Healthy";
       reason = "requests_served";

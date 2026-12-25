@@ -128,13 +128,16 @@ What health makes of them, over the last five minutes:
 | The service | Status |
 | --- | --- |
 | sends heartbeats, or a probe checks it | as before, and Degraded when its requests fail or are slow ([thresholds](incident-runbook.md)) |
-| sends no heartbeat, and its requests fail or are slow | Degraded, with an incident after three observations (one a minute) |
-| sends no heartbeat, and fewer than half of its requests fail, or fewer than the threshold from 100 requests on | Healthy (`requests_served`) |
-| sends no heartbeat, and has only a few requests, most of them failed | Unknown (`too_few_requests`) |
-| sends no heartbeat and no request | Unknown. This opens no incident, because no requests can mean no traffic. An open incident stays open until requests succeed |
-| sent heartbeats and stopped | Unknown, with the incident of [a service that stops reporting](incident-runbook.md#a-service-that-stops-reporting), or Degraded when its requests fail. Successful requests do not make it Healthy again, also after a move from the PulseRill SDK to OpenTelemetry alone: that takes until the last heartbeat is older than the 1-minute detail, seven days by default |
+| never sent a heartbeat, and its requests fail or are slow | Degraded, with an incident after three observations (one a minute) |
+| never sent a heartbeat, and fewer than half of its requests fail, or fewer than the threshold from 100 requests on | Healthy (`requests_served`) |
+| never sent a heartbeat, and has only a few requests, most of them failed | Unknown (`too_few_requests`) |
+| never sent a heartbeat, and has no request | Unknown. This opens no incident, because no requests can mean no traffic. An open incident stays open until requests succeed |
+| sent heartbeats and stopped, and sends nothing but traces | Unknown, with the incident of [a service that stops reporting](incident-runbook.md#a-service-that-stops-reporting), whatever its requests do |
+| sent heartbeats and stopped, but metrics, queues or events still arrive | Unknown, or Degraded when its requests fail or are slow. Successful requests neither make it Healthy nor end an incident |
 
-So a service that sends only traces and crashes is not reported. Add an HTTP probe (`HM_PROBES_FILE`, [configuration](configuration.md)) for a service whose silence must raise an alert. In `GET /v1/services`, `signals.fromTraces` is `true` when the numbers come from traces; `freshness` and `instances` stay about heartbeats.
+A service moved from the PulseRill SDK to OpenTelemetry alone has stopped its heartbeats: it keeps that incident, and its requests decide only once its last heartbeat is older than the 1-minute detail, seven days by default.
+
+A service that sends only traces and crashes is not reported. Add an HTTP probe (`HM_PROBES_FILE`, [configuration](configuration.md)) for a service whose silence must raise an alert. In `GET /v1/services`, `signals.fromTraces` is `true` when the numbers come from traces; `freshness` and `instances` stay about heartbeats.
 
 ## Responses
 

@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { evaluateHealth, serviceEvidence } from "../src/health.js";
 import { defaultPolicy } from "../src/config.js";
 import { createMonitor } from "../src/server.js";
-import type { HealthStatus, SpanV2 } from "../src/protocol.js";
+import type { HealthStatus, MetricsBatch, SpanV2 } from "../src/protocol.js";
 import type { Incident, State } from "../src/store.js";
 import { fixture } from "./fixture.js";
 import {
@@ -60,6 +60,12 @@ function simulate() {
       { charged: new Set(), stored: 0, inserted: new Set() },
       clock.now,
     );
+  const metrics = (...entries: MetricsBatch["metrics"]) =>
+    store.ingestMetrics(
+      { ...packet(), start: clock.now - 1000, end: clock.now, metrics: entries },
+      f.credential,
+      clock.now,
+    );
   const beat = (status: HealthStatus = "Healthy", reason = "process_alive") =>
     store.ingestHeartbeat(
       {
@@ -81,23 +87,16 @@ function simulate() {
     span,
     send,
     beat,
+    /** A packet that says nothing about health or requests. */
+    active: () => metrics({ name: "http.active", value: 3, labels: {} }),
     /** `count` requests, `failed` of them answered with 500. */
     requests: (count: number, failed = 0) =>
       send(Array.from({ length: count }, (_, i) => span({ code: i < failed ? 500 : 200 }))),
     /** Requests the service counts itself, as the PulseRill SDK does. */
     own: (value: number, errors = 0) =>
-      store.ingestMetrics(
-        {
-          ...packet(),
-          start: clock.now - 1000,
-          end: clock.now,
-          metrics: [
-            { name: "http.requests", value, labels: { route: "/orders/:id" } },
-            { name: "http.errors", value: errors, labels: { route: "/orders/:id" } },
-          ],
-        },
-        f.credential,
-        clock.now,
+      metrics(
+        { name: "http.requests", value, labels: { route: "/orders/:id" } },
+        { name: "http.errors", value: errors, labels: { route: "/orders/:id" } },
       ),
     /** `count` minutes, each with what `each` sends and four evaluations. */
     minutes(count: number, each: () => void = () => {}) {
@@ -235,28 +234,50 @@ simulated("too few failures for an incident are not shown as Healthy", (s) => {
   assert.equal(s.state(), "Healthy requests_served");
 });
 
-simulated("requests in traces do not hide that the heartbeats of a service stopped", (s) => {
-  s.minutes(3, () => {
-    s.beat();
-    s.requests(10);
-  });
+simulated("requests in traces neither hide nor delay that a service stopped reporting", (s) => {
+  s.minutes(3, s.beat);
   const last = s.clock.now - 60000;
-  s.minutes(6, () => s.requests(10));
+  // Their error rate rises above the threshold and falls below it again.
+  for (let i = 0; i < 4; i++) {
+    s.minutes(1, () => s.requests(12, 12));
+    s.minutes(1, () => s.requests(250));
+    s.minutes(1);
+  }
+  assert.equal(s.state(), "Unknown stopped_reporting");
   const [incident] = s.incidents();
   assert.deepEqual([incident.status, incident.reason], ["Unknown", "stopped_reporting"]);
   const after = (incident.opened - last) / 1000;
   assert.ok(after >= 270 && after <= 300, `${after} s after the last heartbeat`);
-  // Nor that the requests of a silent service fail.
-  s.minutes(8, () => s.requests(10, 10));
+  assert.deepEqual(s.events(), ["opened"]);
+  s.minutes(2, s.beat);
+  assert.deepEqual(s.events(), ["opened", "resolved"]);
+});
+
+simulated("good requests in traces do not recover a service whose heartbeats stopped while other packets arrive", (s) => {
+  s.minutes(5, () => {
+    s.beat("Down");
+    s.active();
+  });
+  assert.equal(s.state(), "Down process_alive");
+  const good = () => {
+    s.active();
+    s.requests(10);
+  };
+  s.minutes(8, good);
+  assert.equal(s.state(), "Unknown telemetry_stale");
+  assert.deepEqual(s.events(), ["opened"]);
+  // Failing ones are the only evidence there is.
+  s.minutes(5, () => {
+    s.active();
+    s.requests(100, 100);
+  });
   assert.equal(s.state(), "Degraded api_error_rate");
-  assert.deepEqual([s.incidents()[0].status, s.incidents()[0].reason], ["Degraded", "api_error_rate"]);
-  // Good requests do not end it; heartbeats do.
-  s.minutes(12, () => s.requests(10));
-  assert.equal(s.state(), "Unknown stopped_reporting");
+  s.minutes(12, good);
+  assert.equal(s.state(), "Unknown telemetry_stale");
+  assert.deepEqual(s.events(), ["opened", "updated"]);
   assert.equal(s.incidents()[0].resolved, null);
   s.minutes(2, s.beat);
-  assert.deepEqual(s.events(), ["opened", "updated", "stopped_reporting", "resolved"]);
-  assert.equal(s.incidents().length, 1);
+  assert.deepEqual(s.events(), ["opened", "updated", "resolved"]);
 });
 
 simulated("a service moved from heartbeats to traces is judged by these once its last heartbeat is off the record", (s) => {

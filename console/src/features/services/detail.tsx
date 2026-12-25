@@ -451,10 +451,10 @@ export default function ServiceDetail() {
                           environment's error and latency thresholds. A status
                           changes only after consecutive observations agree.
                           Without a fresh heartbeat the status shows No
-                          heartbeat, which is never counted as healthy, unless
-                          the service's OpenTelemetry traces show how its
-                          requests do. Traces never hide that heartbeats
-                          stopped.
+                          heartbeat, which is never counted as healthy. A
+                          service that never sent one is judged by the requests
+                          in its OpenTelemetry traces. Traces do not hide that
+                          heartbeats stopped.
                         </p>
                       </details>
                     </Panel>

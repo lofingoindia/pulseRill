@@ -262,7 +262,7 @@ export function rabbitmqAdapter(options: RabbitProbeOptions) {
     };
   }
   return async (): Promise<RabbitSnapshot> => {
-    if (cached && Date.now() < nextAt) return cached;
+    if (cached && performance.now() < nextAt) return cached;
     if (busy)
       return (
         cached ?? {
@@ -279,7 +279,7 @@ export function rabbitmqAdapter(options: RabbitProbeOptions) {
     const observedAt = Date.now(),
       start = performance.now(),
       controller = new AbortController();
-    nextAt = observedAt + interval * 1000;
+    nextAt = start + interval * 1000;
     busy = true;
     const snapshot: RabbitSnapshot = {
       status: "Unknown",

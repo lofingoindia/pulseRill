@@ -236,6 +236,7 @@ test("collector outage cooldown bounds attempts and packet expiry without blocki
   let now = Date.now(),
     calls = 0;
   context.mock.method(Date, "now", () => now);
+  context.mock.method(performance, "now", () => now);
   context.mock.method(Math, "random", () => 0);
   const client = new MonitorClient({
     ...options,

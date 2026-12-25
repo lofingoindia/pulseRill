@@ -96,6 +96,7 @@ test("traceparent validates zero IDs, version, casing and flags", () => {
 test("hot path updates memory and never sends; retry preserves exact batch identity", async (context) => {
   let now = Date.now();
   context.mock.method(Date, "now", () => now);
+  context.mock.method(performance, "now", () => now);
   const packets: string[] = [];
   const client = new MonitorClient({
     ...options,

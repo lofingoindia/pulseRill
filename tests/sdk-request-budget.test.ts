@@ -73,6 +73,7 @@ test("at the collector's request limit, span pressure stays under it and every s
   // One fixed instant, so the limiter's minute cannot roll over mid-test.
   const now = Date.now();
   t.mock.method(Date, "now", () => now);
+  t.mock.method(performance, "now", () => now);
   const f = fixture({ NODE_ENV: "test", HM_REQUESTS_PER_MINUTE: "10" });
   const monitor = await createMonitor({
     config: f.config,
@@ -144,6 +145,7 @@ test("spanSync spans start span-pressure sends too, instead of overflowing the b
 test("429 rate_limit with Retry-After pauses export exactly that long and retries the same packet without spending its attempts", async (t) => {
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
+  t.mock.method(performance, "now", () => now);
   t.mock.method(Math, "random", () => 0);
   const sent: string[] = [];
   let refusals = 4;
@@ -194,6 +196,7 @@ test("429 rate_limit with Retry-After pauses export exactly that long and retrie
 test("429 rate_limit without Retry-After (an older collector) keeps the 15 s outage pause", async (t) => {
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
+  t.mock.method(performance, "now", () => now);
   t.mock.method(Math, "random", () => 0);
   const sent: string[] = [];
   const client = new MonitorClient({
@@ -293,6 +296,7 @@ test("spans of about 1 KB go out in packets of up to 1 MiB: a minute at 1350 spa
 test("with 1 KB spans at the collector's request limit, every span is stored", async (t) => {
   const now = Date.now();
   t.mock.method(Date, "now", () => now);
+  t.mock.method(performance, "now", () => now);
   const f = fixture({ NODE_ENV: "test", HM_REQUESTS_PER_MINUTE: "10" });
   const monitor = await createMonitor({
     config: f.config,
@@ -771,6 +775,7 @@ for (const code of ["trace_quota", "span_quota"])
   test(`429 ${code} without Retry-After backs off that trace packet, longer each time (#145)`, async (t) => {
     let now = Date.now();
     t.mock.method(Date, "now", () => now);
+    t.mock.method(performance, "now", () => now);
     t.mock.method(Math, "random", () => 0); // The shortest jitter: half the delay.
     const sent: string[] = [];
     let metrics = 0;
@@ -822,6 +827,7 @@ for (const code of ["trace_quota", "span_quota"])
 test("a Retry-After below a second on 429 rate_limit still pauses export for a second", async (t) => {
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
+  t.mock.method(performance, "now", () => now);
   const sent: string[] = [];
   const client = new MonitorClient({
     app: "budget",
@@ -863,6 +869,7 @@ for (const [name, refusal] of [
   test(`${name} with Retry-After is not a per-minute budget: it keeps the outage pause and spends an attempt`, async (t) => {
     let now = Date.now();
     t.mock.method(Date, "now", () => now);
+    t.mock.method(performance, "now", () => now);
     t.mock.method(Math, "random", () => 0);
     let sent = 0;
     const client = new MonitorClient({

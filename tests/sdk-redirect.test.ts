@@ -545,9 +545,9 @@ test("an async publicEndpoint classifier fails closed and its rejection is swall
 
 test("export resumes after the transport hangs on more calls than the abandoned cap", async () => {
   let calls = 0;
-  let now = Date.now();
-  const realNow = Date.now;
-  Date.now = () => now;
+  let now = performance.now();
+  const realNow = performance.now;
+  performance.now = () => now;
   const { monitor } = client({
     timeoutMs: 100,
     onError: () => {},
@@ -582,7 +582,7 @@ test("export resumes after the transport hangs on more calls than the abandoned 
     assert.equal(monitor.stats().transportBlocked, false);
     assert.ok(monitor.stats().abandonedTransports <= 3);
   } finally {
-    Date.now = realNow;
+    performance.now = realNow;
     await monitor.shutdown();
   }
 });

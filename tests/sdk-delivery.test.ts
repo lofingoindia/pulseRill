@@ -8,6 +8,7 @@ import { fixture } from "./fixture.js";
 test("64 distinct roots form admissible immutable packets; minute exhaustion refuses the traces past it whole, acknowledged and never replayed (#181)", async (t) => {
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
+  t.mock.method(performance, "now", () => now);
   t.mock.method(Math, "random", () => 0);
   // Pin the collector's per-minute trace quota below 64 roots (the default is
   // now 6000) so minute exhaustion and the packet-wide quota stay exercised.
@@ -318,6 +319,7 @@ const quotaDefinition = (name: string) => ({
 test("a metrics ack with rejected custom samples counts them as dropped and mutes those metrics until the next UTC minute", async (t) => {
   let now = Math.floor(Date.now() / 60000) * 60000 + 10000;
   t.mock.method(Date, "now", () => now);
+  t.mock.method(performance, "now", () => now);
   const sent: { kind: string; metrics?: { name: string; value?: number }[] }[] = [];
   const events: object[] = [];
   let ack: unknown = {
@@ -848,4 +850,41 @@ test("a trace acknowledgment's quota refusals are reported by name, and warned a
   assert.match(spanMessage, /rejected \(HTTP 200 span_quota\)/);
   assert.match(spanMessage, /per-second span quota was full/);
   assert.match(spanMessage, /HM_MAX_SPANS_PER_SECOND/);
+});
+
+test("a wall-clock step neither holds export back nor expires the queue", async (t) => {
+  let wall = Date.now(),
+    clock = 5000;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => clock);
+  for (const step of [-3600000, 300000]) {
+    const sent: string[] = [];
+    let down = true;
+    const client = new MonitorClient({
+      ...base,
+      onError: () => {},
+      transport: async (url, init) => {
+        if (down) throw new Error("down");
+        if (url.endsWith("/heartbeat")) sent.push(init.body);
+        return new Response("{}");
+      },
+    });
+    try {
+      for (let i = 0; i < 3; i++) client.heartbeat("Healthy", "connected");
+      await client.flush();
+      const cooldown = client.stats().retryAt - wall;
+      assert.ok(cooldown >= 15000 && cooldown <= 30000, `${cooldown}`);
+      down = false;
+      wall += step;
+      await client.flush();
+      assert.equal(sent.length, 0, "the cooldown holds");
+      assert.equal(client.stats().retryAt - wall, cooldown);
+      clock += cooldown;
+      await client.flush();
+      assert.equal(sent.length, 3);
+      assert.equal(client.stats().dropped, 0);
+    } finally {
+      await client.shutdown();
+    }
+  }
 });

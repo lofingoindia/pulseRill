@@ -275,6 +275,7 @@ export type SpanOptions<T> = {
 type Packet = {
   kind: string;
   body: string;
+  /** Monotonic, like retryAt and every other age and cooldown: a wall-clock step must not hold or expire packets. */
   at: number;
   attempts: number;
   unconfirmed: boolean;
@@ -963,7 +964,7 @@ export class MonitorClient {
     this.pending.push({
       kind,
       body: text,
-      at: Date.now(),
+      at: performance.now(),
       attempts: 0,
       unconfirmed: false,
       retryAt: 0,
@@ -2494,6 +2495,7 @@ export class MonitorClient {
     }
   }
   stats() {
+    const retryAt = this.nextRetryAt();
     return {
       dropped: this.dropped,
       flushFailures: this.failed,
@@ -2524,11 +2526,12 @@ export class MonitorClient {
       transportBlocked:
         this.transportBusy ||
         (this.abandonedCalls.size >= maxAbandonedTransports &&
-          Date.now() - this.abandonedCalls.values().next().value!.at < abandonedRecoveryMs),
+          performance.now() - this.abandonedCalls.values().next().value!.at < abandonedRecoveryMs),
       pendingBytes: this.pending.reduce((bytes, packet) => bytes + Buffer.byteLength(packet.body), 0),
-      retryAt: this.nextRetryAt(),
+      /** When export may resume after a failure (epoch ms); 0 or past when nothing waits. */
+      retryAt: retryAt && Math.round(Date.now() + retryAt - performance.now()),
       quotaThrottledPackets: this.pending.filter(
-        (packet) => packet.retryAt > Date.now(),
+        (packet) => packet.retryAt > performance.now(),
       ).length,
       shutdown: this.shutdownSummary ? { ...this.shutdownSummary } : null,
     };
@@ -2758,7 +2761,7 @@ export class MonitorClient {
     this.flushing = completion.finally(() => {
       this.flushing = null;
       if (!this.transportBlocked() && this.pending.length)
-        this.scheduleSend(Math.max(0, this.nextRetryAt() - Date.now()));
+        this.scheduleSend(Math.max(0, this.nextRetryAt() - performance.now()));
       else if (this.spans.length >= this.pressureSpans && this.traceSlots() > 0)
         this.scheduleSend(0);
     });
@@ -2775,7 +2778,7 @@ export class MonitorClient {
   private scheduleSend(delay: number) {
     if (this.stopped || this.options.timers === false) return;
     delay = Math.max(delay, this.pausedUntil - performance.now());
-    const at = Date.now() + delay;
+    const at = performance.now() + delay;
     if (this.retryTimer && this.scheduledAt <= at) return;
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.scheduledAt = at;
@@ -3037,7 +3040,7 @@ export class MonitorClient {
       i < batchSize && this.pending.length && performance.now() < deadline;
       i++
     ) {
-      if (this.transportBlocked() || Date.now() < this.retryAt) break;
+      if (this.transportBlocked() || performance.now() < this.retryAt) break;
       const kinds = new Set<string>();
       const packet = this.pending.find((candidate) => {
         if (kinds.has(candidate.kind)) return false;
@@ -3046,13 +3049,13 @@ export class MonitorClient {
         // independent metrics/heartbeat, or allow a newer trace to skip it.
         return (
           !attempted.has(candidate) &&
-          (Date.now() - candidate.at > 240000 ||
+          (performance.now() - candidate.at > 240000 ||
             candidate.attempts >= 3 ||
-            Date.now() >= candidate.retryAt)
+            performance.now() >= candidate.retryAt)
         );
       });
       if (!packet) break;
-      if (Date.now() - packet.at > 240000 || packet.attempts >= 3) {
+      if (performance.now() - packet.at > 240000 || packet.attempts >= 3) {
         this.pending.splice(this.pending.indexOf(packet), 1);
         this.dropped++;
         this.droppedSpans.expired += packet.spans ?? 0;
@@ -3170,7 +3173,7 @@ export class MonitorClient {
           settled = true;
           if (abandoned) this.abandonedCalls.delete(abandoned);
           release();
-          if (!this.flushing && this.pending.length) this.scheduleSend(Math.max(0, this.nextRetryAt() - Date.now()));
+          if (!this.flushing && this.pending.length) this.scheduleSend(Math.max(0, this.nextRetryAt() - performance.now()));
         });
         const response = await Promise.race([operation, expired]);
         packet.unconfirmed = false;
@@ -3248,7 +3251,7 @@ export class MonitorClient {
           this.report({ kind: "throttled", status, code: errorCode });
           const delay = Math.max(retryAfterMs, Math.min(30000, 1000 * 2 ** (packet.attempts - 1)));
           packet.retryAt =
-            Date.now() + (retryAfterMs ? delay : Math.round(delay * (0.5 + Math.random() * 0.5)));
+            performance.now() + (retryAfterMs ? delay : Math.round(delay * (0.5 + Math.random() * 0.5)));
         } else if (
           status === 429 &&
           retryAfterMs &&
@@ -3264,7 +3267,7 @@ export class MonitorClient {
           this.failed++;
           packet.attempts--;
           this.report({ kind: "unavailable", status, code: errorCode });
-          this.retryAt = Date.now() + Math.max(1000, retryAfterMs);
+          this.retryAt = performance.now() + Math.max(1000, retryAfterMs);
           break;
         } else {
           this.report({ kind: "unavailable", status, code: errorCode });
@@ -3276,7 +3279,7 @@ export class MonitorClient {
           // The transport ignored the abort. Give up on it and free the slot,
           // so one hung call cannot stop every later export; at most
           // maxAbandonedTransports such calls stay outstanding.
-          abandoned = { at: Date.now() };
+          abandoned = { at: performance.now() };
           this.abandonedCalls.add(abandoned);
           this.transportTimeouts++;
           release();
@@ -3307,7 +3310,7 @@ export class MonitorClient {
     // again (#50). A transport that never settles can then leave about one
     // call per retry cooldown behind, each holding what that transport keeps.
     const oldest = this.abandonedCalls.values().next().value!;
-    if (Date.now() - oldest.at < abandonedRecoveryMs) return true;
+    if (performance.now() - oldest.at < abandonedRecoveryMs) return true;
     this.abandonedCalls.delete(oldest);
     return false;
   }
@@ -3422,7 +3425,7 @@ export class MonitorClient {
       kinds.add(packet.kind);
       next = Math.min(
         next,
-        packet.attempts >= 3 || Date.now() - packet.at > 240000
+        packet.attempts >= 3 || performance.now() - packet.at > 240000
           ? 0
           : packet.retryAt,
       );
@@ -3436,7 +3439,7 @@ export class MonitorClient {
     // Automatic draining must not compress the former 15-second export cadence
     // into three immediate outage attempts. Retain the finite attempt/age limits
     // and honor collector-wide overload advice without sleeping business work.
-    this.retryAt = Date.now() + Math.max(15000, retryAfterMs, Math.round(delay * (0.5 + Math.random() * 0.5)));
+    this.retryAt = performance.now() + Math.max(15000, retryAfterMs, Math.round(delay * (0.5 + Math.random() * 0.5)));
   }
   startRuntimeMetrics() {
     if (this.stopped || this.runtimeTimer) return;
@@ -3495,7 +3498,7 @@ export class MonitorClient {
         !this.transportBlocked() &&
         performance.now() < deadline
       ) {
-        const cooldown = Math.max(0, this.nextRetryAt() - Date.now());
+        const cooldown = Math.max(0, this.nextRetryAt() - performance.now());
         if (cooldown) {
           if (cooldown >= deadline - performance.now()) break;
           await new Promise<void>((resolve) => setTimeout(resolve, cooldown));

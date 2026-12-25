@@ -4,7 +4,7 @@ One PulseRill container (collector and Console in one process) behind Caddy, whi
 
 ## Requirements
 
-- Linux on amd64, Docker Engine 25 or later with the Compose plugin, and `flock` (util-linux, present on every common distribution). The image also builds for arm64 (`scripts/build-image.sh --platform linux/arm64`), but arm64 has **not** been qualified.
+- Linux on amd64, Docker Engine 25 or later with the Compose plugin, and `flock` and `setsid` (util-linux, present on every common distribution). The image also builds for arm64 (`scripts/build-image.sh --platform linux/arm64`), but arm64 has **not** been qualified.
 - A DNS name pointing at the host, and ports 80 and 443 reachable from the internet (Caddy needs them to obtain its certificate). For a local trial use `localhost` instead.
 - An accurate clock (`timedatectl` should show `System clock synchronized: yes`). MFA codes are time-based.
 - A **local** disk for Docker volumes (SSD/NVMe or an ordinary cloud block volume). Never NFS/CIFS: SQLite WAL locking is not safe there. Disk flush latency must be p99 ≤ 30 ms; check it after installing with the command under [Troubleshooting](#troubleshooting).

@@ -121,8 +121,9 @@ wait_healthy() {
   # A command killed while Compose was replacing the container leaves two, and
   # the next `up` fails on them. All data is in the volume, so start afresh.
   # Containers of `compose run`, such as one still verifying a backup, do not count.
-  [ "$(compose ps -a pulserill --format '{{.Label "com.docker.compose.oneoff"}}' 2>/dev/null | grep -c False)" -le 1 ] || compose rm -sf pulserill >/dev/null 2>&1 || true
-  compose up -d --wait --wait-timeout "$1" >/dev/null 2>&1 || return 1
+  # Not through compose(): its redirection would also silence a trap that runs meanwhile.
+  [ "$(compose ps -a pulserill --format '{{.Label "com.docker.compose.oneoff"}}' 2>/dev/null | grep -c False)" -le 1 ] || docker compose rm -sf pulserill >/dev/null 2>&1 || true
+  docker compose up -d --wait --wait-timeout "$1" >/dev/null 2>&1 || return 1
   local id started limit deadline body code phase next=$((SECONDS + 30))
   id="$(compose ps -q pulserill)" || return 1
   started="$(docker inspect -f '{{.State.StartedAt}}' "$id")" || return 1
@@ -239,13 +240,16 @@ case "$cmd" in
     # Docker's commands handle Ctrl-C themselves, so ignoring it here is not
     # enough: a second one would end them. In a session of their own they never
     # get it. An interrupted stop still goes on in the container, and until it
-    # has exited "up" would leave it as it is: wait for that first.
+    # has exited "up" would leave it as it is: wait for that first. After an
+    # interrupted replacement of the container "up" can fail: start afresh.
     start_again() {
       trap '' INT TERM HUP PIPE; set +e
       log "starting PulseRill again"
-      setsid -w docker rm -f "$copier" >/dev/null 2>&1
-      [ -n "$stopped" ] || setsid -w docker compose stop pulserill >/dev/null 2>&1
-      setsid -w docker compose up -d >/dev/null 2>&1 || log "ERROR: PulseRill is stopped; start it with 'docker compose up -d'"
+      setsid docker rm -f "$copier" >/dev/null 2>&1
+      [ -n "$stopped" ] || setsid docker compose stop pulserill >/dev/null 2>&1
+      setsid docker compose up -d >/dev/null 2>&1 \
+        || { setsid docker compose rm -sf pulserill; setsid docker compose up -d; } >/dev/null 2>&1 \
+        || log "ERROR: PulseRill is stopped; start it with 'docker compose up -d'"
     }
     stopped=""
     trap start_again EXIT

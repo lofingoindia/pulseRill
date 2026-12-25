@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import Database from "better-sqlite3";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -427,9 +427,12 @@ case " $* " in
     event stop ;;
   # The oneoff labels of the collector and of a verification that still runs.
   *" compose ps -a"*) printf 'False\\nTrue\\n' ;;
-  *" compose rm "*) event "remove the collector" ;;
+  *" compose rm "*) rm -f "$FAKE/half-replaced"; event "remove the collector" ;;
   *" compose up "*)
     [ ! -e "$FAKE/slow-up" ] || "$NODE" -e "$SLOW_UP" || exit
+    # Interrupted while it replaces the container, it makes the next one fail.
+    if [ -e "$FAKE/replace" ]; then mv "$FAKE/replace" "$FAKE/half-replaced"; event replacing; exec sleep 60; fi
+    if [ -e "$FAKE/half-replaced" ]; then event "up fails"; exit 1; fi
     event up ;;
 esac
 `;
@@ -471,8 +474,12 @@ function deployment() {
     child.stderr.on("data", (chunk) => (stderr += chunk));
     return { child, done: once(child, "close").then(([code]) => ({ code, stderr })) };
   };
+  // Waits for the script to get somewhere, or to end without.
+  const reached = async (child: ChildProcess, there: () => boolean) => {
+    while (child.exitCode === null && child.signalCode === null && !there()) await delay(20);
+  };
   const backups = () => readdirSync(join(deploy, "backups"));
-  return { ...f, root, deploy, events, start, run: (...args: string[]) => start(...args).done, backups };
+  return { ...f, root, deploy, events, start, reached, run: (...args: string[]) => start(...args).done, backups };
 }
 
 const linux = { skip: process.platform !== "linux" && "pulserill.sh needs a Linux host" };
@@ -550,7 +557,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
     try {
       writeFileSync(join(f.root, "hang"), "");
       const { child, done } = f.start("backup");
-      while (child.exitCode === null && f.events().length < 2) await delay(20);
+      await f.reached(child, () => f.events().length >= 2);
       child.stderr.destroy(); // The terminal is gone too: nothing can be printed.
       process.kill(-child.pid!, signal);
       const { code } = await done;
@@ -567,7 +574,7 @@ test("pulserill.sh backup interrupted while the collector stops waits for that b
   try {
     writeFileSync(join(f.root, "slow-stop"), "");
     const { child, done } = f.start("backup");
-    while (child.exitCode === null && f.events().length < 1) await delay(20);
+    await f.reached(child, () => f.events().length >= 1);
     process.kill(-child.pid!, "SIGINT");
     const { code, stderr } = await done;
     assert.deepEqual(f.events(), ["stopping", "remove the copying container", "stop", "up"]);
@@ -583,9 +590,9 @@ test("pulserill.sh backup interrupted again while it starts the collector still 
   try {
     for (const name of ["hang", "slow-up"]) writeFileSync(join(f.root, name), "");
     const { child, done } = f.start("backup");
-    while (child.exitCode === null && f.events().length < 2) await delay(20);
+    await f.reached(child, () => f.events().length >= 2);
     process.kill(-child.pid!, "SIGINT");
-    while (child.exitCode === null && f.events().at(-1) !== "starting") await delay(20);
+    await f.reached(child, () => f.events().at(-1) === "starting");
     process.kill(-child.pid!, "SIGINT");
     rmSync(join(f.root, "slow-up"));
     const { code, stderr } = await done;
@@ -597,6 +604,31 @@ test("pulserill.sh backup interrupted again while it starts the collector still 
       "up",
     ]);
     assert.equal(code, 1);
+    assert.doesNotMatch(stderr, /ERROR/);
+  } finally {
+    f.allocation.cleanup();
+  }
+});
+
+test("pulserill.sh backup interrupted while the container is replaced says so and starts the collector afresh", linux, async () => {
+  const f = deployment();
+  try {
+    writeFileSync(join(f.root, "replace"), "");
+    const { child, done } = f.start("backup");
+    await f.reached(child, () => f.events().at(-1) === "replacing");
+    process.kill(-child.pid!, "SIGINT");
+    const { code, stderr } = await done;
+    assert.deepEqual(f.events(), [
+      "stop",
+      "backup /backups --copy-only",
+      "replacing",
+      "remove the copying container",
+      "up fails",
+      "remove the collector",
+      "up",
+    ]);
+    assert.equal(code, 1);
+    assert.match(stderr, /starting PulseRill again/);
     assert.doesNotMatch(stderr, /ERROR/);
   } finally {
     f.allocation.cleanup();

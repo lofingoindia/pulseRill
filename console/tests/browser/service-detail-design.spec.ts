@@ -275,3 +275,42 @@ test("Service details: compact evidence, metric kinds, keyboard inspection, gaps
     await viewerContext.close();
   }
 });
+
+test("Service traces show the end of their ids, which tells traces of one second apart", async ({
+  page,
+  monitor,
+}) => {
+  const web = register(monitor, { service: "web-api", type: "api" });
+  const start = "65a1b2c3d4e5f607",
+    ends = ["1111111111111111", "2222222222222222"];
+  await ingest(monitor.origin, web.token, "web-api", "traces", {
+    version: 2,
+    resource: { attributes: {} },
+    spans: ends.map((end) => ({
+      traceId: start + end,
+      spanId: end,
+      name: "GET /orders",
+      kind: "server",
+      start: Date.now() - 1000,
+      durationMs: 5,
+    })),
+  });
+  await signIn(page);
+  await page.goto("/services/web-api?app=restaurant&environment=production");
+  await page.getByRole("tab", { name: "Traces", exact: true }).click();
+  for (const end of ends)
+    await expect(
+      page.getByRole("link", { name: `…${end}`, exact: true }),
+    ).toHaveAttribute("href", new RegExp(`/traces/${start}${end}\\?`));
+  for (const theme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    for (const [name, width, height] of [
+      ["desktop", 1536, 1024],
+      ["mobile", 390, 844],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await capture(page, `service-detail-traces-${theme}-${name}`);
+      await audit(page);
+    }
+  }
+});

@@ -731,7 +731,8 @@ export default function ServiceDetail() {
                                 className="mono"
                                 to={`/traces/${value.id}?${params.toString()}`}
                               >
-                                {value.id.slice(0, 16)}…
+                                {/* Ids start with their second; the end tells traces apart. */}
+                                …{value.id.slice(-16)}
                               </Link>
                             ),
                           },

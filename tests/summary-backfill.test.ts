@@ -21,6 +21,7 @@ import {
   revertSchema16,
   revertSchema17,
   revertSchema18,
+  revertSchema19,
 } from "./schema-history.js";
 import { Store } from "../src/store.js";
 import { migrations } from "../src/migrations.js";
@@ -50,7 +51,7 @@ function oldDatabase() {
   const f = fixture({ NODE_ENV: "test", HM_PRE_MIGRATION_SNAPSHOT: "0" });
   f.store.close();
   const db = new Database(f.store.filename);
-  db.exec(revertSchema18 + revertSchema17 + revertSchema16 + revertSchema15 + revertSchema14 + revertSchema13 + revertSchema12);
+  db.exec(revertSchema19 + revertSchema18 + revertSchema17 + revertSchema16 + revertSchema15 + revertSchema14 + revertSchema13 + revertSchema12);
   const insert = db.prepare(
     "INSERT INTO spans(app,environment,service,instance,trace,id,parent,link,name,kind,start,duration,error,attributes,received,boundary,capture_reason,producer,job) VALUES(?,?,?,?,?,?,?,NULL,?,?,?,?,?,?,?,'public','sampled',NULL,NULL)",
   );
@@ -385,7 +386,7 @@ function multiSpanDatabase(shape: "one service" | "many services", traces: numbe
   const f = fixture({ NODE_ENV: "test", HM_PRE_MIGRATION_SNAPSHOT: "0" });
   f.store.close();
   const db = new Database(f.store.filename);
-  db.exec(revertSchema18 + revertSchema17 + revertSchema16 + revertSchema15 + revertSchema14 + revertSchema13 + revertSchema12);
+  db.exec(revertSchema19 + revertSchema18 + revertSchema17 + revertSchema16 + revertSchema15 + revertSchema14 + revertSchema13 + revertSchema12);
   const insert = db.prepare(
     "INSERT INTO spans(app,environment,service,instance,trace,id,parent,link,name,kind,start,duration,error,attributes,received,boundary,capture_reason,producer,job) VALUES('restaurant','test',?,?,?,?,?,NULL,?,'server',?,5,NULL,?,?,'public','sampled',NULL,NULL)",
   );
@@ -486,7 +487,7 @@ function skewedDatabase(
   const f = fixture({ NODE_ENV: "test", HM_PRE_MIGRATION_SNAPSHOT: "0" });
   f.store.close();
   const db = new Database(f.store.filename);
-  db.exec(revertSchema18 + revertSchema17 + revertSchema16 + revertSchema15 + revertSchema14 + revertSchema13 + revertSchema12);
+  db.exec(revertSchema19 + revertSchema18 + revertSchema17 + revertSchema16 + revertSchema15 + revertSchema14 + revertSchema13 + revertSchema12);
   const insert = db.prepare(
     "INSERT INTO spans(app,environment,service,instance,trace,id,parent,link,name,kind,start,duration,error,attributes,received,boundary,capture_reason,producer,job) VALUES('restaurant','test',?,'node-1',?,?,?,NULL,'q','server',?,5,NULL,'{}',?,'public','sampled',NULL,NULL)",
   );

@@ -2454,6 +2454,8 @@ export class Store {
         marks: number;
         /** The marks count on the stored summary row. */
         storedMarks: number;
+        /** The bytes the failed trace takes of the kept part (0: none). */
+        kept: number;
         /** trace_quota was checked for this minute. */
         charged: boolean;
         /** This packet added the trace's trace_quota row. */
@@ -2471,7 +2473,8 @@ export class Store {
       // Estimated bytes and summary rows this packet adds to the scope's
       // trace storage ledger (#213); negative when a cut deletes more.
       let storageBytes = 0,
-        storedTraces = 0;
+        storedTraces = 0,
+        keptBytes = 0;
       const traceOf = (trace: string) => {
         let state = traces.get(trace);
         if (!state) {
@@ -2482,6 +2485,7 @@ export class Store {
             summaryBytes: stored?.bytes ?? 0,
             marks: stored?.marks ?? 0,
             storedMarks: stored?.marks ?? 0,
+            kept: stored?.kept ?? 0,
             charged: false,
             quotaRow: false,
             stored: 0,
@@ -3038,6 +3042,17 @@ export class Store {
           storageBytes -= state.summaryBytes;
           storedTraces--;
         }
+        // A new span makes a kept failed trace recent: it is part of the
+        // ordinary history again.
+        if (state.kept && (state.changed || !summary.spans)) {
+          this.run(
+            "UPDATE trace_summaries SET kept=0 WHERE app=? AND environment=? AND trace=?",
+            batch.app,
+            batch.environment,
+            trace,
+          );
+          keptBytes -= state.kept;
+        }
         // Cut marks live and expire with their trace, so a trace left with
         // no stored span keeps none, also when its marks were at the cap
         // and the cut wrote none (#203), and no cut left to finish (#222).
@@ -3047,8 +3062,8 @@ export class Store {
             ["trace_cuts", "0"],
           ]).bytes;
       }
-      if (storageBytes || storedTraces)
-        chargeTraceStorage(this, scope, storageBytes, storedTraces);
+      if (storageBytes || storedTraces || keptBytes)
+        chargeTraceStorage(this, scope, storageBytes, storedTraces, keptBytes);
       if (storedSpans)
         this.run(
           "INSERT INTO span_quota VALUES(?,?,?,?) ON CONFLICT(app,environment,bucket) DO UPDATE SET spans=spans+excluded.spans",
@@ -4217,7 +4232,13 @@ export class Store {
           ["trace_cuts", "0"],
         ]);
         rows += rest.rows;
-        chargeTraceStorage(this, scope, cut.bytes - rest.bytes, -1);
+        chargeTraceStorage(
+          this,
+          scope,
+          cut.bytes - rest.bytes,
+          -1,
+          -stored!.kept,
+        );
         continue;
       }
       this.run(
@@ -4279,27 +4300,67 @@ export class Store {
    * Returns deleted rows; at least one whole trace per call.
    */
   expireTraces(scope: Scope, before: number, allowance: number) {
-    return this.deleteTraces(scope, before, allowance, allowance).rows;
+    // The kept failed traces are the oldest.
+    const kept = this.deleteTraces(scope, before, allowance, allowance, true).rows;
+    return kept >= allowance
+      ? kept
+      : kept +
+          this.deleteTraces(scope, before, allowance - kept, allowance, false)
+            .rows;
+  }
+  /**
+   * Sets a failed trace aside from the ordinary history, with its estimated
+   * bytes at this moment, which its deletion or its next span refunds.
+   */
+  private keepTrace(scope: Scope, trace: string) {
+    const own = (table: string) =>
+      `${table}.app=trace_summaries.app AND ${table}.environment=trace_summaries.environment AND ${table}.trace=trace_summaries.trace`;
+    return this.one<{ kept: number; spans: number }>(
+      `UPDATE trace_summaries SET kept=${summaryBytesSql}+(SELECT COALESCE(SUM(${spanBytesSql}),0) FROM spans WHERE ${own("spans")})+(SELECT COALESCE(SUM(${markBytesSql}),0) FROM trace_gaps WHERE ${own("trace_gaps")}) WHERE app=? AND environment=? AND trace=? RETURNING kept,spans`,
+      scope.app,
+      scope.environment,
+      trace,
+    )!;
   }
   /**
    * Deletes the scope's oldest traces received before `before`, whole and
    * oldest first, at most `limit` of them, until `allowance` rows are deleted
    * (at least one trace), and refunds their estimated bytes to the trace
-   * storage ledger. Shared by retention and size-based eviction (#213).
+   * storage ledger. Shared by retention and size-based eviction (#213). They
+   * are the kept failed traces or, without `kept`, those of the ordinary
+   * history; with `keepFailed` the failed ones of these are kept instead of
+   * deleted, and the rows read for that count like deleted ones.
    */
-  deleteTraces(scope: Scope, before: number, allowance: number, limit: number) {
+  deleteTraces(
+    scope: Scope,
+    before: number,
+    allowance: number,
+    limit: number,
+    kept: boolean,
+    keepFailed = false,
+  ) {
     let deleted = 0,
       traces = 0,
-      bytes = 0;
-    const expired = this.all<{ trace: string }>(
-      "SELECT trace FROM trace_summaries WHERE app=? AND environment=? AND received<? ORDER BY received LIMIT ?",
+      bytes = 0,
+      keptTraces = 0,
+      keptBytes = 0;
+    const expired = this.all<{ trace: string; errors: number; kept: number }>(
+      "SELECT trace,errors,kept FROM trace_summaries WHERE app=? AND environment=? AND (kept>0)=? AND received<? ORDER BY received LIMIT ?",
       scope.app,
       scope.environment,
+      Number(kept),
       before,
       Math.max(1, Math.min(limit, allowance)),
     );
-    for (const { trace } of expired) {
+    for (const { trace, errors, kept: bytesKept } of expired) {
       if (deleted && deleted >= allowance) break;
+      if (keepFailed && errors) {
+        const set = this.keepTrace(scope, trace);
+        deleted += 1 + set.spans;
+        keptBytes += set.kept;
+        keptTraces++;
+        continue;
+      }
       const removed = deleteTraceRows(this, scope, trace, [
         ["spans", spanBytesSql],
         ["trace_gaps", markBytesSql],
@@ -4309,9 +4370,11 @@ export class Store {
       ]);
       deleted += removed.rows;
       bytes += removed.bytes;
+      keptBytes -= bytesKept;
       traces++;
     }
-    if (traces) chargeTraceStorage(this, scope, -bytes, -traces);
+    if (traces || keptTraces)
+      chargeTraceStorage(this, scope, -bytes, -traces, keptBytes);
     if (deleted < allowance)
       deleted += this.run(
         "DELETE FROM span_resources WHERE id IN (SELECT r.id FROM span_resources r WHERE r.app=? AND r.environment=? AND r.last_used<? AND NOT EXISTS(SELECT 1 FROM spans s WHERE s.resource=r.id) LIMIT ?)",
@@ -4320,7 +4383,7 @@ export class Store {
         before,
         allowance - deleted,
       ).changes;
-    return { rows: deleted, traces };
+    return { rows: deleted, traces, keptTraces };
   }
   close() {
     if (!this.db.open) {

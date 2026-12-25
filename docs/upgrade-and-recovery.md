@@ -25,6 +25,8 @@ Schema 15 reads every stored span, trace summary and cut mark once to fill the t
 
 Schema 16 adds an empty table of the cuts maintenance has yet to finish; it reads and rewrites nothing.
 
+Schema 19 lets failed traces outlast healthy ones when an app's trace share is full. It adds two columns that start at 0 and rebuilds the index that finds the oldest traces, in the space of the old one: no stored trace or span is rewritten, the database file does not grow, and the WAL briefly holds the index, about 35 bytes per trace (measured with 200,000 traces: 0.2 seconds and 7 MiB of WAL).
+
 ## The copy made before an upgrade
 
 A start that finds a database with an older schema first copies it to `pre-migration/schema-<old>-to-<new>.sqlite` in the data directory and checks the copy. If the database is damaged, or the disk has no room for the copy (the size of the database, keeping `HM_DISK_HEADROOM_MB` free), the start is refused and the database is not changed. The copy is a safety net for an upgrade without a backup; it is on the same disk, so it does not replace one. Only the copy of the last upgrade is kept (an older one is deleted once the new one is complete, or, without room for both, once the database has passed its check), it is deleted after seven days, and it does not count towards the soft and hard storage budgets. An upgrade that was interrupted keeps the copy of the original database. `HM_PRE_MIGRATION_SNAPSHOT=0` switches it off.

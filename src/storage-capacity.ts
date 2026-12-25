@@ -189,12 +189,21 @@ export function evictMetricStorage(
  * write-ahead log, so full shares stay below soft pressure.
  */
 export const sharedFraction = 0.9;
-/** Adds estimated bytes and summary rows (negative to refund) to a scope's trace ledger. */
+/**
+ * The part of an app's trace share that failed traces may take beyond the
+ * ordinary history, so a rare failure outlasts the healthy traces around it.
+ */
+export const failedTraceFraction = 0.2;
+/**
+ * Adds estimated bytes and summary rows (negative to refund) to a scope's
+ * trace ledger; `keptBytes` is the part of the kept failed traces.
+ */
 export function chargeTraceStorage(
   store: Store,
   scope: Scope,
   bytes: number,
   traces: number,
+  keptBytes = 0,
 ) {
   store.run(
     "INSERT INTO trace_storage(app,environment,bytes,traces) VALUES(?,?,?,?) ON CONFLICT(app,environment) DO UPDATE SET bytes=bytes+excluded.bytes,traces=traces+excluded.traces",
@@ -203,6 +212,13 @@ export function chargeTraceStorage(
     bytes,
     traces,
   );
+  if (keptBytes)
+    store.run(
+      "UPDATE trace_storage SET kept_bytes=kept_bytes+? WHERE app=? AND environment=?",
+      keptBytes,
+      scope.app,
+      scope.environment,
+    );
 }
 /**
  * An app's trace share: an equal part, per registered app, of the shared
@@ -233,20 +249,25 @@ export function traceStorageBudget(store: Store, app: string) {
     )!.bytes,
   };
 }
-const oldestTrace = (store: Store, scope: Scope) =>
+/** The oldest kept failed trace, or the oldest one of the ordinary history. */
+const oldestTrace = (store: Store, scope: Scope, kept: boolean) =>
   store.one<{ received: number }>(
-    "SELECT received FROM trace_summaries WHERE app=? AND environment=? ORDER BY received LIMIT 1",
+    "SELECT received FROM trace_summaries WHERE app=? AND environment=? AND (kept>0)=? ORDER BY received LIMIT 1",
     scope.app,
     scope.environment,
+    Number(kept),
   )?.received;
 /**
  * Size-based trace retention (#213), the trace counterpart of
  * evictMetricStorage. While the app's estimated trace bytes are over its
  * share, delete its oldest whole traces (spans, summary, cut marks and
  * missing-parent rows), in batches of at most 64 traces and `limit` rows.
- * Each batch comes from the environment whose oldest trace is furthest into
- * its configured trace hours. Traces received in the last hour are never
- * evicted. Returns the rows deleted and whether more could be evicted now.
+ * A failed trace is kept instead when its turn comes, and goes, oldest first,
+ * only when the kept ones take more than failedTraceFraction of the share or
+ * nothing else is old enough. Each batch comes from the environment whose
+ * oldest trace is furthest into its configured trace hours. Traces received
+ * in the last hour are never evicted. Returns the rows deleted (or read to
+ * keep a trace) and whether more could be evicted now.
  */
 export function evictTraceStorage(
   store: Store,
@@ -258,20 +279,25 @@ export function evictTraceStorage(
   let deleted = 0;
   while (deleted < limit) {
     const { budget } = traceStorageBudget(store, app);
-    const usage = store.one<{ bytes: number; traces: number }>(
-      "SELECT COALESCE(SUM(bytes),0) AS bytes,COALESCE(SUM(traces),0) AS traces FROM trace_storage WHERE app=?",
+    const usage = store.one<{ bytes: number; traces: number; kept: number }>(
+      "SELECT COALESCE(SUM(bytes),0) AS bytes,COALESCE(SUM(traces),0) AS traces,COALESCE(SUM(kept_bytes),0) AS kept FROM trace_storage WHERE app=?",
       app,
     )!;
     const excess = usage.bytes - budget;
     if (excess <= 0 || usage.traces <= 0) return { deleted, pending: false };
-    let target: { scope: Scope; ratio: number } | undefined;
-    for (const scope of scopes) {
-      const oldest = oldestTrace(store, scope);
-      if (oldest === undefined || oldest >= now - evictionFloorMs) continue;
-      const ratio =
-        (now - oldest) / (store.policy(scope).policy.traceHours * 3600000);
-      if (!target || ratio > target.ratio) target = { scope, ratio };
-    }
+    const furthest = (kept: boolean) => {
+      let target: { scope: Scope; ratio: number; kept: boolean } | undefined;
+      for (const scope of scopes) {
+        const oldest = oldestTrace(store, scope, kept);
+        if (oldest === undefined || oldest >= now - evictionFloorMs) continue;
+        const ratio =
+          (now - oldest) / (store.policy(scope).policy.traceHours * 3600000);
+        if (!target || ratio > target.ratio) target = { scope, ratio, kept };
+      }
+      return target;
+    };
+    const keptFirst = usage.kept > budget * failedTraceFraction;
+    const target = furthest(keptFirst) ?? furthest(!keptFirst);
     // Over the share with only the last hour left: nothing to evict now.
     if (!target) return { deleted, pending: false };
     // About the traces that free the excess, at the app's average trace size.
@@ -284,16 +310,20 @@ export function evictTraceStorage(
       now - evictionFloorMs,
       limit - deleted,
       batch,
+      target.kept,
+      !target.kept,
     );
-    store.run(
-      "UPDATE trace_storage SET evicted_traces=evicted_traces+?,last_evicted=? WHERE app=? AND environment=?",
-      removed.traces,
-      now,
-      target.scope.app,
-      target.scope.environment,
-    );
+    if (removed.traces)
+      store.run(
+        "UPDATE trace_storage SET evicted_traces=evicted_traces+?,last_evicted=? WHERE app=? AND environment=?",
+        removed.traces,
+        now,
+        target.scope.app,
+        target.scope.environment,
+      );
     deleted += removed.rows;
-    if (!removed.traces) return { deleted, pending: false };
+    if (!removed.traces && !removed.keptTraces)
+      return { deleted, pending: false };
   }
   return { deleted, pending: true };
 }
@@ -349,7 +379,18 @@ function traceCapacity(store: Store, scope: Scope, now: number) {
     scope.app,
     scope.environment,
   );
-  const oldest = oldestTrace(store, scope) ?? null;
+  // The start of the history that holds every trace, and the oldest failed
+  // trace kept from before it.
+  const oldest = oldestTrace(store, scope, false) ?? null,
+    oldestKept = oldestTrace(store, scope, true);
+  // As for metrics: the configured hours until maintenance has evicted
+  // traces in this scope, then the age of the oldest kept trace.
+  const effectiveHours =
+    row?.last_evicted === null || row?.last_evicted === undefined
+      ? configuredHours
+      : oldest === null
+        ? 0
+        : Math.min(configuredHours, (now - oldest) / 3600000);
   // Spans the collector dropped in this scope (all services and reasons)
   // and whole traces a trace quota refused, in the last 24 hourly buckets,
   // the current one included (#224).
@@ -375,14 +416,14 @@ function traceCapacity(store: Store, scope: Scope, now: number) {
     retainedTraces: row?.traces ?? 0,
     configuredHours,
     oldestRetainedAt: oldest,
-    // As for metrics: the configured hours until maintenance has evicted
-    // traces in this scope, then the age of the oldest kept trace.
-    effectiveHours:
-      row?.last_evicted === null || row?.last_evicted === undefined
-        ? configuredHours
-        : oldest === null
-          ? 0
-          : Math.min(configuredHours, (now - oldest) / 3600000),
+    effectiveHours,
+    failedEffectiveHours:
+      oldestKept === undefined
+        ? effectiveHours
+        : Math.max(
+            effectiveHours,
+            Math.min(configuredHours, (now - oldestKept) / 3600000),
+          ),
     evictedTraces: row?.evicted_traces ?? 0,
     lastEvictedAt: row?.last_evicted ?? null,
     dropped: {

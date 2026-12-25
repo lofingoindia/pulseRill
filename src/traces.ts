@@ -381,20 +381,27 @@ export function writeSummary(
     row.facets,
   )!.bytes;
 }
-/** A stored summary, its estimated bytes (summaryBytesSql) and the trace's cut-mark count. */
+/** A stored summary, its estimated bytes (summaryBytesSql), the trace's cut-mark count and its kept bytes. */
 export function readSummary(
   store: Store,
   scope: { app: string; environment: string },
   trace: string,
 ) {
-  const row = store.one<SummaryRow & { bytes: number; marks: number }>(
-    `SELECT start,finish,spans,errors,received,root,root_start,root_name,root_service,services,flags,facets,marks,${summaryBytesSql} AS bytes FROM trace_summaries WHERE app=? AND environment=? AND trace=?`,
+  const row = store.one<
+    SummaryRow & { bytes: number; marks: number; kept: number }
+  >(
+    `SELECT start,finish,spans,errors,received,root,root_start,root_name,root_service,services,flags,facets,marks,kept,${summaryBytesSql} AS bytes FROM trace_summaries WHERE app=? AND environment=? AND trace=?`,
     scope.app,
     scope.environment,
     trace,
   );
   return row
-    ? { summary: summaryFromRow(row), bytes: row.bytes, marks: row.marks }
+    ? {
+        summary: summaryFromRow(row),
+        bytes: row.bytes,
+        marks: row.marks,
+        kept: row.kept,
+      }
     : undefined;
 }
 /** All spans of one stored trace, in the columns a summary reads. */
@@ -417,7 +424,8 @@ export const summaryBackfillBatch = 20000;
  * database with stored spans the Store drops them with the schema change and
  * the backfill builds them once at the end: kept during the backfill, every
  * batch would insert into them in random order, rewriting most of their pages,
- * and its WAL would grow with the table instead of with the batch.
+ * and its WAL would grow with the table instead of with the batch. Schema 19
+ * replaces trace_summaries_expiry.
  */
 export const summaryIndexes = {
   trace_summaries_list:

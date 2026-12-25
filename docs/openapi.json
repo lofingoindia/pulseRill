@@ -19990,6 +19990,9 @@
                                 "effectiveHours": {
                                   "type": "number"
                                 },
+                                "failedEffectiveHours": {
+                                  "type": "number"
+                                },
                                 "evictedTraces": {
                                   "type": "integer",
                                   "minimum": -9007199254740991,
@@ -20096,6 +20099,7 @@
                                 "configuredHours",
                                 "oldestRetainedAt",
                                 "effectiveHours",
+                                "failedEffectiveHours",
                                 "evictedTraces",
                                 "lastEvictedAt",
                                 "dropped"
@@ -21241,6 +21245,9 @@
                             "effectiveHours": {
                               "type": "number"
                             },
+                            "failedEffectiveHours": {
+                              "type": "number"
+                            },
                             "evictedTraces": {
                               "type": "integer",
                               "minimum": -9007199254740991,
@@ -21347,6 +21354,7 @@
                             "configuredHours",
                             "oldestRetainedAt",
                             "effectiveHours",
+                            "failedEffectiveHours",
                             "evictedTraces",
                             "lastEvictedAt",
                             "dropped"

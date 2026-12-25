@@ -16,6 +16,7 @@ import {
   revertSchema16,
   revertSchema17,
   revertSchema18,
+  revertSchema19,
 } from "./schema-history.js";
 
 test("immutable legacy credential audits remain readable beside the new response fields", async () => {
@@ -377,7 +378,7 @@ test("version-nine installation migrates additively and disabled state survives 
   f.store.close();
   const old = new Database(filename);
   // Undo schemas 13 to 10 to recreate a version-nine database.
-  old.exec(revertSchema18 + revertSchema17 + revertSchema16 + revertSchema15 + revertSchema14 + revertSchema13 + revertSchema12);
+  old.exec(revertSchema19 + revertSchema18 + revertSchema17 + revertSchema16 + revertSchema15 + revertSchema14 + revertSchema13 + revertSchema12);
   old.exec(
     "DROP INDEX events_measured; ALTER TABLE credentials DROP COLUMN disabled_at; ALTER TABLE credentials DROP COLUMN hidden_at;",
   );

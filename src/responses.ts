@@ -73,6 +73,7 @@ const capacity = scopeSchema.extend({
     configuredHours: integer,
     oldestRetainedAt: nullable,
     effectiveHours: number,
+    failedEffectiveHours: number,
     evictedTraces: integer,
     lastEvictedAt: nullable,
     dropped: z

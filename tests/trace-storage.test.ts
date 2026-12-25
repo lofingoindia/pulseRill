@@ -22,6 +22,7 @@ import {
   revertSchema16,
   revertSchema17,
   revertSchema18,
+  revertSchema19,
 } from "./schema-history.js";
 import { cutSpansPerPacket, Store } from "../src/store.js";
 import { migrations } from "../src/migrations.js";
@@ -186,7 +187,13 @@ function assertConsistent(store: Store) {
     "SELECT DISTINCT app,environment,trace FROM spans ORDER BY app,environment,trace",
   );
   const summaries = store.all<
-    { app: string; environment: string; trace: string; marks: number } & SummaryRow
+    {
+      app: string;
+      environment: string;
+      trace: string;
+      marks: number;
+      kept: number;
+    } & SummaryRow
   >("SELECT * FROM trace_summaries ORDER BY app,environment,trace");
   const refresh = new Set(
     store
@@ -205,8 +212,9 @@ function assertConsistent(store: Store) {
     "one summary per stored trace",
   );
   for (const row of summaries) {
-    const { app: _a, environment: _e, trace: _t, marks, ...stored } = row;
-    void [_a, _e, _t];
+    // assertLedger checks `kept`.
+    const { app: _a, environment: _e, trace: _t, kept: _k, marks, ...stored } = row;
+    void [_a, _e, _t, _k];
     const all = traceSpans(store, row, row.trace);
     const exact = summaryToRow(summarize(all));
     const pending = pendingCut(store, row, all);
@@ -557,7 +565,7 @@ test("a populated schema-11 database migrates to schema 12 in place and reads ba
     // Turn the database back into what the previous release wrote, and add
     // a queue-job span as that release's INSERT stores it.
     const old = new Database(f.store.filename);
-    old.exec(revertSchema18 + revertSchema17 + revertSchema16 + revertSchema15 + revertSchema14 + revertSchema13 + revertSchema12);
+    old.exec(revertSchema19 + revertSchema18 + revertSchema17 + revertSchema16 + revertSchema15 + revertSchema14 + revertSchema13 + revertSchema12);
     old
       .prepare(
         "INSERT INTO spans(app,environment,service,instance,trace,id,parent,link,name,kind,start,duration,error,attributes,received,boundary,capture_reason,producer,job) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -761,7 +769,7 @@ test("schema 12 refuses to migrate without disk for the summaries and leaves sch
     ingest(f, v2([v2Span(0, 0, null, now), v2Span(0, 1, 0, now)], now), now);
     f.store.close();
     const old = new Database(f.store.filename);
-    old.exec(revertSchema18 + revertSchema17 + revertSchema16 + revertSchema15 + revertSchema14 + revertSchema13 + revertSchema12);
+    old.exec(revertSchema19 + revertSchema18 + revertSchema17 + revertSchema16 + revertSchema15 + revertSchema14 + revertSchema13 + revertSchema12);
     old.close();
     // No volume has this much headroom. The whole backfill is checked before
     // schema 12 commits, so nothing is written and an older release can still
@@ -832,7 +840,7 @@ test("schema 13 migrates a database that is over its storage budget and refuses 
     ingest(f, v2([v2Span(0, 0, null, now), v2Span(0, 1, 0, now)], now), now);
     f.store.close();
     const old = new Database(f.store.filename);
-    old.exec(revertSchema18 + revertSchema17 + revertSchema16 + revertSchema15 + revertSchema14 + revertSchema13);
+    old.exec(revertSchema19 + revertSchema18 + revertSchema17 + revertSchema16 + revertSchema15 + revertSchema14 + revertSchema13);
     old.close();
     // Without physical disk the migration refuses with a clear message
     // (how much to free, never to lower the headroom) and leaves schema 12
@@ -3828,7 +3836,7 @@ test("schema 15 counts each trace's cut marks and deletes marks left without the
     );
     f.store.close();
     const old = new Database(f.store.filename);
-    old.exec(revertSchema18 + revertSchema17 + revertSchema16 + revertSchema15);
+    old.exec(revertSchema19 + revertSchema18 + revertSchema17 + revertSchema16 + revertSchema15);
     // Marks of a trace that has no span any more, as schema 14 left them.
     for (const id of [1, 2, 3])
       old

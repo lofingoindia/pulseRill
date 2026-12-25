@@ -33,12 +33,16 @@ It divides by the apps registered now, not `HM_MAX_APPS`: nothing is reserved ag
 
 A ledger charges every stored span, trace summary and cut mark with an estimate of its bytes in the table and its indexes (`trace_storage`), in the ingest transaction, and refunds exactly that when the row is deleted (retention, a cut, eviction). An SDK trace of an HTTP server span and one database span is charged about 1.9 KB. The estimate is an upper bound: measured with dbstat it is 1.07 to 1.26 times the stored bytes, including under eviction (`tests/trace-capacity.test.ts`). Schema 15 fills the ledger from the stored traces on the first start.
 
-Trace retention is **up to the configured hours, or less when the app's trace share is full**. A trace packet is never refused because the app's traces filled its share: the newest traces win. Maintenance evicts the app's oldest traces while its ledger is over the share:
+Trace retention is **up to the configured hours, or less when the app's trace share is full**. A trace packet is never refused because the app's traces filled its share: old traces make room, healthy ones first. Maintenance evicts traces while the app's ledger is over the share:
 
 - Whole traces go, oldest first by their newest span: spans, summary, cut marks and missing-parent rows together, so a kept trace is never partial because of eviction.
-- Each batch comes from the environment whose oldest trace is furthest into its configured trace hours.
-- Traces received in the last hour are never evicted. If the last hour alone is more than the share, the app stays over it; the collector-wide guards (`storage_pressure`) still apply.
-- Batches of at most 64 traces, within the same 500-row, 20 ms maintenance pass as retention cleanup.
+- **Failed traces stay longer.** When the turn of a trace with a failed span comes, it is kept, and the next healthy trace goes instead. The failed traces kept this way may take up to 20% of the share; past that the oldest of them go. So the app keeps every trace of its recent history and, from before it, failed traces only. With few failures those reach back to the configured hours; when most traces fail, the share holds the newest ones, as it would without this rule. The healthy history is shorter by what the kept failed traces take, at most a fifth.
+- A trace counts as failed when any of its stored spans failed, also when that span arrived later than the others. A kept trace that gets a new span is part of the recent history again.
+- Each batch comes from the environment whose oldest trace is furthest into its configured trace hours. The 20% is for all environments of the app together.
+- Traces received in the last hour are never evicted. If the last hour alone is more than the share, nothing older is kept, failed or not, and the app stays over it; the collector-wide guards (`storage_pressure`) still apply.
+- Batches of at most 64 traces, within the same 500-row, 20 ms maintenance pass as retention cleanup. Keeping a trace counts the rows it reads.
+
+The configured trace hours end failed and healthy traces alike.
 
 Only the app's own traces are evicted. Soft pressure still refuses new spans (`503 storage_pressure`) when the whole directory is over the soft budget for another reason, such as backups in the data directory or events.
 
@@ -62,8 +66,9 @@ Only the app's own traces are evicted. Soft pressure still refuses new spans (`5
 | `gaps.evictedRows`, `lastEvictedAt`                                                   | Metric rows of this scope evicted before their configured retention because the app's share was full, and the latest eviction time. |
 | `traces.bytesPerApp`, `registeredApps`, `committedBytes`                              | The app's trace share, the registered apps it divides by (`allocation: "registered_apps"`), and the app's charged trace bytes in all environments. |
 | `traces.retainedBytes`, `retainedTraces`                                              | Charged bytes and stored traces of this scope.                                                               |
-| `traces.configuredHours`, `oldestRetainedAt`, `effectiveHours`                        | Configured trace hours; the newest-span time of the oldest kept trace (or null); the hours kept now: the configured hours until maintenance has evicted traces in this scope, then the age of the oldest kept trace, at most the configured hours. |
-| `traces.evictedTraces`, `lastEvictedAt`                                               | Traces of this scope evicted before their configured retention because the app's trace share was full, and the latest eviction time. |
+| `traces.configuredHours`, `oldestRetainedAt`, `effectiveHours`                        | Configured trace hours; the newest-span time of the oldest trace (or null) and the hours of the history that holds every trace, healthy or failed: the configured hours until maintenance has evicted traces in this scope, then the age of that oldest trace, at most the configured hours. Failed traces kept from before it do not count. |
+| `traces.failedEffectiveHours`                                                         | The hours that failed traces reach back: the age of the oldest failed trace kept beyond that history, at most the configured hours, or `effectiveHours` when there is none. |
+| `traces.evictedTraces`, `lastEvictedAt`                                               | Traces of this scope, healthy or failed, evicted before their configured retention because the app's trace share was full, and the latest eviction time. |
 | `traces.dropped`                                                                      | Trace data the collector dropped in this scope in the last 24 hourly buckets, the current one included (`windowHours: 24`): `spans` (all services and reasons), `traces` (whole traces refused by `HM_MAX_TRACES_PER_MINUTE` or a full `HM_MAX_SPANS_PER_SECOND` window), the same by reason (`reasons`, for example `{"trace_quota": {"spans": 40, "traces": 12}}`; `traces` is 0 for a reason that drops single spans) and per hour (`hourly`: `{hour, spans, traces}` for each hour with drops, oldest first). |
 | `gaps.cleanupPending`, `lastCleanupAt`                                                | Cached expired-metric backlog flag and last cleanup time. Null until cleanup has run.                        |
 

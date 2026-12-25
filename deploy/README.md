@@ -65,7 +65,7 @@ It prints `Test alert accepted by hooks.slack.com.` or why not: an `HTTP 4xx` ot
 
 ## Storage sizing
 
-Metrics and traces each have their own share per application, and both are kept by size: when a share is full, maintenance evicts that app's oldest data (never that of the last hour) instead of refusing new data, so retention is up to the configured days or hours, or less.
+Metrics and traces each have their own share per application, and both are kept by size: when a share is full, maintenance evicts that app's oldest data (never that of the last hour) instead of refusing new data, so retention is up to the configured days or hours, or less. Failed traces stay longer than healthy ones: they may take up to a fifth of the trace share beyond the recent history (see [the trace share](../docs/storage-capacity.md#trace-share-and-size-based-trace-retention)).
 
 Metrics: each continuously reporting series (one metric × one label combination × one instance) keeps one row per minute, five minutes and hour for its retention, about 1 KB per row:
 
@@ -83,6 +83,8 @@ hours of traces kept ≈ trace share / (traces per second × 1.9 KB × 3600), at
 one app at the defaults: 3,113 MiB, about 1.7 million traces: 48 h at 10 traces/s, about 4.8 h at 100 traces/s
 five apps at the defaults: 164 MiB each, about 90,000 traces: 2.5 h at 10 traces/s each
 ```
+
+This is the history of all traces together; once the share is full it is up to a fifth shorter, by what older failed traces take.
 
 The last hour of an app's traces is never evicted, so keep an hour of the busiest app's traces (`traces per second × 6.8 MB`) well inside its trace share, or new spans can still be refused with `storage_pressure` when the whole directory reaches the soft budget. The Console's capacity view and its Traces page show when an app keeps less than the configured history, and the capacity view shows the rows and traces removed early. Raise the budget, or lower `sampleRate`, to keep more. 30 days is the qualified retention ceiling (`PULSERILL_MAX_RETENTION_DAYS`). Keep `PULSERILL_STORAGE_HARD_MB` below the volume's free space minus room for backups.
 

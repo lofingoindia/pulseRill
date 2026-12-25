@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import { fixture, metricBatch } from "./fixture.js";
-import { revertSchema17, revertSchema18 } from "./schema-history.js";
+import { revertSchema17, revertSchema18, revertSchema19 } from "./schema-history.js";
 import { encode, otlpRequest, otlpSpan } from "./otlp-encode.js";
 import {
   refusedTraceLimit,
@@ -763,14 +763,14 @@ test("schema 17 adds the refused-trace count to span_rejects on an existing sche
     const now = Date.now();
     f.store.close();
     const old = new Database(f.store.filename);
-    old.exec(revertSchema18 + revertSchema17);
+    old.exec(revertSchema19 + revertSchema18 + revertSchema17);
     old
       .prepare("INSERT INTO span_rejects VALUES(?,?,?,?,?,?)")
       .run(f.scope.app, f.scope.environment, "api", Math.floor(now / hourMs) * hourMs, "too_old", 3);
     old.close();
     const store = new Store(f.config);
     try {
-      assert.equal(store.db.pragma("user_version", { simple: true }), 18);
+      assert.equal(store.db.pragma("user_version", { simple: true }), 19);
       assert.deepEqual(
         store.all("SELECT reason,spans,traces FROM span_rejects"),
         [{ reason: "too_old", spans: 3, traces: 0 }],
@@ -793,7 +793,7 @@ test("schema 18 drops the receipts' sequence gap and keeps the receipts: a packe
     assert.equal(f.store.ingestMetrics(packet, f.credential).duplicate, false);
     f.store.close();
     const old = new Database(f.store.filename);
-    old.exec(revertSchema18);
+    old.exec(revertSchema19 + revertSchema18);
     old.close();
     const store = new Store(f.config);
     try {

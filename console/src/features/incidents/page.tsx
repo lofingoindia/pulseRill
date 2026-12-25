@@ -510,8 +510,9 @@ function IncidentDetail({ id }: { id: string }) {
       <EvidenceNote title="About acknowledgment">
         <Notice>
           Acknowledging records operator attention with your name and reason.
-          An incident resolves when the service recovers or reports again, or
-          when its ingestion is suspended.
+          An incident resolves when the service recovers or its ingestion is
+          suspended. One for silence also resolves when the service reports
+          again without a failure.
         </Notice>
       </EvidenceNote>
     </div>

@@ -67,7 +67,7 @@ const fields: Record<keyof Policy, Field> = {
   probeSeconds: {
     label: "Probe interval",
     unit: "seconds",
-    hint: "How often the collector probes registered endpoints.",
+    hint: "How often the collector probes registered endpoints. Above 2 minutes, raise the expected cadence of the probed services to match.",
   },
   minuteDays: {
     label: "1-minute detail",

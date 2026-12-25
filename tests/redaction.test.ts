@@ -73,6 +73,15 @@ test("the credentials of every URL in a run without whitespace are redacted", ()
       '{"password":"redis://h1?x","b":"redis://u:S3CRET@h2?a=1","c":"http://h3?token=S3CRET","d":"e@f g"}',
       `{"password":"${redacted}","b":"redis://${redacted}@h2?a=1","c":"http://h3?token=${redacted}","d":"e@f g"}`,
     ],
+    // JSON in a JSON string: an escaped quote after a credential stays whole.
+    [
+      JSON.stringify({ note: '{"a":"http://h1?a=1","b":"http://h2?token=S3CRET","pin":"x"}' }),
+      JSON.stringify({ note: `{"a":"http://h1?a=1","b":"http://h2?token=${redacted}","pin":"x"}` }),
+    ],
+    [
+      JSON.stringify({ secret: '{"a":"http://h1?a=1","b":"http://h2?token=S3CRET","pin":"S3CRET"}' }),
+      `{"secret":"${redacted}"}`,
+    ],
     ['{"a":"http://h1","b":"redis://h2","c":"e@f g"}', '{"a":"http://h1","b":"redis://h2","c":"e@f g"}'],
   ]) {
     assert.equal(redactText(text), expected);

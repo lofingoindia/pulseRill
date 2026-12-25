@@ -689,8 +689,10 @@ function redactQuery(query: string) {
       const separator = pair.indexOf("=");
       if (separator > 0 && secretParameter(pair.slice(0, separator)))
         return pair.slice(0, separator + 1) + redacted;
-      // The parameters of a further URL in this one (see redactUrls).
-      return pair.replace(/(?<=[?#]([^=?#]+)=)[^"?#]+/g, (value, name) =>
+      // The parameters of a further URL in this one (see redactUrls). A value
+      // ends at a quote and at the backslash of an escaped one: half an escape
+      // would end the JSON string around it early.
+      return pair.replace(/(?<=[?#]([^=?#]+)=)[^"\\?#]+/g, (value, name) =>
         secretParameter(name) ? redacted : value,
       );
     })

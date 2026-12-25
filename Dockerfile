@@ -56,9 +56,9 @@ USER node
 WORKDIR /app/console
 VOLUME /data
 EXPOSE 4187
-# Liveness through the public listener and the storage worker. It is healthy
-# from the moment the listener opens, also while a schema migration or an
-# integrity check runs; /readyz says when storage is ready.
+# Liveness of the public listener, which answers without asking the storage
+# worker. It is healthy from the moment the listener opens, also while a schema
+# migration or an integrity check runs; /readyz says when storage is ready.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --start-interval=2s --retries=3 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.HM_PORT||4187)+'/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
 # Binding beyond loopback still requires HM_TLS_PROXY=1, set by the deployment

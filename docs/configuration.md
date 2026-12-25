@@ -41,7 +41,7 @@ Collector configuration is read at startup from environment; npm dev/start/opera
 | HM_MAX_DIAGNOSTIC_SECONDS                     | 900                | 60–3600; maximum temporary investigation duration                     |
 | HM_MIN_PROBE_SECONDS                          | 30                 | 15–3600; minimum active-probe cadence                                 |
 | HM_ACTOR_KEY                                  | unset              | Random >=32 byte distinct admin assertion key                         |
-| HM_PROBES_FILE                                | unset              | Operator-owned JSON, at most 20 pinned HTTP targets                   |
+| HM_PROBES_FILE                                | unset              | Operator-owned JSON, at most 20 pinned HTTP targets. Two are probed at a time; the others wait their turn |
 | HM_ALERT_URL / HM_ALERT_IPS / HM_ALERT_TOKEN  | unset              | Independent HTTPS receiver, 1–8 approved socket IPs, >=32-char secret |
 | HM_ALERT_ALLOW_LOOPBACK                       | 0                  | 1 only for deliberately isolated test receivers                       |
 | HM_DEBUG                                      | unset              | 1 adds the stack trace when the collector or an operator command fails to start or run |

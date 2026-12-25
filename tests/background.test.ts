@@ -35,6 +35,14 @@ async function receiver(
   };
 }
 
+async function until(condition: () => boolean) {
+  const deadline = performance.now() + 10000;
+  while (!condition()) {
+    assert.ok(performance.now() < deadline, "the expected state was never reached");
+    await pause(5);
+  }
+}
+
 /**
  * Moves the mocked clock to each 15 s timer tick up to `seconds` after the
  * start, letting the work of one tick finish (`idle`) before the next.
@@ -122,12 +130,16 @@ test("the storage-pressure webhook reports a change at most once a minute, repea
 });
 
 /** A probes file for `api`, and the environment that points at it. */
-function probes(f: ReturnType<typeof fixture>, spec: object, env: NodeJS.ProcessEnv = {}) {
+function probes(
+  f: ReturnType<typeof fixture>,
+  spec: object | object[],
+  env: NodeJS.ProcessEnv = {},
+) {
   const file = join(f.directory, "probes.json");
   writeFileSync(
     file,
-    JSON.stringify([
-      {
+    JSON.stringify(
+      [spec].flat().map((spec) => ({
         ...f.scope,
         service: "api",
         instance: "probe",
@@ -135,8 +147,8 @@ function probes(f: ReturnType<typeof fixture>, spec: object, env: NodeJS.Process
         allowLoopback: true,
         credentialEnv: "PROBE_TOKEN",
         ...spec,
-      },
-    ]),
+      })),
+    ),
   );
   return { HM_PROBES_FILE: file, PROBE_TOKEN: f.ingest.token, ...env };
 }
@@ -216,6 +228,79 @@ test("a probe records what its target answered as the source's heartbeat, at its
     stop();
     t.mock.timers.reset();
     await target.close();
+    f.destroy();
+  }
+});
+
+test("every configured probe runs at its interval, two at a time in order of waiting, and stopping drops the waiting ones", async (t) => {
+  const count = 12;
+  const asked: string[] = [];
+  let answering = 0,
+    most = 0,
+    done = 0,
+    expected = count,
+    hold = false;
+  const target = createServer((request, response) => {
+    asked.push(request.url!);
+    most = Math.max(most, ++answering);
+    response.on("close", () => answering--);
+    // Long enough that the later probes start well after the tick.
+    if (!hold) setTimeout(() => response.writeHead(204).end(), 5);
+  });
+  target.listen(0, "127.0.0.1");
+  await once(target, "listening");
+  const f = fixture();
+  t.mock.method(f.store, "ingestHeartbeat", () => {
+    done++;
+    // The clock moves on while the probes run, as it does in production.
+    t.mock.timers.setTime(Date.now() + 1);
+  });
+  const clock = schedule(t, () => done >= expected);
+  const start = Date.now();
+  let ticks = 0;
+  // Timers stay on their 15 s grid however late the probes of a tick start.
+  const tick = () => t.mock.timers.tick(start + ++ticks * 15000 - Date.now());
+  let stop = () => {};
+  try {
+    const { port } = target.address() as { port: number };
+    stop = startProbes(
+      f.store,
+      probes(
+        f,
+        Array.from({ length: count }, (_, i) => ({
+          instance: `probe-${i}`,
+          url: `http://127.0.0.1:${port}/${i}`,
+          intervalSeconds: 60,
+        })),
+      ),
+    );
+    await clock.settle();
+    const round = () => asked.splice(0);
+    const order = Array.from({ length: count }, (_, i) => `/${i}`);
+    assert.deepEqual(round(), order);
+    // Three more ticks bring no probe; the fourth brings every one again.
+    while (ticks < 3) tick();
+    await clock.settle();
+    assert.deepEqual(round(), []);
+    expected = 2 * count;
+    tick();
+    await clock.settle();
+    assert.deepEqual(round(), order);
+    assert.equal(most, 2);
+
+    hold = true;
+    while (ticks < 8) tick();
+    await until(() => asked.length === 2);
+    stop();
+    await until(() => answering === 0);
+    await pause(50);
+    assert.equal(asked.length, 2);
+    assert.equal(done, 2 * count);
+  } finally {
+    stop();
+    t.mock.timers.reset();
+    target.close();
+    target.closeAllConnections();
     f.destroy();
   }
 });

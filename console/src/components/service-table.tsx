@@ -116,20 +116,23 @@ export function ServiceTable({
           ),
         },
         { title: "Health", render: (value) => <Status value={value.status} /> },
-        ...(availability && range
+        ...(range
           ? [
               {
                 title: "History",
-                render: (value: Service) => (
-                  <StatusStrip
-                    label={value.displayName}
-                    points={availability.filter(
-                      (point) => point.service === value.service,
-                    )}
-                    from={range.from}
-                    to={range.to}
-                  />
-                ),
+                render: (value: Service) =>
+                  availability ? (
+                    <StatusStrip
+                      label={value.displayName}
+                      points={availability.filter(
+                        (point) => point.service === value.service,
+                      )}
+                      from={range.from}
+                      to={range.to}
+                    />
+                  ) : (
+                    <span className="muted">—</span>
+                  ),
               },
             ]
           : []),

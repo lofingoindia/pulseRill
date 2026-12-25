@@ -7,6 +7,7 @@ import {
   failedOf,
   formatPercent,
   checkShare,
+  problemsFirst,
   rangeLabel,
   DEGRADED_ERROR_RATE,
   ELEVATED_ERROR_RATE,
@@ -516,4 +517,20 @@ test("checks healthy counts idle as fine and leaves out checks with no heartbeat
   assert.equal(checkShare([]).percent, null);
   // One degraded check out of four reported; unknown checks don't count.
   assert.equal(checkShare([point(2, 1, 3, 1)]).percent, 75);
+});
+
+test("services with a problem come first, the others stay in their order", () => {
+  const services = [
+    "Healthy",
+    "Unknown",
+    "Idle",
+    "Down",
+    "Degraded",
+    "Down",
+  ].map((status, index) => ({ status, index }));
+  assert.deepEqual(
+    problemsFirst(services).map((service) => service.index),
+    [3, 5, 4, 1, 0, 2],
+  );
+  assert.equal(services[0].index, 0);
 });

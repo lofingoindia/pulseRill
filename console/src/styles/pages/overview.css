@@ -6,6 +6,8 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 8px 12px;
+    /* As tall while it loads as with its chips. */
+    min-height: 24px;
     margin-top: 4px;
     color: var(--pr-text);
     font-size: 14.5px;
@@ -110,6 +112,10 @@
     grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
     gap: var(--pr-space-4);
     align-items: start;
+  }
+  /* The table that comes: its head and a row for each service. */
+  .overview-services > .skeleton {
+    min-height: calc(33px + var(--rows, 0) * 61px);
   }
   .overview-services th:nth-child(3) {
     width: 24%;
@@ -332,6 +338,24 @@
   /* Triage first: open incidents above the longer service list. */
   .app-shell .overview-page .overview-incidents {
     order: -1;
+  }
+  /* Not below the incidents before their number is known. */
+  .app-shell .overview-page .overview-grid.opening .overview-services {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  /* The chips take the second line, whatever the headline's length. */
+  .app-shell .overview-page .overview-headline {
+    align-content: start;
+    min-height: 56px;
+  }
+  .app-shell .overview-page .reason-chips {
+    flex-basis: 100%;
+  }
+  /* A card for each service. */
+  .app-shell .overview-page .overview-services > .skeleton {
+    min-height: calc(var(--rows, 0) * 191px - 24px);
   }
 }
 @media (max-width: 900px) {

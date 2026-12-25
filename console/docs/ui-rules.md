@@ -36,6 +36,11 @@ Standing rules for every Console screen, desktop and mobile. Login keeps its lay
 - An error rate has no value where nothing was requested (`errorRates()` in `lib/metrics.ts`).
 - `.chart-row` puts small charts side by side and stacks them on a phone.
 
+## Nothing moves while a page loads
+
+- A page keeps its place while its answers arrive: a placeholder is as tall as what replaces it (`.chart-panel .skeleton`), a line that gets chips later has their height from the start, and a table shows a column whose values come later with a dash. When the height of a section isn't known yet, show nothing below it.
+- The Overview lists at most ten services, those with a problem first (`problemsFirst()` in `lib/health.ts`), and says how many there are beside "All services".
+
 ## Secrets
 
 - Secret-like attribute values (authorization, cookies, passwords, tokens, API keys, secret URL parameters) are masked by default behind a per-row Reveal toggle (`isSecretKey` and `maskAttribute` in `lib/attributes.ts`), and Copy as JSON always copies the masks.

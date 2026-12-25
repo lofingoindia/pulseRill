@@ -338,6 +338,18 @@ export function health({
   );
 }
 
+const problems: HeartbeatStatus[] = ["Down", "Degraded", "Unknown"];
+/** Services with a problem first, the worst on top; otherwise as given. */
+export function problemsFirst<T extends { status: HeartbeatStatus }>(
+  services: T[],
+): T[] {
+  const rank = ({ status }: T) => {
+    const index = problems.indexOf(status);
+    return index < 0 ? problems.length : index;
+  };
+  return [...services].sort((a, b) => rank(a) - rank(b));
+}
+
 /** Heartbeat check counts of one availability bucket. */
 export type CheckCounts = {
   samples: number;

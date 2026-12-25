@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowRight,
@@ -52,6 +52,7 @@ import {
   failedOf,
   formatPercent,
   checkShare,
+  problemsFirst,
   type HealthPart,
 } from "../../lib/health";
 import { queueStateLabel, reasonLabel } from "../../lib/labels";
@@ -63,6 +64,9 @@ import { ServiceTable } from "../../components/service-table";
 import { ErrorRateChart } from "../../components/error-rate-chart";
 import "../../styles/pages/overview.css";
 const Chart = lazy(() => import("../../components/metric-chart"));
+
+// The services listed; the Services page has them all.
+const SERVICE_ROWS = 10;
 
 // A KPI's secondary line while its data is loading or failed to load.
 function pending(state: { loading: boolean; error?: Error; value?: unknown }) {
@@ -138,6 +142,20 @@ export default function OverviewPage() {
     recent = (recentIncidents.value?.data ?? []).filter(
       (value) => value.resolved,
     );
+  // Services and incidents appear together: on a phone one is above the other.
+  const settled = Boolean(overview.url && recentIncidents.url),
+    board = {
+      ...overview,
+      loading: overview.loading || !settled,
+      value: settled && overview.value,
+    };
+  // How many services are listed is known from the first answer on. Until then
+  // nothing is below the table that it could push away, and when another range
+  // is read its skeleton is as tall as the table was.
+  const [rows, setRows] = useState<number>(),
+    listed = Math.min(SERVICE_ROWS, sources.length),
+    placed = settled || rows !== undefined;
+  if (board.value && listed !== rows) setRows(listed);
   const histogram = histogramSummary(latency.value?.data.total),
     volume = counterTotal(requests.value?.data),
     failures = counterTotal(errors.value?.data),
@@ -236,7 +254,7 @@ export default function OverviewPage() {
               </span>
             </span>
           ) : (
-            "Loading current health…"
+            <span className="overview-headline">Loading current health…</span>
           )
         }
         action={
@@ -308,7 +326,10 @@ export default function OverviewPage() {
           </small>
         </Link>
       </section>
-      <div className="overview-grid">
+      <div
+        className={`overview-grid ${placed ? "" : "opening"}`}
+        style={{ "--rows": rows } as CSSProperties}
+      >
         <Panel
           title="Services"
           className="overview-services"
@@ -334,16 +355,21 @@ export default function OverviewPage() {
                   </span>
                 </Tooltip>
               )}
+              {sources.length > SERVICE_ROWS && (
+                <span>
+                  {SERVICE_ROWS} of {num(sources.length)}
+                </span>
+              )}
               <Link to={`/services?${params.toString()}`}>
                 All services <ArrowRight size={14} />
               </Link>
             </span>
           }
         >
-          <DataState state={overview}>
+          <DataState state={board}>
             {sources.length ? (
               <ServiceTable
-                services={sources}
+                services={problemsFirst(sources).slice(0, SERVICE_ROWS)}
                 instances={false}
                 availability={availability.value?.data}
                 range={{ from: Number(query.from), to: Number(query.to) }}
@@ -377,7 +403,7 @@ export default function OverviewPage() {
             </Link>
           }
         >
-          <DataState state={overview}>
+          <DataState state={board}>
             {open.length ? (
               <ul className="incident-feed" aria-label="Open incidents">
                 {open.slice(0, 5).map((incident) => (
@@ -408,7 +434,7 @@ export default function OverviewPage() {
               </div>
             )}
           </DataState>
-          {recent.length > 0 && (
+          {board.value && recent.length > 0 && (
             <>
               <h3 className="feed-heading">Recently resolved</h3>
               <ul
@@ -440,107 +466,111 @@ export default function OverviewPage() {
           )}
         </Panel>
       </div>
-      <div className="chart-row">
-        <Panel
-          title="Request volume"
-          className="chart-panel"
-          aside={
-            <Link to={`/performance?${params.toString()}`}>
-              Performance <ArrowRight size={14} />
-            </Link>
-          }
-        >
-          <DataState state={requests}>
-            <Suspense fallback={<Skeleton />}>
-              {requests.value && (
-                <Chart
-                  data={requests.value.data}
-                  label="Requests per bucket"
-                  unit=" requests"
-                />
-              )}
-            </Suspense>
-          </DataState>
-        </Panel>
-        <Panel
-          title="Error rate"
-          className="chart-panel"
-          aside={<span>Failed requests</span>}
-        >
-          <ErrorRateChart
-            requests={requests}
-            errors={errors}
-            service={service || "All services"}
-          />
-        </Panel>
-        <Panel
-          title="Latency"
-          className="chart-panel"
-          aside={<span>p95, milliseconds</span>}
-        >
-          <DataState state={latency}>
-            {latencyEmpty ? (
-              <p className="compact-empty">
-                <Clock3 size={16} aria-hidden="true" />
-                No latency reported in this range
-              </p>
-            ) : (
-              <Suspense fallback={<Skeleton />}>
-                {latency.value && (
-                  <Chart
-                    data={latency.value.data}
-                    field="p95"
-                    unit=" ms"
-                    label="Response latency p95"
-                  />
-                )}
-              </Suspense>
-            )}
-          </DataState>
-        </Panel>
-      </div>
-      {queueList.length > 0 && (
-        <Panel
-          title="Queues"
-          className="overview-queues"
-          aside={
-            <Link to={`/queues?${params.toString()}`}>
-              Queues & Workers <ArrowRight size={14} />
-            </Link>
-          }
-        >
-          <ul className="queue-list">
-            {queueList.map((value) => {
-              const waiting = backlog(value),
-                age = oldestAge(value);
-              return (
-                <li
-                  key={`${value.service}/${value.engine}/${value.queue}/${value.vhost ?? ""}`}
-                >
-                  <span className="queue-name">
-                    <Boxes size={15} aria-hidden="true" />
-                    <span>
-                      <strong>{value.displayName}</strong>
-                      <small>
-                        {value.engine} · {value.service}
-                      </small>
-                    </span>
-                  </span>
-                  {waiting?.state === "available" && (
-                    <span className="queue-backlog">
-                      <strong>{num(waiting.value)}</strong>
-                      <small>
-                        {waiting.name.replaceAll("_", " ")}
-                        {age != null && ` · oldest ${duration(age * 1000)}`}
-                      </small>
-                    </span>
+      {placed && (
+        <>
+          <div className="chart-row">
+            <Panel
+              title="Request volume"
+              className="chart-panel"
+              aside={
+                <Link to={`/performance?${params.toString()}`}>
+                  Performance <ArrowRight size={14} />
+                </Link>
+              }
+            >
+              <DataState state={requests}>
+                <Suspense fallback={<Skeleton />}>
+                  {requests.value && (
+                    <Chart
+                      data={requests.value.data}
+                      label="Requests per bucket"
+                      unit=" requests"
+                    />
                   )}
-                  <Status value={queueStateLabel(value.observationState)} />
-                </li>
-              );
-            })}
-          </ul>
-        </Panel>
+                </Suspense>
+              </DataState>
+            </Panel>
+            <Panel
+              title="Error rate"
+              className="chart-panel"
+              aside={<span>Failed requests</span>}
+            >
+              <ErrorRateChart
+                requests={requests}
+                errors={errors}
+                service={service || "All services"}
+              />
+            </Panel>
+            <Panel
+              title="Latency"
+              className="chart-panel"
+              aside={<span>p95, milliseconds</span>}
+            >
+              <DataState state={latency}>
+                {latencyEmpty ? (
+                  <p className="compact-empty">
+                    <Clock3 size={16} aria-hidden="true" />
+                    No latency reported in this range
+                  </p>
+                ) : (
+                  <Suspense fallback={<Skeleton />}>
+                    {latency.value && (
+                      <Chart
+                        data={latency.value.data}
+                        field="p95"
+                        unit=" ms"
+                        label="Response latency p95"
+                      />
+                    )}
+                  </Suspense>
+                )}
+              </DataState>
+            </Panel>
+          </div>
+          {queueList.length > 0 && (
+            <Panel
+              title="Queues"
+              className="overview-queues"
+              aside={
+                <Link to={`/queues?${params.toString()}`}>
+                  Queues & Workers <ArrowRight size={14} />
+                </Link>
+              }
+            >
+              <ul className="queue-list">
+                {queueList.map((value) => {
+                  const waiting = backlog(value),
+                    age = oldestAge(value);
+                  return (
+                    <li
+                      key={`${value.service}/${value.engine}/${value.queue}/${value.vhost ?? ""}`}
+                    >
+                      <span className="queue-name">
+                        <Boxes size={15} aria-hidden="true" />
+                        <span>
+                          <strong>{value.displayName}</strong>
+                          <small>
+                            {value.engine} · {value.service}
+                          </small>
+                        </span>
+                      </span>
+                      {waiting?.state === "available" && (
+                        <span className="queue-backlog">
+                          <strong>{num(waiting.value)}</strong>
+                          <small>
+                            {waiting.name.replaceAll("_", " ")}
+                            {age != null && ` · oldest ${duration(age * 1000)}`}
+                          </small>
+                        </span>
+                      )}
+                      <Status value={queueStateLabel(value.observationState)} />
+                    </li>
+                  );
+                })}
+              </ul>
+            </Panel>
+          )}
+        </>
       )}
       {add && (
         <Onboarding

@@ -468,3 +468,126 @@ test("investigation: a tap on a chart inspects it and never zooms", async ({
     await context.close();
   }
 });
+
+test("investigation: the Overview lists problems first and stays put while it loads", async ({
+  page,
+  monitor,
+}) => {
+  const services = Array.from({ length: 12 }, (_, index) => {
+    const service = `service-${String(index).padStart(2, "0")}`;
+    return {
+      index,
+      service,
+      key: recordMinutes(monitor, service, [{ requests: 10 }]),
+    };
+  });
+  for (let observation = 0; observation < 3; observation++) {
+    for (const { index, service, key } of services)
+      if (index !== 10)
+        await ingest(monitor.origin, key.token, service, "heartbeat", {
+          status: index === 11 ? "Down" : index === 9 ? "Degraded" : "Healthy",
+          reason: index === 11 ? "unavailable" : "connected",
+          capabilities: [],
+          dependencies: [],
+        });
+    monitor.evaluate();
+  }
+  await signIn(page);
+  await page.addInitScript(() => {
+    const moved: number[] = [];
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries())
+        moved.push((entry as unknown as { value: number }).value);
+    }).observe({ type: "layout-shift", buffered: true });
+    Object.assign(window, { __moved: moved });
+  });
+  // The answers come one by one, the ones that change the layout last.
+  const waiting = new Map<string, (() => void)[]>();
+  await page.route("**/console/api/**", async (route) => {
+    const url = new URL(route.request().url()),
+      name =
+        url.pathname.split("/").at(-1)! +
+        (url.searchParams.get("limit") === "6" ? "-recent" : "");
+    await new Promise<void>((resolve) => {
+      if (["overview", "incidents-recent", "availability"].includes(name))
+        waiting.set(name, [...(waiting.get(name) ?? []), resolve]);
+      else resolve();
+    });
+    await route.continue();
+  });
+  for (const [size, width, height] of [
+    ["desktop", 1440, 900],
+    ["phone", 390, 844],
+  ] as const)
+    await test.step(size, async () => {
+      waiting.clear();
+      await page.setViewportSize({ width, height });
+      await page.goto(`/overview?${scope}`);
+      const top = async (locator: Locator) =>
+        Math.round((await locator.boundingBox())!.y);
+      const kpis = page.locator(".kpi-row"),
+        charts = page.locator(".chart-row"),
+        requests = page
+          .locator(".kpi")
+          .filter({ has: page.getByText("Requests", { exact: true }) });
+      await expect(requests.locator("strong")).toHaveText("120");
+      await expect(page.getByText("Loading current health…")).toBeVisible();
+      const place = await top(kpis);
+      for (const name of ["overview", "incidents-recent", "availability"]) {
+        await expect
+          .poll(() => waiting.get(name)?.length ?? 0)
+          .toBeGreaterThan(0);
+        // Nothing is shown below a table of unknown length.
+        await expect(charts).toHaveCount(name === "availability" ? 1 : 0);
+        const answered = page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname.endsWith(
+              name.replace("-recent", ""),
+            ) &&
+            (name !== "incidents-recent" || response.url().includes("limit=6")),
+        );
+        waiting
+          .get(name)!
+          .splice(0)
+          .forEach((go) => go());
+        await answered;
+        if (name === "incidents-recent")
+          await expect(page.locator(".service-link")).toHaveCount(10);
+      }
+      await expect(page.locator(".checks-chip")).toBeVisible();
+      await expect(page.locator(".status-strip").first()).toBeVisible();
+      await expect(charts.locator("canvas")).toHaveCount(3);
+      expect(await top(kpis)).toBe(place);
+      expect(
+        await page.evaluate(() =>
+          (window as unknown as { __moved: number[] }).__moved.reduce(
+            (sum, value) => sum + value,
+            0,
+          ),
+        ),
+      ).toBeLessThan(0.05);
+      const table = panel(page, "Services");
+      await expect(table.locator(".service-link small")).toHaveText([
+        /^service-11 /,
+        /^service-09 /,
+        /^service-10 /,
+        ...Array.from(
+          { length: 7 },
+          (_, index) => new RegExp(`^service-0${index} `),
+        ),
+      ]);
+      await expect(table.getByText("10 of 12")).toBeVisible();
+      await expect(
+        table.getByRole("link", { name: "All services" }),
+      ).toBeVisible();
+    });
+  // Another range is read: the charts keep their place under the table.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  waiting.clear();
+  const chart = page.locator(".chart-row").first();
+  const place = (await chart.boundingBox())!.y;
+  await selectOption(page, "Time range", "15m");
+  await expect(page.locator(".overview-services .skeleton")).toBeVisible();
+  expect(Math.abs((await chart.boundingBox())!.y - place)).toBeLessThan(3);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});

@@ -129,6 +129,226 @@ test("the storage-pressure webhook reports a change at most once a minute, repea
   }
 });
 
+/**
+ * An alert queue with its receiver, on the mocked clock. `queue` stores an
+ * incident with its undelivered alerts, `seconds` ago; `sent` lists what the
+ * receiver got as [second, service, event].
+ */
+async function alertQueue(t: TestContext) {
+  const sent: [number, string, string][] = [];
+  const hook = await receiver(
+    () => 200,
+    (_request, body) => {
+      const { service, event } = JSON.parse(body);
+      sent.push([clock.at(), service, event]);
+    },
+  );
+  const f = fixture({
+    HM_ALERT_URL: hook.url,
+    HM_ALERT_IPS: "127.0.0.1",
+    HM_ALERT_TOKEN: "t".repeat(64),
+    HM_ALERT_ALLOW_LOOPBACK: "1",
+  });
+  const open = () =>
+    f.store.one<{ n: number }>(
+      "SELECT (SELECT COALESCE(SUM(attempts),0) FROM alerts)-(SELECT COUNT(*) FROM alert_attempts) AS n",
+    )!.n;
+  let earlier = 0;
+  // An attempt is counted before its request and recorded after it, so a run
+  // is over when the two agree, but for the attempts queued as already made.
+  const clock = schedule(t, () => open() === earlier);
+  const start = Date.now();
+  return {
+    ...f,
+    clock,
+    sent,
+    queue(
+      service: string,
+      alerts: Record<string, { ago: number; attempts?: number }>,
+      incident: { app?: string; opened?: number; resolved?: number } = {},
+    ) {
+      const ago = (seconds?: number) => (seconds === undefined ? null : start - seconds * 1000);
+      const first = Object.values(alerts)[0].ago;
+      const id = Number(
+        f.store.run(
+          "INSERT INTO incidents(app,environment,service,status,reason,opened,updated,resolved) VALUES(?,'test',?,'Down','x',?,?,?)",
+          incident.app ?? "restaurant",
+          service,
+          ago(incident.opened ?? first),
+          ago(first),
+          ago(incident.resolved),
+        ).lastInsertRowid,
+      );
+      for (const [event, { ago: due, attempts = 0 }] of Object.entries(alerts)) {
+        f.store.run(
+          "INSERT INTO alerts(incident,event,due,attempts,outcome) VALUES(?,?,?,?,?)",
+          id,
+          event,
+          ago(due),
+          attempts,
+          attempts ? "transport_failed" : null,
+        );
+        earlier += attempts;
+      }
+    },
+    outcomes: () =>
+      Object.fromEntries(
+        f.store
+          .all<{ name: string; outcome: string | null }>(
+            "SELECT i.service||' '||a.event AS name,a.outcome FROM alerts a JOIN incidents i ON i.id=a.incident ORDER BY a.id",
+          )
+          .map(({ name, outcome }) => [name, outcome]),
+      ),
+    mute(alertsEnabled: boolean) {
+      const { policy, revision } = f.store.policy(f.scope);
+      f.store.changeSettings(
+        f.scope,
+        revision,
+        { ...policy, alertsEnabled },
+        "Reviewed alert delivery",
+        "ops",
+        "n".repeat(31) + revision,
+      );
+    },
+    async close() {
+      t.mock.timers.reset();
+      await hook.close();
+      f.destroy();
+    },
+  };
+}
+
+test("alerts of a scope with alerts turned off are finished as muted: they hold up no other app and are not sent once alerts are on again", async (t) => {
+  const q = await alertQueue(t);
+  let stop = () => {};
+  try {
+    q.queue("first", { opened: { ago: 60 } });
+    q.queue("second", { opened: { ago: 50 } });
+    // A retry that is not due yet is finished as well.
+    q.queue("third", { opened: { ago: -600, attempts: 5 } });
+    q.queue("web", { opened: { ago: 10 } }, { app: "shop" });
+    q.mute(false);
+    stop = startAlerts(q.store);
+    await q.clock.settle();
+    q.mute(true);
+    await q.clock.until(900);
+    assert.deepEqual(q.sent, [[0, "web", "opened"]]);
+    assert.deepEqual(q.outcomes(), {
+      "first opened": "muted",
+      "second opened": "muted",
+      "third opened": "muted",
+      "web opened": "accepted",
+    });
+  } finally {
+    stop();
+    await q.close();
+  }
+});
+
+test("an app at its cap of five alerts a minute holds up no other app, and the newest alert goes first", async (t) => {
+  const q = await alertQueue(t);
+  let stop = () => {};
+  try {
+    q.queue("older", { opened: { ago: 100 } }, { app: "shop" });
+    for (let i = 9; i > 0; i--) q.queue(`s${i}`, { opened: { ago: i } });
+    q.queue("newest", { opened: { ago: 0 } }, { app: "shop" });
+    stop = startAlerts(q.store);
+    await q.clock.settle();
+    await q.clock.until(75);
+    assert.deepEqual(
+      q.sent.map(([at, service]) => [at, service]),
+      [
+        [0, "newest"],
+        [0, "s1"],
+        [15, "s2"],
+        [15, "s3"],
+        [30, "s4"],
+        [30, "s5"],
+        // Five in the last minute: the other app's alert goes instead.
+        [45, "older"],
+        [60, "s6"],
+        [75, "s7"],
+        [75, "s8"],
+      ],
+    );
+  } finally {
+    stop();
+    await q.close();
+  }
+});
+
+test("alerts of an incident that ended over a day ago expire, a current or recent one is still delivered, and a recovery follows its outage", async (t) => {
+  const q = await alertQueue(t);
+  const day = 86400;
+  let stop = () => {};
+  try {
+    q.queue(
+      "old",
+      { opened: { ago: 3 * day }, resolved: { ago: day + 60 } },
+      { resolved: day + 60 },
+    );
+    q.queue("ongoing", { opened: { ago: 3 * day } });
+    // The receiver was away for hours, longer than eight attempts take.
+    q.queue(
+      "missed",
+      { opened: { ago: -30, attempts: 9 }, resolved: { ago: 0, attempts: 8 } },
+      { opened: 5 * 3600, resolved: 4 * 3600 },
+    );
+    // Its outage was never announced, so neither is the recovery.
+    q.queue("unknown", { resolved: { ago: 20 } }, { resolved: 20 });
+    stop = startAlerts(q.store);
+    await q.clock.settle();
+    await q.clock.until(45);
+    assert.deepEqual(q.sent, [
+      [0, "ongoing", "opened"],
+      [30, "missed", "opened"],
+      [30, "missed", "resolved"],
+    ]);
+    assert.deepEqual(q.outcomes(), {
+      "old opened": "expired",
+      "old resolved": "expired",
+      "ongoing opened": "accepted",
+      "missed opened": "accepted",
+      "missed resolved": "accepted",
+      "unknown resolved": "not_announced",
+    });
+  } finally {
+    stop();
+    await q.close();
+  }
+});
+
+test("without a receiver the alerts of an ended incident are finished; one configured later hears only what is still open", async (t) => {
+  const q = await alertQueue(t);
+  const unconfigured: typeof q.store = Object.create(q.store, {
+    config: { value: { ...q.config, alertUrl: undefined } },
+  });
+  let stop = () => {};
+  try {
+    q.queue("ended", { opened: { ago: 60 }, resolved: { ago: 30 } }, { resolved: 30 });
+    q.queue("ongoing", { opened: { ago: 20 } });
+    q.queue("ending", { opened: { ago: 10 } });
+    stop = startAlerts(unconfigured);
+    q.store.run("UPDATE incidents SET resolved=? WHERE service='ending'", Date.now());
+    await q.clock.until(15);
+    const outcomes = {
+      "ended opened": "no_receiver",
+      "ended resolved": "no_receiver",
+      "ongoing opened": null as string | null,
+      "ending opened": "no_receiver",
+    };
+    assert.deepEqual(q.outcomes(), outcomes);
+    stop();
+    stop = startAlerts(q.store);
+    await q.clock.settle();
+    assert.deepEqual(q.sent, [[15, "ongoing", "opened"]]);
+    assert.deepEqual(q.outcomes(), { ...outcomes, "ongoing opened": "accepted" });
+  } finally {
+    stop();
+    await q.close();
+  }
+});
+
 /** A probes file for `api`, and the environment that points at it. */
 function probes(
   f: ReturnType<typeof fixture>,

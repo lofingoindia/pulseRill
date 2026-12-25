@@ -15,9 +15,65 @@ type Pending = {
   opened: number;
   resolved: number | null;
 };
+// The due time of a finished alert that was not delivered: it leaves the due
+// range of the alert_due index for good, and `outcome` says why.
+const never = Number.MAX_SAFE_INTEGER;
+const staleMs = 86400000;
+
+/**
+ * Finishes the alerts that must not be sent any more, so that none waits for
+ * ever: those of a scope with alerts turned off, and those of an incident that
+ * was over before a receiver existed or ended more than a day ago. An open
+ * incident is current however old it is, so its alerts stay queued.
+ */
+function finishUnsendable(store: Store, now: number) {
+  const receiver = !!store.config.alertUrl;
+  // Not through store.transaction(): a statement that changes nothing succeeds
+  // on a full disk too, and would clear the recorded storage failure.
+  store.run(
+    "UPDATE alerts SET due=?,outcome=f.reason FROM (SELECT a.id,CASE WHEN (i.app,i.environment) IN (SELECT app,environment FROM settings WHERE json_extract(policy,'$.alertsEnabled')=0) THEN 'muted' WHEN i.resolved<=? THEN ? END AS reason FROM alerts a JOIN incidents i ON i.id=a.incident WHERE a.delivered IS NULL AND a.due<?) f WHERE alerts.id=f.id AND f.reason IS NOT NULL",
+    never,
+    receiver ? now - staleMs : now,
+    receiver ? "expired" : "no_receiver",
+    never,
+  );
+  // A recovery nobody was told the outage of is noise.
+  store.run(
+    "UPDATE alerts SET due=?,outcome='not_announced' WHERE delivered IS NULL AND due<? AND event='resolved' AND NOT EXISTS(SELECT 1 FROM alerts e WHERE e.incident=alerts.incident AND e.id<alerts.id AND (e.delivered IS NOT NULL OR e.due<?))",
+    never,
+    never,
+    never,
+  );
+}
+
+/**
+ * The newest alert that may be sent now: a current outage goes before a
+ * backlog. An app at five attempts in the last minute is passed over, and a
+ * recovery waits for the earlier alerts of its incident.
+ */
+const nextDue = (store: Store, now: number) =>
+  store.all<Pending>(
+    "SELECT a.id,a.incident,a.event,a.attempts,i.app,i.environment,i.service,i.status,i.reason,i.opened,i.resolved FROM alerts a JOIN incidents i ON i.id=a.incident WHERE a.delivered IS NULL AND a.due<=? AND i.app NOT IN (SELECT l.app FROM alert_attempts x JOIN alerts r ON r.id=x.alert JOIN incidents l ON l.id=r.incident WHERE x.at>? GROUP BY l.app HAVING COUNT(*)>=5) AND NOT (a.event='resolved' AND EXISTS(SELECT 1 FROM alerts e WHERE e.incident=a.incident AND e.id<a.id AND e.delivered IS NULL AND e.due<?)) ORDER BY a.due DESC,a.id DESC LIMIT 1",
+    now,
+    now - 60000,
+    never,
+  )[0];
+
 export function startAlerts(store: Store) {
   const config = store.config;
-  if (!config.alertUrl) return () => {};
+  if (!config.alertUrl) {
+    const finish = () => {
+      try {
+        finishUnsendable(store, Date.now());
+      } catch {
+        /* Storage failure is surfaced by readiness; the next tick retries. */
+      }
+    };
+    const timer = setInterval(finish, 15000);
+    timer.unref();
+    finish();
+    return () => clearInterval(timer);
+  }
   if (!config.alertToken || config.alertToken.length < 32)
     throw new ExpectedError(
       "Independent alerts require HM_ALERT_TOKEN >=32 characters",
@@ -75,21 +131,10 @@ export function startAlerts(store: Store) {
           controller = undefined;
         }
       }
-      const due = store.all<Pending>(
-        "SELECT a.id,a.incident,a.event,a.attempts,i.app,i.environment,i.service,i.status,i.reason,i.opened,i.resolved FROM alerts a JOIN incidents i ON i.id=a.incident WHERE a.delivered IS NULL AND a.attempts<8 AND a.due<=? ORDER BY a.due,a.id LIMIT 2",
-        Date.now(),
-      );
-      for (const alert of due) {
-        if (stopped) break;
-        if (!store.policy(alert).policy.alertsEnabled) continue;
-        // Drive from the last minute's attempts (alert_attempts_at). The unary
-        // + keeps the planner from walking every incident of the app instead.
-        const recent = store.one<{ count: number }>(
-          "SELECT COUNT(*) AS count FROM alert_attempts x JOIN alerts a ON a.id=x.alert JOIN incidents i ON i.id=a.incident WHERE +i.app=? AND x.at>?",
-          alert.app,
-          Date.now() - 60000,
-        )!.count;
-        if (recent >= 5) continue;
+      finishUnsendable(store, Date.now());
+      for (let sends = 0; sends < 2 && !stopped; sends++) {
+        const alert = nextDue(store, Date.now());
+        if (!alert) break;
         // Reserve durably before sending. Crash after a remote acceptance can replay this idempotency key.
         store.transaction(() =>
           store.run(

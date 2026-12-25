@@ -6,7 +6,19 @@ The evaluator runs every 15 seconds. Failure/recovery hysteresis counts **distin
 
 For an incident, inspect service freshness/capability state, contributing API samples and database/worker evidence, then confirm the source independently. Acknowledge with a reason; acknowledgment records actor/timeline and leaves the incident active. Do not reset health by sending a fake success heartbeat. A stopped/idle scheduler can be Degraded even with no pending jobs if its required successful cadence is missed.
 
-Configured independent HTTPS alerts deliver open/escalated/recovered incident events. Payload: `version`, `deliveryId`, `event`, `application`, `environment`, `service`, `status`, safe `reason`, `opened`, `resolved`. Header `Idempotency-Key` matches `incident-<id>-<event>`; authentication is the distinct bearer secret. Durable attempts reserve before sending, retry at most eight times with 1m–1h exponential delay, cap five attempts/minute/app and two sends/tick. A timeout can follow remote acceptance, so the receiver must deduplicate. Outcome records describe transport acceptance, not verified human notification delivery.
+Configured independent HTTPS alerts deliver open/escalated/recovered incident events. Payload: `version`, `deliveryId`, `event`, `application`, `environment`, `service`, `status`, safe `reason`, `opened`, `resolved`. Header `Idempotency-Key` matches `incident-<id>-<event>`; authentication is the distinct bearer secret. Durable attempts reserve before sending, retry with 1m–1h exponential delay, cap five attempts/minute/app and two sends/tick. The newest alert goes first, an app at its cap holds up no other app, and `resolved` is sent only after the earlier alerts of its incident. A timeout can follow remote acceptance, so the receiver must deduplicate. Outcome records describe transport acceptance, not verified human notification delivery.
+
+An alert is sent or retried while its incident is open and for 24 hours after it ends, so one raised while the receiver was down for some hours still arrives. An alert that will not be sent is finished with the reason, shown on the incident page and as `outcome` in `GET /v1/incidents/:id`:
+
+| `outcome` | Meaning |
+| --- | --- |
+| `null` | Queued, not tried yet |
+| `accepted` | The receiver answered 2xx |
+| `rejected`, `transport_failed` | The last attempt failed; it is retried |
+| `expired` | The incident ended more than 24 hours ago |
+| `muted` | Alerts were turned off for the environment. Turning them on again does not send it |
+| `no_receiver` | The incident ended before a receiver was configured. Incidents still open when one is configured are sent |
+| `not_announced` | A recovery whose outage was never delivered |
 
 Collector storage pressure has a separate bounded best-effort `collector_storage` alert path when durable writes are unavailable. No production receiver is configured by default; the dashboard says so. A same-host collector cannot alert while its host is off. Off-host uptime monitoring is an external deployment requirement.
 

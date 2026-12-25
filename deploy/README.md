@@ -65,7 +65,7 @@ It prints `Test alert accepted by hooks.slack.com.` or why not: an `HTTP 4xx` ot
 
 ## Storage sizing
 
-Metrics and traces each have their own share per application, and both are kept by size: when a share is full, maintenance evicts that app's oldest data (never that of the last hour) instead of refusing new data, so retention is up to the configured days or hours, or less. Failed traces stay longer than healthy ones: they may take up to a fifth of the trace share beyond the recent history (see [the trace share](../docs/storage-capacity.md#trace-share-and-size-based-trace-retention)).
+Metrics and traces each have their own share per application, and both are kept by size: when a share is full, maintenance evicts that app's oldest data (never that of the last hour) instead of refusing new data, so retention is up to the configured days or hours, or less. Failed traces stay longer than healthy ones: they may take about a fifth of the trace share beyond the recent history (see [the trace share](../docs/storage-capacity.md#trace-share-and-size-based-trace-retention)).
 
 Metrics: each continuously reporting series (one metric × one label combination × one instance) keeps one row per minute, five minutes and hour for its retention, about 1 KB per row:
 

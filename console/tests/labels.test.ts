@@ -9,6 +9,8 @@ import {
   alertOutcomeLabel,
   reasonLabel,
 } from "../src/lib/labels.js";
+import { connectionState } from "../src/features/services/connection.js";
+import type { Service } from "../src/api/types.js";
 
 test("humanize turns identifiers into sentence case", () => {
   assert.equal(humanize("captureReason"), "Capture reason");
@@ -110,6 +112,24 @@ test("an alert's outcome says whether it was sent, is retried or will not be sen
 test("the reasons of a status that comes from traces read as plain words", () => {
   assert.equal(reasonLabel("requests_served"), "Serving requests");
   assert.equal(reasonLabel("too_few_requests"), "Too few requests to tell");
+});
+
+test("traces show that a service sends data, not that its heartbeats still arrive", () => {
+  const label = (
+    freshness: number | null,
+    reportingInstances: number,
+    fromTraces = true,
+  ) =>
+    connectionState({
+      freshness,
+      freshnessMs: 120000,
+      coverage: { reportingInstances },
+      signals: { fromTraces },
+    } as Service).label;
+  assert.equal(label(null, 0, false), "Awaiting SDK");
+  assert.equal(label(null, 0), "Receiving traces");
+  assert.equal(label(15000, 1), "Receiving");
+  assert.equal(label(600000, 0), "Stale data");
 });
 
 test("a suspended source reads the same as in its settings", () => {

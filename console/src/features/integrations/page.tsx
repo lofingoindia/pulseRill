@@ -55,19 +55,16 @@ export default function IntegrationsPage() {
         tone: "unknown",
         label: services.loading ? "Checking…" : "Not reporting",
       }
-    : live.signals.fromTraces && !live.coverage.reportingInstances
-      ? { tone: "healthy", label: "Receiving traces" }
-      : live.freshness == null
-        ? { tone: "pending", label: "Waiting for first data" }
-        : live.freshness > live.freshnessMs
-          ? {
-              tone: "stale",
-              label: `Last data ${duration(live.freshness)} ago`,
-            }
-          : {
-              tone: "healthy",
-              label: `Receiving data · ${duration(live.freshness)} ago`,
-            };
+    : live.freshness == null
+      ? live.signals.fromTraces
+        ? { tone: "healthy", label: "Receiving traces" }
+        : { tone: "pending", label: "Waiting for first data" }
+      : live.freshness > live.freshnessMs
+        ? { tone: "stale", label: `Last data ${duration(live.freshness)} ago` }
+        : {
+            tone: "healthy",
+            label: `Receiving data · ${duration(live.freshness)} ago`,
+          };
   return (
     <div className="integrations-page">
       <PageHeading

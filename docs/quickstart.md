@@ -157,7 +157,7 @@ The defaults suit a first run. Before production, look at these `MonitorClient` 
 curl http://localhost:3000/hello/world
 ```
 
-The SDK sends every 15 seconds (`flushMs`), so at low traffic a trace shows up to about 15 seconds after the request. Then open **Traces** in the Console with `shop` / `production` selected: the trace's root is the server span `GET /hello/:name` from `hello-api`, with `hello.greet` as its child. **Services → hello-api** turns healthy with the first heartbeat, and its HTTP metrics (`http.requests` by route, method and outcome) arrive with the same flushes.
+The SDK sends the first trace about a second after its first span, and from then on every 15 seconds (`flushMs`), so at low traffic a later trace shows up to about 15 seconds after the request. Then open **Traces** in the Console with `shop` / `production` selected: the trace's root is the server span `GET /hello/:name` from `hello-api`, with `hello.greet` as its child. **Services → hello-api** turns healthy with the first heartbeat, and its HTTP metrics (`http.requests` by route, method and outcome) arrive with the same flushes.
 
 For Next.js, request `http://localhost:3000/api/hello/world` instead: the root span is `GET /api/hello/[name]`. That service turns healthy only if it also sends `monitor.heartbeat(...)` as in the Express example.
 

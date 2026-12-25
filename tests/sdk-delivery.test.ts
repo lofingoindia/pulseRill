@@ -888,3 +888,74 @@ test("a wall-clock step neither holds export back nor expires the queue", async 
     }
   }
 });
+
+test("the first trace leaves a second after its first span, later ones at the regular interval", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const sent: string[][] = [];
+  const make = () =>
+    new MonitorClient({
+      ...base,
+      timers: true,
+      transport: async (url, init) => {
+        if (url.endsWith("/traces"))
+          sent.push(JSON.parse(init.body).spans.map((span: { name: string }) => span.name));
+        return new Response("{}");
+      },
+    });
+  const pass = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    for (let i = 0; i < 5; i++) await nextTurn();
+  };
+  const client = make();
+  const stopped = make();
+  try {
+    client.heartbeat("Healthy", "connected");
+    await pass(5000);
+    client.spanSync("first", "internal", () => {});
+    stopped.spanSync("stopped", "internal", () => {});
+    await stopped.shutdown();
+    assert.deepEqual(sent.splice(0), [["stopped"]]);
+    await pass(999);
+    assert.deepEqual(sent, []);
+    await pass(1);
+    assert.deepEqual(sent, [["first"]]);
+    client.spanSync("second", "internal", () => {});
+    await pass(8999);
+    assert.deepEqual(sent, [["first"]]);
+    await pass(1);
+    assert.deepEqual(sent, [["first"], ["second"]]);
+  } finally {
+    await client.shutdown();
+  }
+});
+
+test("a full packet sent within the first second replaces the first-trace flush", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const packets: number[] = [];
+  const client = new MonitorClient({
+    ...base,
+    timers: true,
+    maxTracesPerSecond: Infinity,
+    transport: async (url, init) => {
+      if (url.endsWith("/traces")) packets.push(JSON.parse(init.body).spans.length);
+      return new Response("{}");
+    },
+  });
+  const pass = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    for (let i = 0; i < 5; i++) await nextTurn();
+  };
+  try {
+    // 100 traces of 11 spans: one packet of 1000 and a tail for the interval.
+    for (let i = 0; i < 100; i++)
+      client.spanSync("root", "internal", () => {
+        for (let j = 0; j < 10; j++) client.spanSync("step", "internal", () => {});
+      });
+    await pass(1);
+    assert.deepEqual(packets, [1000]);
+    await pass(2000);
+    assert.deepEqual(packets, [1000]);
+  } finally {
+    await client.shutdown();
+  }
+});

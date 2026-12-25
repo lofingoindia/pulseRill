@@ -67,7 +67,7 @@ createServer((req, res) =>
 NODE_EXTRA_CA_CERTS=~/pulserill-local-ca.crt node --env-file=.env app.mjs
 ```
 
-Within 15 seconds **Traces** in the Console shows `GET /hello` with `hello.greet` inside it. Already using OpenTelemetry? Point its exporter at PulseRill instead of steps 3 to 5: [Python, Go, Java and Node.js](docs/otlp.md#from-an-opentelemetry-sdk).
+Within a few seconds **Traces** in the Console shows `GET /hello` with `hello.greet` inside it. Already using OpenTelemetry? Point its exporter at PulseRill instead of steps 3 to 5: [Python, Go, Java and Node.js](docs/otlp.md#from-an-opentelemetry-sdk).
 
 Next: [Express and Next.js](docs/quickstart.md), and [installing on a server](deploy/README.md) with a real domain, from a release tag. `./pulserill.sh` in `deploy/` also makes backups, updates and rolls back.
 

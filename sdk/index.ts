@@ -499,6 +499,8 @@ const redisFacts: SpanFacts = Object.freeze({ type: "redis" });
  */
 const maxAbandonedTransports = 4;
 const abandonedRecoveryMs = 60000;
+/** The first trace leaves this long after its first span, later ones at the regular interval. */
+const firstTraceMs = 1000;
 /** Pause before the next scheduled send after a flush failed in the SDK itself, so a lasting fault is no busy loop. */
 const failedFlushPauseMs = 1000;
 /**
@@ -636,6 +638,8 @@ export class MonitorClient {
   private shutdownSummary: ShutdownReport | null = null;
   private timer?: ReturnType<typeof setInterval>;
   private retryTimer?: ReturnType<typeof setTimeout>;
+  /** Set for good by the first span; see spanPressure(). */
+  private firstTimer?: ReturnType<typeof setTimeout>;
   private scheduledAt = Infinity;
   /** No scheduled send before this (monotonic), after a flush that failed. */
   private pausedUntil = 0;
@@ -2820,11 +2824,23 @@ export class MonitorClient {
   }
   /**
    * Called before a span is buffered: starts a span-pressure send once that
-   * span completes a full packet and the trace queue has a place for it.
+   * span completes a full packet and the trace queue has a place for it. The
+   * first span also arms one flush, so that a new setup shows its first trace
+   * after a second instead of an interval; a full packet sent sooner replaces it.
    */
   private spanPressure() {
-    if (this.spans.length >= this.pressureSpans - 1 && this.traceSlots() > 0)
+    if (!this.firstTimer && this.options.timers !== false) {
+      this.firstTimer = setTimeout(() => {
+        this.flush().catch(() => {
+          this.failed++;
+        });
+      }, firstTraceMs);
+      this.firstTimer.unref();
+    }
+    if (this.spans.length >= this.pressureSpans - 1 && this.traceSlots() > 0) {
+      clearTimeout(this.firstTimer);
       this.scheduleSend(0);
+    }
   }
   /** A v2 trace packet of already serialized spans, with a new identity unless one is given. */
   private tracePacket(spans: string[], identity = this.identity("traces")) {
@@ -3476,6 +3492,7 @@ export class MonitorClient {
     if (this.shutdownPromise) return this.shutdownPromise;
     if (this.timer) clearInterval(this.timer);
     if (this.retryTimer) clearTimeout(this.retryTimer);
+    if (this.firstTimer) clearTimeout(this.firstTimer);
     if (this.runtimeTimer) clearInterval(this.runtimeTimer);
     this.delay?.disable();
     this.stopped = true;

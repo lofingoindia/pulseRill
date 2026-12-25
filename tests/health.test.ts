@@ -512,11 +512,7 @@ test("a silent service that comes back failing turns its incident into that fail
 });
 
 test("a failing service that stops reporting has this added to its open incident", () => {
-  // Only for a Degraded service is it worse than what the receiver knows.
-  for (const [status, alerts] of [
-    ["Degraded", ["opened", "escalated"]],
-    ["Down", ["opened"]],
-  ] as const) {
+  for (const status of ["Degraded", "Down"] as const) {
     const s = simulate();
     try {
       s.alive(3, ["node-1"], status, "unavailable");
@@ -525,13 +521,37 @@ test("a failing service that stops reporting has this added to its open incident
       assert.deepEqual([silent.status, silent.reason], [status, "stopped_reporting"]);
       assert.equal(s.state().status, "Unknown");
       assert.deepEqual(s.events(), ["opened", "stopped_reporting"]);
-      assert.deepEqual(s.alerts(), alerts);
+      assert.deepEqual(s.alerts(), ["opened"]);
       s.alive(3, ["node-1"], status, "unavailable");
       const [back] = s.incidents();
       assert.deepEqual([back.status, back.reason], [status, "unavailable"]);
       s.alive(2);
       assert.deepEqual(s.events(), ["opened", "stopped_reporting", "updated", "resolved"]);
       assert.equal(s.incidents().length, 1);
+    } finally {
+      s.f.destroy();
+    }
+  }
+});
+
+test("an incident still alerts that the service is Down after it was silent or Degraded", () => {
+  type Step = (s: ReturnType<typeof simulate>) => void;
+  const silent: Step = (s) => s.quiet(8),
+    degraded: Step = (s) => s.alive(4, ["node-1"], "Degraded", "unavailable");
+  for (const steps of [
+    [degraded, silent],
+    [silent, degraded],
+  ]) {
+    const s = simulate();
+    try {
+      s.alive(1);
+      for (const step of steps) step(s);
+      assert.deepEqual(s.alerts(), ["opened"]);
+      s.alive(4, ["node-1"], "Down", "unavailable");
+      const [incident, ...more] = s.incidents();
+      assert.deepEqual([incident.status, incident.resolved], ["Down", null]);
+      assert.deepEqual(more, []);
+      assert.deepEqual(s.alerts(), ["opened", "escalated"]);
     } finally {
       s.f.destroy();
     }

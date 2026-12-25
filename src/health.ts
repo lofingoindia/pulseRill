@@ -405,11 +405,10 @@ export function evaluateHealth(store: Store, now = Date.now()) {
           (incident.reason !== evidence.reason ||
             (!stopped && incident.status !== status))
         ) {
-          // A failing service that stops reporting keeps the status it had. For
-          // a Degraded one that is worse, a Down one was announced as such.
-          const worse = stopped
-            ? incident.status === "Degraded"
-            : rank[status] > rank[incident.status];
+          // An incident sends one "escalated" alert. It is kept for the news
+          // that the service is Down, so nothing less may use it up.
+          const worse = status === "Down" && incident.status !== "Down";
+          // A failing service that stops reporting keeps the status it had.
           store.run(
             "UPDATE incidents SET status=?,reason=?,updated=? WHERE id=?",
             stopped ? incident.status : status,

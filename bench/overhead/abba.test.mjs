@@ -48,5 +48,5 @@ export class MonitorClient {
 
 test("bad options are refused before anything is measured", () => {
   for (const args of [["--case", "nope"], ["--runs", "1"], ["--blocks", "x"]])
-    assert.equal(spawnSync(process.execPath, [script, ...args]).status, 1);
+    assert.equal(spawnSync(process.execPath, [script, ...args]).status, 2);
 });

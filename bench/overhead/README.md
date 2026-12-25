@@ -24,8 +24,8 @@ hit the 1200 s deadline before the real-I/O and stress cases:
 **Do not read the rows as the cost of an outage.** The cases differ only in
 the answer to one export per process pair. Measured on its own, an export takes
 1 to 5 ms of CPU in all three (14 to 16 ms for the first of a process): at most
-about 0.03 µs per operation when spread over a pair. `down` is within the
-intervals of `healthy`. `unresponsive` is higher than the intervals allow,
+about 0.03 µs per operation when spread over a pair. Only
+`metrics-unresponsive` is higher than its interval and that of `healthy` allow,
 which is most likely noise between cases, but no run has shown that.
 
 Against OpenTelemetry's metrics SDK (`pulserill-vs-otel`) the CPU ratio was
@@ -66,8 +66,8 @@ Both arms run in one process, in rounds ordered A B B A, so drift hits both
 alike. Every case runs in 5 fresh processes (`--runs`), and the interval is
 over their means. Each case also compares this build with itself (A/A); with
 `--against`, a case is called "slower" or "faster" only when its interval lies
-beyond everything the A/A interval covers, and the exit code is 1 when a case
-is slower. Run it again before believing a small difference. As a check of the
+beyond everything the A/A interval covers. Exit code: 1 when a case is slower,
+2 on a harness error, else 0. Run it again before believing a small difference. As a check of the
 check, against the SDK of v1.0.0 it reports `trace-ids` as 3.7 µs per operation
 faster (past 10,000 traces, that SDK stepped over the ids it had already
 forgotten for every new one) and no difference in the other cases.

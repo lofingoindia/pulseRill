@@ -167,4 +167,11 @@ function main() {
 if (process.argv[2] === "--measure") {
   console.log(await measure(JSON.parse(process.argv[3])));
   process.exit(0);
-} else if (resolve(process.argv[1] ?? "") === self) main();
+} else if (resolve(process.argv[1] ?? "") === self) {
+  try {
+    main();
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 2; // as in run.mjs: 1 is a verdict
+  }
+}

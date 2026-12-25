@@ -514,6 +514,16 @@ export async function createStorageRuntime(
     unreadBytes -= unread.get(item) ?? 0;
     unread.delete(item);
   }
+  // Requests a caller sends without waiting (pipelining) are answered in turn.
+  // When the connection is lost, Node before 24.16 closes only the answer being
+  // sent; the ones behind it would keep what they hold for good.
+  app.server.on("connection", (socket) =>
+    socket.once("close", () => {
+      for (const { request, reply } of new Set([...work.values(), ...answering]))
+        if (request.raw.socket === socket && !reply.raw.socket && !reply.raw.destroyed)
+          reply.raw.destroy().emit("close");
+    }),
+  );
   /** Ends all work whose storage owner is gone or no longer waited for. */
   function abandon() {
     for (const item of [...work.values()]) {
@@ -678,7 +688,8 @@ export async function createStorageRuntime(
           for (const oldest of unread.keys()) {
             if (unreadBytes <= limits.unreadBytes || oldest === item) break;
             forget(oldest);
-            oldest.reply.raw.destroy();
+            // The whole connection: the answer may still wait behind another.
+            oldest.request.raw.socket.destroy();
           }
         }
         if (item.detached || item.reply.raw.destroyed) {

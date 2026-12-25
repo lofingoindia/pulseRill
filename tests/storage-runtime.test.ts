@@ -4,7 +4,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { Agent, request as httpRequest, type IncomingMessage } from "node:http";
-import type { Socket } from "node:net";
+import { connect, type Socket } from "node:net";
 import { Worker } from "node:worker_threads";
 import { fixture, metricBatch } from "./fixture.js";
 import { createStorageRuntime } from "../src/storage-runtime.js";
@@ -221,6 +221,7 @@ async function mounted() {
   });
   const endpoint = await runtime.app.listen({ host: "127.0.0.1", port: 0 });
   return {
+    f,
     runtime,
     endpoint,
     async call(method: string, path: string) {
@@ -435,6 +436,42 @@ test("callers that read large answers slowly hold no storage slot and get them w
     assert.equal((await r.runtime.snapshot()).execution.unread, 0);
   } finally {
     agent.destroy();
+    await r.close();
+  }
+});
+
+test("answers that wait behind another on their connection count too, and go when the connection does", async () => {
+  const r = await mounted();
+  const callers: Socket[] = [],
+    connections: Socket[] = [];
+  r.runtime.app.server.on("connection", (socket) => connections.push(socket));
+  const unread = async () => (await r.runtime.snapshot()).execution.unread;
+  const get = (path: string) =>
+    `GET ${path} HTTP/1.1\r\nHost: collector\r\nAuthorization: Bearer ${r.f.read.token}\r\n\r\n`;
+  try {
+    // Each sends for an open stream and for large answers after it, all at
+    // once, until the bound closes the connection with the oldest answer.
+    while (!connections[0]?.destroyed && callers.length < 10) {
+      const caller = connect(Number(new URL(r.endpoint).port), "127.0.0.1");
+      caller.on("error", () => {});
+      callers.push(caller);
+      caller.write(
+        get("/v1/stream?" + new URLSearchParams(r.f.scope)) + get("/fixture/large").repeat(8),
+      );
+      await once(caller, "data");
+      await pause(200);
+    }
+    assert.ok(connections[0].destroyed);
+    assert.ok(!connections.at(-1)!.destroyed);
+    for (const caller of callers) caller.destroy();
+    for (let i = 0; i < 100 && (await unread()); i++) await pause(20);
+    assert.equal(await unread(), 0);
+    // Stopping finds no answer to wait for.
+    const started = performance.now();
+    await r.runtime.close();
+    assert.ok(performance.now() - started < 4000);
+  } finally {
+    for (const caller of callers) caller.destroy();
     await r.close();
   }
 });

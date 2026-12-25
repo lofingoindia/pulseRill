@@ -1,5 +1,6 @@
 import { buckets, catalog } from "../../../sdk/metrics.js";
-import type { Metrics, MetricTotal } from "../api/types.js";
+import type { MetricPoint, Metrics, MetricTotal } from "../api/types.js";
+import { errorRateOf } from "./health.js";
 export const num = (value: number | null | undefined, suffix = "") =>
   value == null || !Number.isFinite(value)
     ? "—"
@@ -115,6 +116,57 @@ export function change(
   return current == null || !previous
     ? null
     : ((current - previous) / previous) * 100;
+}
+/**
+ * The share of failed requests over time, in percent, as one series of all
+ * services together. A time without requests has no rate: it is left out, and
+ * a chart shows a gap.
+ */
+export function errorRates(
+  requests: Metrics,
+  errors: Metrics,
+  service: string,
+  now = Date.now(),
+): Metrics {
+  // Errors come from fewer services, so their slots can be finer.
+  const resolution = Math.max(requests.resolution, errors.resolution);
+  const slots = new Map<
+    number,
+    { point: MetricPoint; requests: number; errors: number }
+  >();
+  for (const [name, data] of [
+    ["requests", requests],
+    ["errors", errors],
+  ] as const)
+    for (const point of data.points) {
+      const bucket = Math.floor(point.bucket / resolution) * resolution,
+        slot = slots.get(bucket) ?? { point, requests: 0, errors: 0 };
+      slot[name] += point.value;
+      slots.set(bucket, slot);
+    }
+  // At an end of the range the coarser slots count more time than the finer
+  // ones, unless the range ends now.
+  const { from, to } = requests;
+  const whole = (bucket: number) =>
+    requests.resolution === errors.resolution ||
+    (bucket >= from &&
+      (bucket + resolution <= to || bucket + resolution > now));
+  return {
+    from,
+    to,
+    resolution,
+    points: [...slots]
+      .filter(([bucket, slot]) => slot.requests > 0 && whole(bucket))
+      .sort(([a], [b]) => a - b)
+      .map(([bucket, slot]) => ({
+        ...slot.point,
+        service,
+        metric: "error rate",
+        resolution,
+        bucket,
+        value: errorRateOf(slot.requests, slot.errors)!,
+      })),
+  };
 }
 export function kindFor(metric: string) {
   return catalog[metric as keyof typeof catalog] ?? "custom";

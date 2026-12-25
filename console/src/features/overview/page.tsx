@@ -60,6 +60,7 @@ import { Onboarding } from "../services/onboarding";
 import { backlog, oldestAge } from "../../lib/queues";
 import { queryWith } from "../../lib/navigation";
 import { ServiceTable } from "../../components/service-table";
+import { ErrorRateChart } from "../../components/error-rate-chart";
 import "../../styles/pages/overview.css";
 const Chart = lazy(() => import("../../components/metric-chart"));
 
@@ -439,9 +440,10 @@ export default function OverviewPage() {
           )}
         </Panel>
       </div>
-      <div className="two-column">
+      <div className="chart-row">
         <Panel
           title="Request volume"
+          className="chart-panel"
           aside={
             <Link to={`/performance?${params.toString()}`}>
               Performance <ArrowRight size={14} />
@@ -460,7 +462,22 @@ export default function OverviewPage() {
             </Suspense>
           </DataState>
         </Panel>
-        <Panel title="Latency" aside={<span>p95, milliseconds</span>}>
+        <Panel
+          title="Error rate"
+          className="chart-panel"
+          aside={<span>Failed requests</span>}
+        >
+          <ErrorRateChart
+            requests={requests}
+            errors={errors}
+            service={service || "All services"}
+          />
+        </Panel>
+        <Panel
+          title="Latency"
+          className="chart-panel"
+          aside={<span>p95, milliseconds</span>}
+        >
           <DataState state={latency}>
             {latencyEmpty ? (
               <p className="compact-empty">

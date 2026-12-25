@@ -6,6 +6,7 @@ import {
   counterTotal,
   coverage,
   dayAndTime,
+  errorRates,
   histogramSummary,
   kindFor,
   percentile,
@@ -255,4 +256,71 @@ test("a Node.js API is registered with its event-loop stalls, shown as percentil
   assert.ok(metricNames.includes("process.event_loop_ms"));
   assert.ok(metricNames.includes("process.event_loop_max_ms"));
   assert.equal(kindFor("process.event_loop_max_ms"), "histogram");
+});
+
+test("the error rate is one line over all services, with a gap where nothing was requested", () => {
+  const series = (metric: string, values: [string, number, number][]) =>
+    values.map(([service, minute, value]) =>
+      point({ metric, service, instance: "", bucket: minute * 60000, value }),
+    );
+  const requests = answer({
+      to: 300000,
+      points: series("http.requests", [
+        ["api", 0, 90],
+        ["web", 0, 10],
+        ["api", 1, 50],
+        ["web", 2, 0],
+        ["api", 4, 20],
+      ]),
+    }),
+    errors = answer({
+      to: 300000,
+      points: series("http.errors", [
+        ["web", 0, 5],
+        ["web", 2, 3],
+        // Reported late, for more requests than this minute had.
+        ["api", 4, 30],
+      ]),
+    });
+  const graph = graphSeries(errorRates(requests, errors, "All services"));
+  assert.deepEqual(graph.times, [0, 60, 120, 240]);
+  assert.deepEqual(graph.series, [
+    { name: "All services", values: [5, 0, null, 100] },
+  ]);
+  assert.deepEqual(errorRates(answer(), errors, "api").points, []);
+});
+test("errors in finer slots than the requests are added up, and slots cut by the range are left out", () => {
+  const five = 300000,
+    from = 2 * 60000,
+    to = 27 * 60000;
+  const requests = answer({
+      from,
+      to,
+      resolution: five,
+      points: [0, 1, 2, 3, 4, 5].map((slot) =>
+        point({
+          instance: "",
+          resolution: five,
+          bucket: slot * five,
+          value: 100,
+        }),
+      ),
+    }),
+    errors = answer({
+      from,
+      to,
+      points: Array.from({ length: 25 }, (_, minute) =>
+        point({ instance: "", bucket: from + minute * 60000, value: 2 }),
+      ),
+    });
+  const rates = (now: number) =>
+    errorRates(requests, errors, "api", now).points.map((point) => [
+      point.bucket / five,
+      point.value,
+    ]);
+  const whole = [1, 2, 3, 4].map((slot) => [slot, 10]);
+  // Hours later the last slot holds requests from after the range.
+  assert.deepEqual(rates(to + 3600000), whole);
+  // The slot being filled is as far for both.
+  assert.deepEqual(rates(to), [...whole, [5, 4]]);
 });

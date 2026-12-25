@@ -63,9 +63,10 @@ test("Service details: compact evidence, metric kinds, keyboard inspection, gaps
       .locator(".stat")
       .filter({ has: page.getByText(label, { exact: true }) })
       .locator("strong");
+  // One in each chart: the requests and their latency.
   await expect(
     page.getByText("No data in this range", { exact: true }),
-  ).toBeVisible();
+  ).toHaveCount(2);
   await expect(
     page.locator(".service-header").getByText("No heartbeat", { exact: true }),
   ).toBeVisible();

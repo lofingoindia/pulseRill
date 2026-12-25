@@ -15,6 +15,7 @@ import {
 } from "../../components/workspace";
 import { SourceIcon } from "../../components/source-icon";
 import { AvailabilityChart } from "../../components/availability-chart";
+import { ErrorRateChart } from "../../components/error-rate-chart";
 import { Freshness } from "../../components/service-table";
 import { useScope, useResource } from "../../hooks/data";
 import type {
@@ -101,11 +102,17 @@ export default function ServiceDetail() {
     source = registry.value?.data.services.find(
       (value) => value.service === id,
     );
+  const reports = (name: string) =>
+    source?.metricNames.some((value) => value === name) === true;
+  // The Overview tab of a service that answers requests shows how many, how
+  // many of them fail and how long they take; any other its first duration.
+  const signals = tab === "overview" && reports("http.requests");
   const defaultMetric =
     source?.metricNames.find((value) => value.endsWith("duration")) ??
     source?.metricNames[0];
-  const selectedMetric =
-    tab === "metrics" && source?.metricNames.some((value) => value === metric)
+  const selectedMetric = signals
+    ? "http.duration"
+    : tab === "metrics" && reports(metric)
       ? metric
       : defaultMetric;
   const metricKind = kindFor(selectedMetric ?? "");
@@ -127,8 +134,20 @@ export default function ServiceDetail() {
       aggregate: histogram ? "1" : undefined,
       limit: 250,
     },
-    Boolean(selectedMetric) && ["overview", "metrics"].includes(tab),
+    Boolean(selectedMetric) &&
+      ["overview", "metrics"].includes(tab) &&
+      (!signals || reports("http.duration")),
   );
+  const requests = useResource<Metrics>(
+      "metrics",
+      { service: id, metric: "http.requests", aggregate: "1", limit: 250 },
+      signals,
+    ),
+    errors = useResource<Metrics>(
+      "metrics",
+      { service: id, metric: "http.errors", aggregate: "1", limit: 250 },
+      signals && reports("http.errors"),
+    );
   const incidents = useResource<Incident[]>(
     "incidents",
     { service: id, status: "all", limit: 50 },
@@ -174,6 +193,40 @@ export default function ServiceDetail() {
         )}
       </Suspense>
     </DataState>
+  );
+  const allMetrics = (
+    <button className="text-button" onClick={() => update({ tab: "metrics" })}>
+      All metrics <ArrowRight size={14} />
+    </button>
+  );
+  const history = (
+    <Panel
+      title="Status history"
+      aside={
+        openIncidents.length ? (
+          <button
+            className="text-button"
+            onClick={() => update({ tab: "incidents" })}
+          >
+            {openIncidents.length} open incident
+            {openIncidents.length === 1 ? "" : "s"}
+            <ArrowRight size={14} />
+          </button>
+        ) : (
+          <span className="inline-ok">
+            <CircleCheck size={14} aria-hidden="true" /> No open incidents
+          </span>
+        )
+      }
+    >
+      <DataState state={availability}>
+        <AvailabilityChart
+          data={availability.value?.data ?? []}
+          from={Number(query.from)}
+          to={Number(query.to)}
+        />
+      </DataState>
+    </Panel>
   );
   return (
     <div className="workspace-page service-detail-page">
@@ -274,36 +327,74 @@ export default function ServiceDetail() {
                       }
                     />
                   </div>
-                  <div className="detail-evidence-grid">
-                    <Panel
-                      title={
-                        selectedMetric
-                          ? `${selectedMetric}${histogram ? " · p95" : ""}`
-                          : "Measurements"
-                      }
-                      aside={
-                        selectedMetric && (
-                          <button
-                            className="text-button"
-                            onClick={() => update({ tab: "metrics" })}
-                          >
-                            All metrics <ArrowRight size={14} />
-                          </button>
-                        )
-                      }
-                    >
-                      {selectedMetric ? (
-                        chart(200)
-                      ) : (
-                        <Empty
-                          title="No metrics registered"
-                          icon={<Activity size={20} />}
+                  {signals && (
+                    <div className="chart-row">
+                      <Panel
+                        title="Requests"
+                        className="chart-panel"
+                        aside={allMetrics}
+                      >
+                        <DataState state={requests}>
+                          <Suspense fallback={<Skeleton />}>
+                            {requests.value && (
+                              <Chart
+                                data={requests.value.data}
+                                label="http.requests"
+                                unit=" requests"
+                              />
+                            )}
+                          </Suspense>
+                        </DataState>
+                      </Panel>
+                      {reports("http.errors") && (
+                        <Panel
+                          title="Error rate"
+                          className="chart-panel"
+                          aside={<span>Failed requests</span>}
                         >
-                          Approve metric families in Settings to chart them
-                          here.
-                        </Empty>
+                          <ErrorRateChart
+                            requests={requests}
+                            errors={errors}
+                            service={id}
+                          />
+                        </Panel>
                       )}
-                    </Panel>
+                      {reports("http.duration") && (
+                        <Panel
+                          title="Latency"
+                          className="chart-panel"
+                          aside={<span>p95, milliseconds</span>}
+                        >
+                          {chart()}
+                        </Panel>
+                      )}
+                    </div>
+                  )}
+                  <div className="detail-evidence-grid">
+                    {signals ? (
+                      history
+                    ) : (
+                      <Panel
+                        title={
+                          selectedMetric
+                            ? `${selectedMetric}${histogram ? " · p95" : ""}`
+                            : "Measurements"
+                        }
+                        aside={selectedMetric && allMetrics}
+                      >
+                        {selectedMetric ? (
+                          chart(200)
+                        ) : (
+                          <Empty
+                            title="No metrics registered"
+                            icon={<Activity size={20} />}
+                          >
+                            Approve metric families in Settings to chart them
+                            here.
+                          </Empty>
+                        )}
+                      </Panel>
+                    )}
                     <Panel title="Current health">
                       <dl className="evidence-list">
                         <div>
@@ -363,34 +454,7 @@ export default function ServiceDetail() {
                       </details>
                     </Panel>
                   </div>
-                  <Panel
-                    title="Status history"
-                    aside={
-                      openIncidents.length ? (
-                        <button
-                          className="text-button"
-                          onClick={() => update({ tab: "incidents" })}
-                        >
-                          {openIncidents.length} open incident
-                          {openIncidents.length === 1 ? "" : "s"}
-                          <ArrowRight size={14} />
-                        </button>
-                      ) : (
-                        <span className="inline-ok">
-                          <CircleCheck size={14} aria-hidden="true" /> No open
-                          incidents
-                        </span>
-                      )
-                    }
-                  >
-                    <DataState state={availability}>
-                      <AvailabilityChart
-                        data={availability.value?.data ?? []}
-                        from={Number(query.from)}
-                        to={Number(query.to)}
-                      />
-                    </DataState>
-                  </Panel>
+                  {!signals && history}
                   {value.capabilities.length > 0 && (
                     <Panel
                       title="Capabilities"

@@ -33,6 +33,8 @@ Standing rules for every Console screen, desktop and mobile. Login keeps its lay
 
 - Draw a time series with `components/metric-chart.tsx`. A time without data is a gap, never zero, and a value between two gaps is drawn as a point.
 - Dragging over a chart with the mouse writes `from` and `to` to the URL, so it zooms every chart of the page, Back undoes it and a reload keeps it. A drag shorter than one bucket is a slip and does nothing; touch only inspects. The "Custom range" dialog is the keyboard way to the same result.
+- An error rate has no value where nothing was requested (`errorRates()` in `lib/metrics.ts`).
+- `.chart-row` puts small charts side by side and stacks them on a phone.
 
 ## Secrets
 

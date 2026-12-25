@@ -1,8 +1,18 @@
 // The way from an alert to its cause: links that keep the service and the
 // time, charts that show when errors started, and zooming into that moment.
 import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import AxeBuilder from "@axe-core/playwright";
 import type { Locator, Page } from "@playwright/test";
-import { test, expect, signIn, register, e2eOrigin } from "./fixtures.js";
+import {
+  test,
+  expect,
+  signIn,
+  register,
+  settled,
+  e2eOrigin,
+} from "./fixtures.js";
 
 const minute = 60000,
   scope = "app=restaurant&environment=production";
@@ -63,6 +73,10 @@ function recordMinutes(
   });
   return { ...key, first };
 }
+const panel = (page: Page, name: string) =>
+  page
+    .locator(".panel")
+    .filter({ has: page.getByRole("heading", { name, exact: true }) });
 const range = (page: Page) => {
   const { searchParams } = new URL(page.url());
   return {
@@ -84,6 +98,44 @@ async function drag(chart: Locator, from: number, to: number, below = 0) {
   );
   await page.mouse.move(box.x + box.width * to, middle + below, { steps: 3 });
   await page.mouse.up();
+}
+/** Axe and no sideways scrolling, in both themes and on a phone, and a
+ *  screenshot of each when a directory is given. */
+async function look(page: Page, name: string) {
+  const directory = process.env.PULSERILL_SCREENSHOT_DIR;
+  for (const [scheme, width] of [
+    ["light", 1440],
+    ["dark", 1440],
+    ["light", 390],
+  ] as const) {
+    // No transitions: axe must not read a colour that is still changing.
+    await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+    await page.setViewportSize({ width, height: 1000 });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", scheme);
+    await settled(page);
+    const audit = await new AxeBuilder({ page }).analyze();
+    expect(
+      audit.violations.map(({ id, nodes }) => ({
+        id,
+        targets: nodes.map((node) => node.target),
+      })),
+      `${name} ${scheme} ${width}`,
+    ).toEqual([]);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+    if (directory) {
+      mkdirSync(directory, { recursive: true });
+      await page.screenshot({
+        path: join(directory, `${name}-${scheme}-${width}.png`),
+        fullPage: true,
+      });
+    }
+  }
+  await page.emulateMedia({ colorScheme: "light", reducedMotion: null });
+  await page.setViewportSize({ width: 1440, height: 1000 });
 }
 
 test("investigation: a chart draws the value between two times without data", async ({
@@ -121,6 +173,57 @@ test("investigation: a chart draws the value between two times without data", as
       return pixels;
     });
   await expect.poll(drawn).toBeGreaterThan(20);
+});
+
+test("investigation: charts show when errors started, on the Overview and on the service", async ({
+  page,
+  monitor,
+}) => {
+  const quiet = { requests: 20 };
+  recordMinutes(monitor, "api", [
+    quiet,
+    { requests: 0 },
+    { requests: 0 },
+    quiet,
+    { requests: 0 },
+    { requests: 20, errors: 5 },
+  ]);
+  recordMinutes(monitor, "web", Array(6).fill({ requests: 0 }));
+  recordMinutes(monitor, "counter", [{ requests: 4 }], ["http.requests"]);
+  register(monitor, {
+    service: "db",
+    type: "mysql",
+    metricNames: ["db.duration"],
+  });
+  await signIn(page);
+  await page.goto(`/overview?${scope}&service=api`);
+  const rate = panel(page, "Error rate"),
+    chart = rate.getByRole("img", { name: /^Error rate/ });
+  await expect(chart).toHaveAttribute("aria-label", /\. 3 points/);
+  await chart.focus();
+  const value = rate.getByRole("tooltip").locator("strong");
+  for (const expected of ["0%", "—", "0%", "—", "25%"]) {
+    await expect(value).toHaveText(expected);
+    await page.keyboard.press("ArrowRight");
+  }
+  await page.goto(`/overview?${scope}`);
+  await expect(rate.getByRole("img")).toBeVisible();
+  // One line for all services: nothing to tell apart.
+  await expect(rate.locator(".chart-legend")).toHaveCount(0);
+  await look(page, "overview");
+
+  await page.goto(`/services/api?${scope}`);
+  for (const name of ["Requests", "Error rate", "Latency"])
+    await expect(panel(page, name).getByRole("img")).toBeVisible();
+  await look(page, "service");
+  // Nothing is claimed about errors a service cannot report.
+  await page.goto(`/services/counter?${scope}`);
+  await expect(panel(page, "Requests").getByRole("img")).toBeVisible();
+  await expect(panel(page, "Error rate")).toHaveCount(0);
+  await expect(panel(page, "Latency")).toHaveCount(0);
+  await page.goto(`/services/db?${scope}`);
+  await expect(panel(page, "db.duration · p95")).toBeVisible();
+  await expect(panel(page, "Requests")).toHaveCount(0);
 });
 
 test("investigation: dragging over a chart zooms the page to that time, and Back undoes it", async ({

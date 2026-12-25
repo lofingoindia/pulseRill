@@ -963,7 +963,12 @@ test("ux: a rise against the previous period is red for failures and latency, no
   const key = register(monitor, {
     service: "api",
     type: "api",
-    metricNames: ["http.requests", "http.errors", "http.duration"],
+    metricNames: [
+      "http.requests",
+      "http.errors",
+      "http.duration",
+      "db.duration",
+    ],
   });
   const { store } = monitor,
     credential = store.authenticate(`Bearer ${key.token}`),
@@ -996,6 +1001,13 @@ test("ux: a rise against the previous period is red for failures and latency, no
               ...Array(9 - index).fill(0),
             ],
           },
+          {
+            name: "db.duration",
+            labels: {},
+            count: 10 * index,
+            sum: 500 * index,
+            buckets: [...Array(3).fill(0), 10 * index, ...Array(9).fill(0)],
+          },
         ],
       },
       credential,
@@ -1014,6 +1026,13 @@ test("ux: a rise against the previous period is red for failures and latency, no
     await expect(delta).toHaveText(/^\+[\d.]+% vs previous$/);
     await expect(delta).toHaveClass(`delta ${colour}`);
   }
+  // No percentile to compare with: the card keeps its sample count.
+  await page.goto(
+    `/performance?app=restaurant&environment=production&metric=db.duration&from=${from}&to=${from + 900000}&compare=previous`,
+  );
+  await expect(page.locator(".perf-kpis small").last()).toHaveText(
+    "10 samples",
+  );
 });
 
 test("ux: a chart draws the one hourly point that holds a short past range", async ({

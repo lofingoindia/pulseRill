@@ -51,11 +51,10 @@ function Delta({
   compared,
   neutral,
 }: {
-  value: number | null;
+  value: number;
   compared: string;
   neutral: boolean;
 }) {
-  if (value == null) return null;
   const flat = neutral || Math.abs(value) < 1;
   return (
     <Tooltip
@@ -159,12 +158,13 @@ export default function PerformancePage() {
   const priorSummary = histogramSummary(previous.value?.data.total, boundaries),
     priorCovered = coverage(previous.value?.data);
   const comparison = main.value?.data.comparison,
-    delta = (
+    changed = change(comparison, (total) =>
+      hist ? histogramSummary(total, boundaries)[field] : total.value,
+    ),
+    delta = comparison && changed != null && (
       <Delta
-        value={change(comparison, (total) =>
-          hist ? histogramSummary(total, boundaries)[field] : total.value,
-        )}
-        compared={comparison ? period(comparison.current) : ""}
+        value={changed}
+        compared={period(comparison.current)}
         neutral={!hist && !countsFailures.test(metric)}
       />
     );
@@ -304,9 +304,7 @@ export default function PerformancePage() {
           <strong>{hist ? num(summary[field], suffix) : "—"}</strong>
           <small>
             {hist
-              ? comparison
-                ? delta
-                : `${num(summary.count)} samples`
+              ? delta || `${num(summary.count)} samples`
               : "Choose a duration metric"}
           </small>
         </div>

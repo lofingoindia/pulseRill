@@ -637,17 +637,19 @@ test("a daily job with its cadence set may miss one run, and its next heartbeat 
   }
 });
 
-for (const [name, pause] of Object.entries<(s: ReturnType<typeof simulate>) => void>({
-  "the collector was off": (s) => {
-    s.clock.now += 5 * 3600000;
+for (const [name, pause] of Object.entries<
+  (s: ReturnType<typeof simulate>, hours: number) => void
+>({
+  "the collector was off": (s, hours) => {
+    s.clock.now += hours * 3600000;
   },
-  "its source was suspended": (s) => {
+  "its source was suspended": (s, hours) => {
     s.enable(false);
-    s.tick(5 * 3600000);
+    s.tick(hours * 3600000);
     s.tick();
     s.enable(true);
   },
-}))
+})) {
   test(`after ${name}, a slow source gets the time to send its next report`, () => {
     for (const alive of [true, false]) {
       const s = simulate();
@@ -657,7 +659,7 @@ for (const [name, pause] of Object.entries<(s: ReturnType<typeof simulate>) => v
         s.beat("Healthy", "process_alive");
         s.tick();
         // The reports of five hours are lost; the next is due in 110 minutes.
-        pause(s);
+        pause(s, 5);
         s.quiet(110);
         assert.deepEqual(s.incidents(), []);
         if (alive) s.beat("Healthy", "process_alive");
@@ -668,6 +670,25 @@ for (const [name, pause] of Object.entries<(s: ReturnType<typeof simulate>) => v
       }
     }
   });
+
+  test(`after ${name}, the time still counts from a heartbeat that is fresh`, () => {
+    const s = simulate();
+    try {
+      s.cadence(3700);
+      const last = s.clock.now;
+      s.beat("Healthy", "process_alive");
+      s.tick();
+      pause(s, 1.5);
+      s.quiet(60);
+      // Two cadences and three minutes, as without the pause.
+      const [incident] = s.incidents();
+      const after = (incident.opened - last) / 1000;
+      assert.ok(after >= 7550 && after <= 7580, `${after} s after the heartbeat`);
+    } finally {
+      s.f.destroy();
+    }
+  });
+}
 
 test("a service that stopped more than a day ago opens no incident, as after an update", () => {
   for (const [hours, events] of [

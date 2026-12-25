@@ -16,11 +16,11 @@ These open no incident for silence:
 
 - One of several instances disappears, in a scale-in or a rolling deploy.
 - The service is back within the five minutes, as after a restart.
-- The collector itself was off, or could not write, for longer than the expected cadence of the source. From then on the source has as long to report again as after a packet: the five minutes, or two cadences and three minutes for a slow one. A shorter pause that swallows the only heartbeat of a nightly job counts as a missed run.
+- The collector itself was off, or could not write, for longer than the expected cadence of the source, and the last heartbeat is stale when it is back. From then on the source has as long to report again as after a packet: the five minutes, or two cadences and three minutes for a slow one. After any other pause the time still counts from that heartbeat, so a run of a nightly job that fell into the pause counts as missed.
 - Metrics or other packets still arrive without heartbeats: the service shows as Unknown. Traces do not count as a sign of life.
 - No heartbeat of the source is on record: it never sent one, or the last is older than the 1-minute detail (seven days by default). A source that sends only metrics may be quiet because it had nothing to measure.
 - Its last packet is more than a day old, plus four times the expected cadence of a slow source. So an update of the collector, or its start after a long stop, does not announce services that were gone long before.
-- Ingestion of the source is suspended. Do this for a service you stop on purpose; for an environment whose services come and go, turn its alerts off. Enabled again, the source also has as long to report as after a packet.
+- Ingestion of the source is suspended. Do this for a service you stop on purpose; for an environment whose services come and go, turn its alerts off. Enabled again when its last heartbeat is stale, the source also has as long to report as after a packet. Enabled earlier, the time still counts from that heartbeat, so a nightly run that was refused counts as missed.
 
 The incident ends as others do, at the second Healthy or Idle heartbeat in a row, or three minutes after the first one of a source that is expected to report less often than that. Without a heartbeat, any packet but a trace ends it, about a minute later (three at most). A service that comes back Down or Degraded turns the same incident into that failure instead of resolving it. If a service that is already failing stops reporting, its incident stays open with the status it had; the reason and a timeline event say `stopped_reporting`. No alert is sent for that, nor when a silent service comes back Degraded: an incident sends one `escalated` alert, when it becomes Down.
 

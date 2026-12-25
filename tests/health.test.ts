@@ -424,16 +424,23 @@ test("a service whose every instance stops reporting opens one incident about fi
   }
 });
 
-test("a service that starts, reports once and dies again every six minutes is one incident", () => {
-  const s = simulate();
-  try {
-    for (let i = 0; i < 5; i++) {
-      s.beat("Healthy", "process_alive");
-      s.quiet(6);
+test("a service that starts, reports once and dies again and again is one incident", () => {
+  // The second case is Healthy for over three minutes after each start.
+  for (const [cadence, minutes] of [
+    [60, 6],
+    [100, 8],
+  ]) {
+    const s = simulate();
+    try {
+      s.cadence(cadence);
+      for (let i = 0; i < 5; i++) {
+        s.beat("Healthy", "process_alive");
+        s.quiet(minutes);
+      }
+      assert.deepEqual(s.events(), ["opened"], `every ${minutes} minutes`);
+    } finally {
+      s.f.destroy();
     }
-    assert.deepEqual(s.events(), ["opened"]);
-  } finally {
-    s.f.destroy();
   }
 });
 

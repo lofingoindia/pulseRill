@@ -358,12 +358,14 @@ export function evaluateHealth(store: Store, now = Date.now()) {
         now - seen! <= 86400000 + 2 * evidence.freshnessMs;
       // An incident about silence alone does not wait for a second heartbeat
       // that comes with the next run of a job: three minutes of Healthy or Idle
-      // end it too. So do other packets, once a cadence passed without a
-      // heartbeat: a source that is back but failing says so by then.
+      // end it too, unless that heartbeat is due by then. So do other packets,
+      // once a cadence passed without a heartbeat: a source that is back but
+      // failing says so by then.
       const back =
         incident?.status === "Unknown" &&
         (observed === "working"
-          ? now - changedAt >= silentEvaluations * 15000
+          ? service.expectedCadenceSeconds > silentEvaluations * 15 &&
+            now - changedAt >= silentEvaluations * 15000
           : observed === "unknown" &&
             seen !== null &&
             now - seen <= evidence.freshnessMs &&

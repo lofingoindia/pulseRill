@@ -176,10 +176,14 @@ export async function pinnedRequest(
         method: options.method ?? "GET",
         agent: false,
         rejectUnauthorized: true,
+        // Later, like a real lookup: without a route the connection fails inside
+        // the callback, which nothing would catch before the request is set up.
         lookup: (_hostname, { all }, callback) =>
-          all
-            ? callback(null, pins)
-            : callback(null, pins[0].address, pins[0].family),
+          setImmediate(() =>
+            all
+              ? callback(null, pins)
+              : callback(null, pins[0].address, pins[0].family),
+          ),
         headers: {
           ...options.headers,
           ...(target.token ? { Authorization: `Bearer ${target.token}` } : {}),

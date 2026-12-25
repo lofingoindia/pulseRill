@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type RequestListener } from "node:http";
 import { createServer as createTlsServer } from "node:https";
 import type { AddressInfo, Server } from "node:net";
-import { tmpdir } from "node:os";
+import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { getCACertificates, setDefaultCACertificates, type TLSSocket } from "node:tls";
 import { pinnedRequest } from "../src/network.js";
@@ -84,6 +84,22 @@ test("the timeout bounds the whole request, the change of pin included", async (
     /network_timeout/,
   );
   assert.ok(performance.now() - started < 5000);
+});
+
+test("a host without a route is a failed request, not a crash", async (t) => {
+  // What the kernel answers at once while the network is down.
+  const server = createServer();
+  await listen(t, server);
+  const { _handle } = server as unknown as { _handle: object };
+  t.mock.method(
+    Object.getPrototypeOf(_handle) as { connect(): number },
+    "connect",
+    () => -constants.errno.ENETUNREACH,
+  );
+  for (const addresses of [["203.0.113.10"], ["203.0.113.10", "203.0.113.11"]])
+    await assert.rejects(pinnedRequest({ url: "https://alerts.example/", addresses }), {
+      code: "ENETUNREACH",
+    });
 });
 
 test("one unsafe pin among several refuses the target before any connection", async (t) => {

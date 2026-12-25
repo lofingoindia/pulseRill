@@ -51,6 +51,18 @@ test("trace history: failed traces kept for longer are named, and only then", as
   await tag.click();
   await expect(card).toContainText("2.5 h");
   await expect(card).toContainText("failed traces go back 31.4 h");
+  // An empty list explains itself with the history of the traces it is about.
+  const empty = page.locator(".empty"),
+    since = (hours: number, status = "") =>
+      `/traces?${scope}${status}&from=${Date.now() - hours * HOUR}&to=${Date.now() - (hours - 1) * HOUR}`;
+  await page.goto(since(20, "&status=error"));
+  await expect(empty).toContainText("No failed traces in this time range");
+  await settled(page);
+  await expect(empty).not.toContainText("kept for");
+  await page.goto(since(40, "&status=error"));
+  await expect(empty).toContainText("Failed traces are kept for 31.4 h, and");
+  await page.goto(since(20, "&minDurationMs=1000"));
+  await expect(empty).toContainText("Traces are kept for 2.5 h, and");
   // As far back as the others, or not reported by an older collector.
   for (failedEffectiveHours of [2.5, undefined]) {
     await page.goto(`/traces?${scope}`);

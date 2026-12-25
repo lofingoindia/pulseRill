@@ -184,9 +184,12 @@ function TraceList({
   const longest = Math.max(1, ...rows.map((value) => value.duration));
   const failedOnly = params.get("status") === "error";
   // The range of an older incident can start before the traces still kept.
-  const expired =
-    kept &&
-    Number(query.from) < (capacity.at ?? 0) - kept.effectiveHours * 3600000;
+  // Failed ones can go back further than the others.
+  const failedKept = kept && failedOnly ? failedTraceHours(kept) : undefined,
+    keptHours = failedKept ?? kept?.effectiveHours,
+    expired =
+      keptHours !== undefined &&
+      Number(query.from) < (capacity.at ?? 0) - keptHours * 3600000;
   const detailQuery = params.toString();
   return (
     <div className="workspace-page traces-page">
@@ -417,7 +420,7 @@ function TraceList({
                     : "Traces appear when an instrumented service samples a request or job. Sampling means some operations are never recorded."}
               {active.length > 0 &&
                 expired &&
-                ` Traces are kept for ${num(kept.effectiveHours, " h")}, and this range starts before that.`}
+                ` ${failedKept === undefined ? "Traces" : "Failed traces"} are kept for ${num(keptHours, " h")}, and this range starts before that.`}
             </Empty>
           )}
         </DataState>

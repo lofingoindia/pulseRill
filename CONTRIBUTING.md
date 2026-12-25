@@ -51,6 +51,8 @@ bash scripts/release-check.sh
 
 The hygiene check can also be run on its own with `npm run check:hygiene`. It fails on company or private-application names, the old project name, personal local paths, Windows drive paths, real email addresses, PowerShell or cmd code and calls and the Windows npm wrapper in tracked files. If a match is genuinely unavoidable, add the path to `scripts/hygiene-allowlist.txt` with a comment that says why.
 
+The steps of a release, up to the container image and the SDK's npm package, are in [docs/releasing.md](docs/releasing.md).
+
 ## Pull requests
 
 - One issue per pull request. Keep the change focused on that issue; open a separate issue for anything else you notice.

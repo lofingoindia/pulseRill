@@ -11,8 +11,10 @@ Contains SDK version 1.1.0.
 ### Added
 
 - The Console says when no alert receiver is configured, in Settings and on the incident page, and names what became of each alert: pending, accepted, to be retried, or not sent and why. `GET /v1/settings` and `GET /v1/incidents/:id` carry `externalAlertsConfigured`, and an alert's `outcome` has the new values `expired`, `muted`, `no_receiver` and `not_announced`. See [the runbook](docs/incident-runbook.md).
-- **SDK**: `stats().droppedSpans.invalid` also counts spans with an empty name or an unknown kind, and the SDK says so once, through `onError` (`span_refused`) or as a `PULSERILL_SDK_SPAN` warning. See [the SDK guide](docs/typescript-sdk.md).
 - A tested [Fastify section](docs/web-frameworks.md#fastify): one `onRequest` hook names requests by the route Fastify matched.
+- `GET /v1/metrics` returns `total` for one counter or histogram: the whole range summed on the server, whatever the resolution of the points, with the window it covers. `compare=previous` adds `comparison`, the totals of two periods of the same length, one right after the other. `aggregate=route` adds `routes`, how many service/route pairs there are. See [the API reference](docs/api-reference.md#queries-and-pagination).
+- The operator command `backup DIR --copy-only` ends as soon as the files are copied, and `complete COPY` checks the copy and makes it a backup while the collector runs again. See [the offline operator commands](docs/upgrade-and-recovery.md#offline-operator-commands).
+- **SDK**: `stats().droppedSpans.invalid` also counts spans with an empty name or an unknown kind, and the SDK says so once, through `onError` (`span_refused`) or as a `PULSERILL_SDK_SPAN` warning. See [the SDK guide](docs/typescript-sdk.md).
 
 ### Changed
 
@@ -28,12 +30,25 @@ Contains SDK version 1.1.0.
 - Suspending a source closes its open incident, shown as "Ingestion suspended" in the incident's timeline. The alert sent is the usual `resolved` one.
 - The collector keeps only the newest heartbeat of each instance, the one health is read from. The older ones of an existing database leave a few at a time, within about a day at the default retention.
 - `HM_STORAGE_SOFT_MB` counts up to 70% of `HM_STORAGE_HARD_MB`, the most the database file may take; a higher value is lowered to that with a warning at startup. Such an installation gets smaller metric and trace shares; raise the hard budget to keep them. The defaults and the Docker deployment are not affected. See [configuration](docs/configuration.md).
+- The guides recommend `compression: "gzip"` when the collector is on another host. The default stays uncompressed.
+- The collector takes bursts. 128 requests may wait or run at once instead of 32, ingest waits up to 1.5 seconds for its turn instead of 250 ms, and at most four trace packets are stored at the same time, so heartbeats, metrics and the Console are served in between. When many processes send at once, as after a restart, most of them used to get `503 storage_capacity` and pause. Memory for waiting requests is bounded as before (8 MiB). See [testing and performance](docs/testing-and-performance.md).
+- A built-in metric name the collector does not know, from an SDK newer than it, costs only its own entries, reported as `unknown_metric` in `rejectReasons`. The whole packet was refused with 400. See [error codes](docs/error-codes.md).
+- An idle collector runs its maintenance every ten seconds instead of every second, and writes about a quarter as much to the disk. See [storage and retention](docs/storage-retention.md).
+- The collector stays smaller under load: a burst of large trace exports peaked at about 260 MB instead of 380 MB in our measurement, for about a tenth more CPU.
+- `GET /v1/metrics?aggregate=route` returns the busiest `limit` rows, busiest first, instead of `413 query_series_too_large` when there are more. `bucket` and `resolution` of its rows are the start and length of the window they cover.
+- With `downsample=1`, the points of `GET /v1/metrics` start with the slot that holds `from`. That first, partly older slot was left out, up to several hours of a chart. Other reads return the same slots as before.
+- **Deployment**: `./pulserill.sh backup` stops PulseRill only while it copies the files and verifies the copy after starting it again. With a 1.4 GB database PulseRill did not answer for about 5 seconds instead of 19. Until it is verified the copy is named `unverified-pulserill-backup-<time>`, and `restore` refuses it; copies left by failed or interrupted backups are not removed automatically. `update` still waits for a verified backup before it changes anything. See [the deployment guide](deploy/README.md#backups).
+- OTLP: an `http.target` over 2048 characters keeps up to 2048 characters each of its path and its query, as a protocol v2 span does, instead of 2048 of both together.
 - **SDK**: span names may be any non-empty text, cut at 512 characters. Names with spaces or slashes, such as `load user`, used to be left out silently.
 - **SDK**: trace ids start with the second the trace started, so the collector writes to fewer places on disk. Anyone who sees an id can read that second. Sampling is unchanged, and the collector accepts any valid id as before. See [trace ids](docs/distributed-tracing.md#trace-ids).
 - **SDK**: the first trace leaves about a second after its first span instead of at the next 15-second flush.
 - **SDK**: `rabbitmqConsumer` passes the `null` that amqplib delivers when the broker cancels a consumer on to the handler. In TypeScript, a handler whose message parameter has no type annotation must now handle `null`; one annotated with a message type compiles as before. See [RabbitMQ](docs/rabbitmq.md).
-- **Console**: trace pages show the end of a shortened trace id, not its start.
-- The guides recommend `compression: "gzip"` when the collector is on another host. The default stays uncompressed.
+- **Console**: trace pages and the Traces tab of a service show the end of a shortened trace id, not its start.
+- **Console**: the services tables and the head of a service's page say that their error rate and p95 cover the last five minutes, whatever range is selected.
+- **Console**: the change of a counter against the previous period is grey: more requests are neither better nor worse. Counters of errors, timeouts and failures stay red when they rise.
+- **Console**: every time is shown in your local time zone on the 24-hour clock. Tooltips, data tables, the status history, incidents and traces also name the zone. Charts and the status history were in UTC while the rest was local, so an incident could not be matched to a chart. See [testing](console/docs/testing.md).
+- **Console**: a signed-in user may make 600 API requests a minute instead of 300, and pages and static files count against a budget of their own. Requests without a session keep 300 a minute per address. See [authentication](console/docs/authentication.md).
+- **Console**: signing in opens the page that was asked for, also after a session expired. It always opened the Overview, so a link from an alert was lost. After **Sign out** the next sign-in still starts at the Overview.
 
 ### Fixed
 
@@ -49,6 +64,14 @@ Contains SDK version 1.1.0.
 - An incident keeps its cause while the service recovers; the reason of the first good heartbeat ("connected") no longer replaces it.
 - After the host's clock was turned back, health follows the current heartbeats and metrics instead of those dated in the future, and retention, checkpoints and the expiry of the pre-upgrade copy keep running.
 - With a soft storage budget close to the hard one, the database could fill up before eviction began, and then refused every write, heartbeats too.
+- Callers that read a large answer slowly no longer hold the storage slots, which refused every other request with 503 meanwhile. Eight answers of any size can be read at once, and more as long as they stay within 128 MiB together; past that the oldest is cut off.
+- After the storage budget was lowered below the size of the database, or an upgrade freed much of it, free space returns to the disk within minutes instead of hours, and spans are accepted again. A slow disk still takes longer, so that requests are answered meanwhile. See [storage and retention](docs/storage-retention.md).
+- On Node 24.12 to 24.15, a connection that closed while several of its requests were waiting for their answers left their bodies and answers in memory, and stopping the collector then took five seconds. The Docker image uses a newer Node and was not affected.
+- A range whose finest metric rows had been evicted because the app's share was full came back empty or cut short, although its five-minute or hourly rows were still there. Charts and totals now use the finest rows that reach back to its start. See [storage capacity](docs/storage-capacity.md).
+- Reading a chart of many services takes much less CPU: with 40 services of five routes, a read of the last hour about a sixth, one of the last 24 hours about half.
+- **Deployment**: `./pulserill.sh backup` interrupted while PulseRill was stopping, stopped or being started again (Ctrl-C, also pressed repeatedly, or a lost SSH session) could leave it stopped without a message. It now starts PulseRill again and says so.
+- **Deployment**: `./pulserill.sh install` no longer recreates a running PulseRill while the verification of an interrupted backup is still running.
+- HTTP probes keep their interval after the collector's clock is turned back. They used to stop until the old time returned.
 - **SDK**: a cancelled RabbitMQ consumer, a BullMQ worker whose error handler removed itself, or a process out of file descriptors could make the SDK throw into the host process.
 - **SDK**: a wall-clock correction could stop export for as long as the step, or expire the whole queue. Retries, packet ages and queue probe intervals now use the monotonic clock.
 - **SDK**: a request whose client left before the middleware ran was not recorded and stayed in `http.active` for good.
@@ -56,6 +79,14 @@ Contains SDK version 1.1.0.
 - **SDK**: `request()` returns whatever the handler returned, or rethrows its error, also when that is not a `Response`; such a request counts as failed.
 - **SDK**: changing an attributes object after a span ended no longer changes the span.
 - **SDK**: past 10,000 recent trace ids, each new trace no longer rescans the list of tracked ids.
+- **Console**: requests, errors, error rate, throughput and percentiles of a range could be far too low, more so with more services: with 40 services, "last hour" could show a third of the requests. They were added up from chart points, which get coarser with every service and left out the start of the range. They now come from `total`, all cover the same time, and say so when that differs from the range by 2% (and at least a minute) or more: "Recorded since …" when history starts later, "Recorded from … to …" when only coarser rows are left.
+- **Console**: "vs previous" showed a change for constant traffic, such as -66% for an hour of 40 services. It now compares two whole periods of the same length, names them in its tooltip, and is not shown when there is no history for both.
+- **Console**: the route table of the Performance page failed with more than 100 services and routes. It lists the 100 busiest and says so: "Top 100 of 240 by volume". Requests without a route are listed as "No route" instead of a blank name.
+- **Console**: a range shorter than an hour of which only hourly data is left showed "No data" although there was some.
+- **Console**: the generated SDK setup sent one heartbeat, so a service that used it read Unknown after about two minutes and got no health alerts. It now reports every 60 seconds for every source type, a database by probing it again; so do the orders example and the Next.js client in the [quickstart](docs/quickstart.md). If you pasted the earlier setup, add the timer: `setInterval(report, 60000).unref()`, where `report` sends your heartbeat.
+- **Console**: loading or reloading a page in the browser read all its data twice within a second.
+- **Console**: a tooltip in an application's environment list was always open and covered the environment's name.
+- **Console**: the names of the services in a trace's summary were printed over each other. Up to three names wrap; more are shown as a number, with all names in the timeline's legend.
 
 ### Security
 
@@ -64,6 +95,12 @@ Contains SDK version 1.1.0.
 - OTLP traces: a secret that crossed the stored length of a name, status message or attribute value was cut before it was recognized, and its start was stored in clear. Long texts are now redacted before they are cut. Protocol v2 packets, which the PulseRill SDK sends, were not affected. Spans already stored are not changed; they leave with trace retention.
 - OTLP traces: a credential in JSON text inside a key-value list or mixed array (`{"password":...}` as a string item) was stored in clear. It is now redacted.
 - User info in a whole URL in `http.target` or `url.path` is redacted also when a query follows it.
+- Long attribute values and list items in OTLP exports are redacted fewer times, so a small compressed export can no longer keep the storage thread busy for as long. A long value of a span, event or link is now redacted exactly as in a protocol v2 span.
+- When several URLs follow each other without whitespace, in a list (`redis://user:pass@a,redis://user:pass@b`), in compact JSON or unencoded in a parameter of another URL (also in `url.query` and `http.target`), the credentials of each are redacted, on both ingest paths. All but the first one's could be stored in clear. See [OTLP ingest](docs/otlp.md#what-is-stored).
+- In JSON text a URL or an argument no longer hides the credentials of the members after it, and in complete JSON it no longer takes those members along with its own credential. The value of a credential-named member is redacted when it is a list (`{"set-cookie":["..."]}`) or cut short, too; both were stored in clear.
+- A password with an `@` in a URL (`redis://user:pa@ss@host`) is redacted whole. The part after its first `@` was stored in clear.
+- JSON Web Tokens in `url.query` and in the query of `http.target` are redacted as in every other text. They were stored in clear.
+- The value of a credential-named `name=value` in a span or event name (`password=...`) is redacted like that of `--password=...`. It was stored in clear. Harmless values such as `page_token=2` are replaced in names too; other texts keep theirs. A name should still not contain secrets. See [OTLP ingest](docs/otlp.md#what-is-stored).
 
 ## [1.0.0] - 2026-12-23
 

@@ -47,6 +47,9 @@ type Field = "p50" | "p95" | "p99";
 type Sort = "volume" | Field;
 // A rise in one of these is worse; in any other counter it is only more volume.
 const countsFailures = /(errors|timeouts|failures|failed)$/;
+// What the SDK calls requests without a route and routes past its limit. It
+// does so on metrics only, so no trace can be found by these.
+const sharedRoutes = ["unmatched", "other"];
 /** A change; `neutral` when neither direction is better, as for a volume. */
 function Delta({
   value,
@@ -427,7 +430,8 @@ export default function PerformancePage() {
                           <small>{value.service}</small>
                         </span>
                       );
-                      return value.labels.route ? (
+                      return value.labels.route &&
+                        !sharedRoutes.includes(value.labels.route) ? (
                         <Tooltip content="Traces of this route">
                           <Link
                             className="route-link"

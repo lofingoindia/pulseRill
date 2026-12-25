@@ -221,7 +221,11 @@ test("investigation: a route on the Performance page leads to its traces in the 
 }) => {
   const key = recordMinutes(monitor, "api", [{ requests: 10 }]);
   await ingest(monitor.origin, key.token, "api", "metrics", {
-    metrics: [{ name: "http.requests", labels: {}, value: 1 }],
+    metrics: [{}, { route: "unmatched" }, { route: "other" }].map((labels) => ({
+      name: "http.requests",
+      labels,
+      value: 1,
+    })),
   });
   await ingest(monitor.origin, key.token, "api", "traces", {
     version: 2,
@@ -243,8 +247,9 @@ test("investigation: a route on the Performance page leads to its traces in the 
     `/performance?${scope}&metric=http.requests&from=${from}&to=${to}`,
   );
   const routes = panel(page, "Services and routes");
-  await expect(routes.getByText("No route")).toBeVisible();
-  // What has no route cannot be looked up by it.
+  // What has no route of its own cannot be looked up by it.
+  for (const name of ["No route", "unmatched", "other"])
+    await expect(routes.getByText(name, { exact: true })).toBeVisible();
   await expect(routes.getByRole("link")).toHaveCount(1);
   await look(page, "performance-routes");
   await routes.getByRole("link", { name: "/orders" }).click();

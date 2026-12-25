@@ -36,7 +36,7 @@ import {
   type ExportErrorEvent,
   type MonitorOptions,
 } from "../sdk/index.js";
-import { traceStorage } from "../sdk/trace.js";
+import { traceId, traceStorage } from "../sdk/trace.js";
 import {
   rabbitmqConsumer,
   rabbitmqPublisher,
@@ -152,6 +152,31 @@ test("ratio sampling is the OTel threshold on the trace id's 56 low bits and is 
   }
   for (const trace of ids.slice(0, 20000))
     if (sampledByRatio(trace, 0.1)) assert.equal(sampledByRatio(trace, 0.2), true);
+});
+
+test("trace ids start with their second, and ratio sampling stays unbiased within one second", (t) => {
+  let now = 0;
+  t.mock.method(Date, "now", () => now);
+  for (const [at, prefix] of [
+    [0, "00000000"],
+    [1_800_000_000_999, "6b49d200"],
+    [2 ** 32 * 1000 + 5000, "00000005"], // Past 2106 it wraps and stays 32 characters.
+  ] as const) {
+    now = at;
+    const id = traceId();
+    assert.match(id, /^[0-9a-f]{32}$/);
+    assert.equal(id.slice(0, 8), prefix);
+    // The 12 random bytes are never all zero, so neither is the id.
+    assert.notEqual(id.slice(8), "0".repeat(24));
+  }
+  now = 1_800_000_000_000;
+  const ids = Array.from({ length: 100000 }, traceId);
+  assert.equal(new Set(ids).size, ids.length);
+  // Bounds are above six standard deviations.
+  for (const p of [0.01, 0.1, 0.5]) {
+    const share = ids.filter((trace) => sampledByRatio(trace, p)).length / ids.length;
+    assert.ok(Math.abs(share - p) < 0.01, `p=${p} share=${share}`);
+  }
 });
 
 test("traceparent, tracestate and baggage parsing follow W3C", () => {

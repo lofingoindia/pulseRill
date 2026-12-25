@@ -286,7 +286,8 @@ function TraceList({
                           <strong>{value.rootName ?? "No root span"}</strong>
                           <small>
                             {value.rootService ?? "Root not stored"} ·{" "}
-                            <span className="mono">{value.id.slice(0, 8)}</span>
+                            {/* Ids start with their second; the end tells traces apart. */}
+                            <span className="mono">{value.id.slice(-8)}</span>
                           </small>
                         </Link>
                       </Tooltip>
@@ -724,7 +725,7 @@ function TraceDetailPage({ id }: { id: string }) {
             <ArrowLeft size={14} aria-hidden="true" /> All traces
           </Link>
         }
-        title={!notFound && root ? root.name : `Trace ${id.slice(0, 12)}…`}
+        title={!notFound && root ? root.name : `Trace …${id.slice(-12)}`}
         description={<span className="mono trace-id">{id}</span>}
       />
       {notFound ? (

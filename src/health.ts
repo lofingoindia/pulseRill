@@ -275,8 +275,10 @@ export function evaluateHealth(store: Store, now = Date.now()) {
             );
           changed = true;
         } else if (
-          incident.status !== status ||
-          incident.reason !== evidence.reason
+          // While it recovers, the status is still the failure's and the
+          // evidence is not: the incident keeps the cause it had.
+          evidence.candidate === status &&
+          (incident.status !== status || incident.reason !== evidence.reason)
         ) {
           store.run(
             "UPDATE incidents SET status=?,reason=?,updated=? WHERE id=?",

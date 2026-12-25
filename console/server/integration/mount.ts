@@ -63,7 +63,7 @@ export async function mountConsole(
   // session proves only the password, so it must not spend the user's budget.
   // The key set is bounded by LRU eviction, so many distinct clients never
   // lock everyone out.
-  // One open screen makes about 55 API requests a minute, so a user's budget
+  // One open screen makes about 60 API requests a minute, so a user's budget
   // covers about ten. Page and asset loads of a user count apart, or a few
   // loads with an empty cache would use up the data's budget.
   const rates = new MinuteLimiter(3000);

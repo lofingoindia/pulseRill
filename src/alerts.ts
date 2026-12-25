@@ -28,6 +28,8 @@ type Message = {
   body: Record<string, unknown>;
   /** The lines of a chat message. `escape` takes every value from outside. */
   lines: (escape: (value: string) => string) => string[];
+  /** Where the Console shows more. */
+  url?: string;
   /** The same for every attempt, so that a receiver can drop a repeat. */
   key?: string;
 };
@@ -43,6 +45,7 @@ const chats = {
     hosts: ["hooks.slack.com"],
     escape: (value: string) =>
       value.replace(/[&<>]/g, (character) => entities[character]),
+    link: (url: string) => `<${url.replaceAll("&", "&amp;")}>`,
     // Without mrkdwn, names keep their * and _, which Slack cannot escape.
     body: (text: string) => ({ text, mrkdwn: false, unfurl_links: false }),
     query: {},
@@ -51,6 +54,8 @@ const chats = {
   discord: {
     hosts: ["discord.com", "discordapp.com"],
     escape: (value: string) => value.replace(/[\\*_~`|<>[\]():@#]/g, "\\$&"),
+    // The brackets also keep Discord from fetching a preview.
+    link: (url: string) => `<${url}>`,
     body: (content: string) => ({ content, allowed_mentions: { parse: [] } }),
     // Otherwise a message Discord does not store is answered with success.
     query: { wait: "true" },
@@ -96,19 +101,21 @@ function alertReceiver(config: Configuration) {
     // The secret of the user's own receiver is no business of a chat service.
     if (chat.hosts.includes(url.hostname)) target.token = undefined;
   }
-  return (message: Message, signal?: AbortSignal) =>
+  return ({ body, lines, url, key }: Message, signal?: AbortSignal) =>
     pinnedRequest(target, {
       method: "POST",
       body: JSON.stringify(
         chat
-          ? chat.body(message.lines(chat.escape).join("\n"))
-          : { version: 1, ...message.body },
+          ? chat.body(
+              [...lines(chat.escape), ...(url ? [chat.link(url)] : [])].join("\n"),
+            )
+          : { version: 1, ...body, ...(url && { url }) },
       ),
       signal,
       timeoutMs: 3000,
       headers: {
         "Content-Type": "application/json",
-        ...(message.key && { "Idempotency-Key": message.key }),
+        ...(key && { "Idempotency-Key": key }),
         ...chat?.headers,
       },
     });
@@ -132,10 +139,23 @@ function causeInWords(reason: string) {
 const utc = (at: number) =>
   new Date(at).toISOString().slice(0, 16).replace("T", " ") + " UTC";
 
-function incidentMessage(alert: Pending): Message {
+/** The incident in the Console, unless only this host's browser could open it. */
+function incidentUrl({ consoleOrigin = "" }: Configuration, alert: Pending) {
+  const origin = URL.canParse(consoleOrigin) ? new URL(consoleOrigin) : null;
+  if (
+    origin?.protocol !== "https:" ||
+    ["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname)
+  )
+    return;
+  const scope = { app: alert.app, environment: alert.environment };
+  return `${origin.origin}/incidents/${alert.incident}?${new URLSearchParams(scope)}`;
+}
+
+function incidentMessage(alert: Pending, url?: string): Message {
   const key = `incident-${alert.incident}-${alert.event}`;
   return {
     key,
+    url,
     body: {
       deliveryId: key,
       event: alert.event,
@@ -297,7 +317,9 @@ export function startAlerts(store: Store) {
             alert.id,
           ),
         );
-        const outcome = await send(incidentMessage(alert));
+        const outcome = await send(
+          incidentMessage(alert, incidentUrl(config, alert)),
+        );
         if (stopped) break;
         store.transaction(() => {
           store.run(

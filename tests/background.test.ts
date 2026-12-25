@@ -136,12 +136,18 @@ test("the storage-pressure webhook reports a change at most once a minute, repea
  * incident with its undelivered alerts, `seconds` ago; `sent` lists what the
  * receiver got as [second, service, event].
  */
-async function alertQueue(t: TestContext, answer: Parameters<typeof receiver>[0] = () => 200) {
+async function alertQueue(
+  t: TestContext,
+  answer: Parameters<typeof receiver>[0] = () => 200,
+  env: NodeJS.ProcessEnv = {},
+) {
+  const bodies: Record<string, unknown>[] = [];
   const sent: [number, string, string][] = [];
   const hook = await receiver(
     answer,
     (_request, body) => {
       const { service, event } = JSON.parse(body);
+      bodies.push(JSON.parse(body));
       sent.push([clock.at(), service, event]);
     },
   );
@@ -150,6 +156,7 @@ async function alertQueue(t: TestContext, answer: Parameters<typeof receiver>[0]
     HM_ALERT_IPS: "127.0.0.1",
     HM_ALERT_TOKEN: "t".repeat(64),
     HM_ALERT_ALLOW_LOOPBACK: "1",
+    ...env,
   });
   const open = () =>
     f.store.one<{ n: number }>(
@@ -164,6 +171,7 @@ async function alertQueue(t: TestContext, answer: Parameters<typeof receiver>[0]
     ...f,
     clock,
     sent,
+    bodies,
     queue(
       service: string,
       alerts: Record<string, { ago: number; attempts?: number }>,
@@ -317,6 +325,41 @@ test("alerts of an incident that ended over a day ago expire, a current or recen
   } finally {
     stop();
     await q.close();
+  }
+});
+
+test("the JSON of an alert gains only the incident's address, when the Console has a public one", async (t) => {
+  for (const [origin, url] of [
+    [undefined, {}],
+    ["http://localhost:4187", {}],
+    ["https://monitor.example.com", { url: "https://monitor.example.com/incidents/1?app=restaurant&environment=test" }],
+  ] as const) {
+    const q = await alertQueue(t, undefined, { HM_CONSOLE_ORIGIN: origin });
+    let stop = () => {};
+    try {
+      q.queue("api", { opened: { ago: 10 } });
+      const { opened } = q.store.one<{ opened: number }>("SELECT opened FROM incidents")!;
+      stop = startAlerts(q.store);
+      await q.clock.settle();
+      assert.deepEqual(q.bodies, [
+        {
+          version: 1,
+          deliveryId: "incident-1-opened",
+          event: "opened",
+          application: "restaurant",
+          environment: "test",
+          service: "api",
+          status: "Down",
+          reason: "x",
+          opened,
+          resolved: null,
+          ...url,
+        },
+      ]);
+    } finally {
+      stop();
+      await q.close();
+    }
   }
 });
 

@@ -51,7 +51,7 @@ The Console server (`console/server/main.ts`, the Docker image's entry point) al
 
 | Environment       | Default                         | Purpose |
 | ----------------- | ------------------------------- | ------- |
-| HM_CONSOLE_ORIGIN | `http://127.0.0.1:` + `HM_PORT` | Exact browser origin of the Console, used for Origin/CSRF checks. Must be `https://…` or an explicit loopback `http://` origin. Required whenever the Console is reached through a domain (for example behind the reverse proxy in `deploy/compose.yaml`) |
+| HM_CONSOLE_ORIGIN | `http://127.0.0.1:` + `HM_PORT` | Exact browser origin of the Console, used for Origin/CSRF checks and, when it is a public `https://` address, for the [link in alerts](incident-runbook.md#where-alerts-go). Must be `https://…` or an explicit loopback `http://` origin. Required whenever the Console is reached through a domain (for example behind the reverse proxy in `deploy/compose.yaml`) |
 | HM_CONSOLE_DIST   | `./dist`                        | Directory of the compiled Console assets, resolved against the working directory (the image runs from `/app/console`) |
 
 The SDK's [`TraceTrust`](trace-trust.md#opt-in-hmac-mode-tracetrust) runs in your application process, not in the collector, and takes one sizing option on the receiving side:

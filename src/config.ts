@@ -234,6 +234,8 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
       .filter(Boolean),
     alertToken: read("HM_ALERT_TOKEN"),
     alertAllowLoopback: read("HM_ALERT_ALLOW_LOOPBACK") === "1",
+    // As configured: the Console checks it, and alerts link to it.
+    consoleOrigin: read("HM_CONSOLE_ORIGIN"),
     // Off only where a backup is taken before every upgrade.
     preMigrationSnapshot: read("HM_PRE_MIGRATION_SNAPSHOT") !== "0",
   });

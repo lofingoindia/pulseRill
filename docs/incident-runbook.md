@@ -22,13 +22,16 @@ Neither chat service needs `HM_ALERT_IPS` or `HM_ALERT_TOKEN` ([why](security.md
 Down: api (shop / production)
 Cause: High error rate
 Since 2026-01-02 03:04 UTC
+https://monitor.example.com/incidents/7?app=shop&environment=production
 ```
+
+The link opens the incident in the Console, after signing in if needed. It is there when `HM_CONSOLE_ORIGIN` is a public `https://` address, which Docker Compose sets from the domain.
 
 It begins with `Escalated to Down` when a degraded service went down, `Resolved` when the incident ended, and `Was Down` when the alert could only be delivered after the end. A chat service shows a message twice if its answer to the first one was lost.
 
 ### The JSON for a receiver of your own
 
-HTTPS alerts deliver open/escalated/recovered incident events. Payload: `version`, `deliveryId`, `event`, `application`, `environment`, `service`, `status`, safe `reason`, `opened`, `resolved`. Header `Idempotency-Key` matches `incident-<id>-<event>`; authentication is the distinct bearer secret.
+HTTPS alerts deliver open/escalated/recovered incident events. Payload: `version`, `deliveryId`, `event`, `application`, `environment`, `service`, `status`, safe `reason`, `opened`, `resolved`, and `url`, the incident in the Console, when `HM_CONSOLE_ORIGIN` is a public `https://` address. Header `Idempotency-Key` matches `incident-<id>-<event>`; authentication is the distinct bearer secret.
 
 ### Delivery
 

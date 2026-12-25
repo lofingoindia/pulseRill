@@ -186,11 +186,32 @@ test("names cannot mention anyone, make a link or change the formatting", async 
   assert.deepEqual(allowed_mentions, { parse: [] });
 });
 
-test("the longest names the protocol allows fit into a message", async (t) => {
-  const longest = "a" + "_".repeat(95);
-  const names = { app: longest, environment: longest, service: longest, reason: "a" + ":a".repeat(47) };
-  const { content } = (await deliver(t, discord, names)).sent[0].body;
+test("the longest names the protocol and DNS allow fit into a message", async (t) => {
+  // Every character is escaped in the text and in the link.
+  const longest = "a" + ":".repeat(95);
+  const names = { app: longest, environment: longest, service: longest, reason: "a" + "@".repeat(95) };
+  const host = `${"a".repeat(63)}.`.repeat(4).slice(0, 253);
+  const { content } = (await deliver(t, { ...discord, HM_CONSOLE_ORIGIN: `https://${host}:65535` }, names)).sent[0].body;
+  assert.ok(String(content).includes(`https://${host}:65535/incidents/7?`));
   assert.ok(String(content).length <= 2000, String(String(content).length));
+});
+
+test("a message links to the incident when the Console has a public address", async (t) => {
+  const link = async (env: NodeJS.ProcessEnv, names = {}) => {
+    const { body } = (await deliver(t, env, names)).sent[0];
+    return String(body.text ?? body.content).split("\n")[3];
+  };
+  const HM_CONSOLE_ORIGIN = "https://monitor.example.com";
+  assert.equal(
+    await link({ ...slack, HM_CONSOLE_ORIGIN }),
+    "<https://monitor.example.com/incidents/7?app=shop&amp;environment=production>",
+  );
+  assert.equal(
+    await link({ ...discord, HM_CONSOLE_ORIGIN }, { app: "a>&b" }),
+    "<https://monitor.example.com/incidents/7?app=a%3E%26b&environment=production>",
+  );
+  for (const origin of ["", "http://127.0.0.1:4187", "https://localhost", "https://127.0.0.1", "https://[::1]:8443", "monitor.example.com"])
+    assert.equal(await link({ ...slack, HM_CONSOLE_ORIGIN: origin }), undefined, origin);
 });
 
 test("a chat service is refused when one of its addresses is not public", async (t) => {

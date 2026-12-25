@@ -216,8 +216,8 @@ export async function createMonitor(
               if (typeof id === "string") transport.settled(id);
             };
             response.once("finish", finish);
-            // The network owner destroys this response when its caller goes
-            // away mid-body (#128), so finish never fires. Non-stream routes
+            // The network owner returns the slot when the answer starts. This
+            // report is for an answer lost on the way there: non-stream routes
             // write headers only after their storage work is done, so a close
             // after headers must still return the slot. A route that writes
             // headers before its storage work ends must settle on its own.

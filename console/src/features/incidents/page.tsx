@@ -33,7 +33,7 @@ import { date, duration } from "../../lib/metrics";
 import { queryWith } from "../../lib/navigation";
 import "../../styles/pages/incidents.css";
 import { Form } from "../../components/form";
-import { reasonLabel } from "../../lib/labels";
+import { alertOutcomeLabel, reasonLabel } from "../../lib/labels";
 
 const lifecycle = (incident: Incident) =>
   incident.resolved
@@ -256,6 +256,8 @@ function IncidentDetail({ id }: { id: string }) {
     [ack, setAck] = useState(false);
   const detail = useResource<Incident>(`incidents/${id}`);
   const incident = detail.value?.data;
+  const outcomeLabel = (outcome: string | null) =>
+    alertOutcomeLabel(outcome, incident?.externalAlertsConfigured === true);
   const canAcknowledge =
     incident &&
     !incident.resolved &&
@@ -387,6 +389,12 @@ function IncidentDetail({ id }: { id: string }) {
                     </span>
                   }
                 >
+                  {!incident.externalAlertsConfigured && (
+                    <p className="panel-note">
+                      No alert receiver is configured. Incidents appear only in
+                      this Console.
+                    </p>
+                  )}
                   {incident.alerts?.length ? (
                     <Table
                       caption="Alert delivery"
@@ -404,12 +412,12 @@ function IncidentDetail({ id }: { id: string }) {
                           render: (value) =>
                             value.delivered ? (
                               <span>
-                                {value.outcome ?? "Delivered"}
+                                {outcomeLabel(value.outcome ?? "accepted")}
                                 <small>{date(value.delivered)}</small>
                               </span>
                             ) : (
                               <span className="muted">
-                                {value.outcome ?? "Pending"}
+                                {outcomeLabel(value.outcome)}
                               </span>
                             ),
                         },

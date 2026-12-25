@@ -171,6 +171,7 @@ export type Incident = Scope & {
     delivered: number | null;
     outcome: string | null;
   }[];
+  externalAlertsConfigured?: boolean;
 };
 export type SourcePolicy = {
   enabled: boolean;
@@ -419,6 +420,7 @@ export type Settings = {
     globalPointsPerMinute: number;
   };
   cleanup: string;
+  externalAlertsConfigured: boolean;
 };
 export type Diagnostics = Scope & {
   service: string;

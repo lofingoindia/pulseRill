@@ -576,9 +576,13 @@ export function responseData(path: string, method: string) {
           event: z.string(),
           attempts: integer,
           delivered: nullable,
-          outcome: z.string().nullable(),
+          outcome: z.string().nullable().meta({
+            description:
+              "null (not tried yet), accepted, rejected or transport_failed (retried), or why it will not be sent: expired, muted, no_receiver, not_announced.",
+          }),
         }),
       ),
+      externalAlertsConfigured: z.boolean(),
     });
   else if (path.endsWith("/acknowledge"))
     schema = z.object({ acknowledged: z.boolean() });
@@ -620,6 +624,7 @@ export function responseData(path: string, method: string) {
               allocation: z.literal("equal_registered_app_ceiling"),
             }),
             cleanup: z.string(),
+            externalAlertsConfigured: z.boolean(),
           });
   else if (path === "/v1/settings/audit")
     schema = z.array(

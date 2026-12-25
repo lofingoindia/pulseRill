@@ -16192,6 +16192,7 @@
                                 ]
                               },
                               "outcome": {
+                                "description": "null (not tried yet), accepted, rejected or transport_failed (retried), or why it will not be sent: expired, muted, no_receiver, not_announced.",
                                 "type": [
                                   "null",
                                   "string"
@@ -16206,6 +16207,9 @@
                             ],
                             "additionalProperties": false
                           }
+                        },
+                        "externalAlertsConfigured": {
+                          "type": "boolean"
                         }
                       },
                       "required": [
@@ -16221,7 +16225,8 @@
                         "acknowledged",
                         "actor",
                         "timeline",
-                        "alerts"
+                        "alerts",
+                        "externalAlertsConfigured"
                       ],
                       "additionalProperties": {}
                     },
@@ -19950,6 +19955,9 @@
                         },
                         "cleanup": {
                           "type": "string"
+                        },
+                        "externalAlertsConfigured": {
+                          "type": "boolean"
                         }
                       },
                       "required": [
@@ -19962,7 +19970,8 @@
                         "storage",
                         "capacity",
                         "ingestionBudget",
-                        "cleanup"
+                        "cleanup",
+                        "externalAlertsConfigured"
                       ],
                       "additionalProperties": {}
                     },

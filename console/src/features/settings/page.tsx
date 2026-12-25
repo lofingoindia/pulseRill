@@ -105,9 +105,16 @@ const fields: Record<keyof Policy, Field> = {
   },
   alertsEnabled: {
     label: "External alerts",
-    hint: "Send incident notifications to the configured alert provider.",
+    hint: "Send incident notifications to the configured alert receiver.",
   },
 };
+// The switch alone sends nothing: say so while no receiver is configured.
+const noReceiver =
+  "No alert receiver is configured, so incidents appear only in this Console. Set HM_ALERT_URL, HM_ALERT_IPS and HM_ALERT_TOKEN on the collector.";
+const hint = (key: keyof Policy, data: Settings) =>
+  key === "alertsEnabled" && !data.externalAlertsConfigured
+    ? noReceiver
+    : fields[key].hint;
 const policyGroups: {
   title: string;
   description: string;
@@ -365,10 +372,16 @@ function PolicyView({ data }: { data: Settings }) {
                   <div key={key}>
                     <dt>
                       {fields[key].label}
-                      <small>{fields[key].hint}</small>
+                      <small>{hint(key, data)}</small>
                     </dt>
                     <dd>
-                      <strong>{display(key, data.policy[key])}</strong>
+                      <strong>
+                        {key === "alertsEnabled" &&
+                        data.policy.alertsEnabled &&
+                        !data.externalAlertsConfigured
+                          ? "No receiver"
+                          : display(key, data.policy[key])}
+                      </strong>
                       {custom && (
                         <small>
                           Default {display(key, data.defaults[key])}
@@ -482,7 +495,7 @@ function PolicyDialog({
                       name={key}
                       defaultChecked={edit.policy.alertsEnabled}
                       label="Send external alerts"
-                      hint={field.hint}
+                      hint={hint(key, edit)}
                     />
                   );
                 const value = edit.policy[key] as number;

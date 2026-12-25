@@ -144,6 +144,9 @@ test("incidents list by status, service, scope and page, and the detail has its 
     assert.deepEqual(detail.data.alerts, [
       { event: "opened", attempts: 0, delivered: null, outcome: null },
     ]);
+    // Nothing sends that alert: this collector has no receiver.
+    assert.equal(detail.data.externalAlertsConfigured, false);
+    assert.equal((await r.get("/v1/settings")).data.externalAlertsConfigured, false);
 
     // Another scope's incident is not found, and its scope is refused.
     assert.deepEqual(

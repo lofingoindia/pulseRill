@@ -1079,6 +1079,7 @@ export async function createMonitor(
           "SELECT event,attempts,delivered,outcome FROM alerts WHERE incident=? ORDER BY id DESC LIMIT 20",
           id,
         ),
+        externalAlertsConfigured: !!config.alertUrl,
       });
     },
   );
@@ -1185,7 +1186,10 @@ export async function createMonitor(
     },
   );
   route("GET", "/v1/settings", "read", { querystring: queryJson }, (request) =>
-    result(store.settings(query(request))),
+    result({
+      ...store.settings(query(request)),
+      externalAlertsConfigured: !!config.alertUrl,
+    }),
   );
   const capacityQuery = z.object({ app: code, environment: code }).strict();
   route(

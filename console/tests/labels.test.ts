@@ -6,6 +6,7 @@ import {
   filterValueLabel,
   filterValueLabels,
   queueStateLabel,
+  alertOutcomeLabel,
 } from "../src/lib/labels.js";
 
 test("humanize turns identifiers into sentence case", () => {
@@ -87,4 +88,20 @@ test("queue states have one shared plain label", () => {
   assert.equal(queueStateLabel("observed"), "Reported");
   assert.equal(queueStateLabel("stale"), "Stale");
   assert.equal(queueStateLabel("unobserved"), "Not reported");
+});
+
+test("an alert's outcome says whether it was sent, is retried or will not be sent", () => {
+  assert.equal(alertOutcomeLabel("accepted", true), "Accepted by the receiver");
+  assert.equal(alertOutcomeLabel(null, true), "Pending");
+  assert.equal(alertOutcomeLabel("rejected", true), "Rejected, will retry");
+  for (const outcome of ["expired", "muted", "no_receiver", "not_announced"])
+    for (const receiver of [true, false])
+      assert.match(alertOutcomeLabel(outcome, receiver), /^Not sent: /);
+  // Without a receiver nothing is pending or retried.
+  for (const outcome of [null, "rejected", "transport_failed"])
+    assert.equal(alertOutcomeLabel(outcome, false), "Not sent: no receiver");
+  assert.equal(
+    alertOutcomeLabel("accepted", false),
+    "Accepted by the receiver",
+  );
 });

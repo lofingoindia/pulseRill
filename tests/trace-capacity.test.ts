@@ -21,7 +21,7 @@ import {
   type SpanV2,
   type TracesBatchV2,
 } from "../src/protocol.js";
-import { Store } from "../src/store.js";
+import { cutSpansPerPacket, Store } from "../src/store.js";
 import { revertSchema19 } from "./schema-history.js";
 
 type Fixture = ReturnType<typeof fixture>;
@@ -323,12 +323,13 @@ test("past an app's trace share new traces are stored, its oldest traces are evi
 
 /**
  * One app with an 8 MiB soft budget: its trace share is 1,677,721 bytes, about
- * 510 of the traces below. `run` sends traces two minutes apart, runs the
- * maintenance after each packet and returns them with the time they arrived.
+ * 510 of the traces below (four times that with 32 MiB). `run` sends traces
+ * two minutes apart, runs the maintenance after each packet and returns them
+ * with the time they arrived.
  */
-function singleApp() {
+function singleApp(softMb = 8) {
   const f = fixture(
-    env({ HM_STORAGE_SOFT_MB: "8", HM_STORAGE_HARD_MB: "32", HM_MAX_APPS: "1" }),
+    env({ HM_STORAGE_SOFT_MB: `${softMb}`, HM_STORAGE_HARD_MB: "64", HM_MAX_APPS: "1" }),
   );
   const send = source(f, f.scope.app, f.credential);
   const maintain = (now: number) => {
@@ -620,6 +621,58 @@ test("a pass that keeps many failed traces looks for unused resources once, not 
       { kept: 200, evicted: 1 },
     );
     assert.equal(scans, 1);
+    assertLedger(f.store);
+  } finally {
+    f.destroy();
+  }
+});
+
+test("a kept trace whose last spans maintenance cuts gives back what it took of the kept part", () => {
+  const f = singleApp(32);
+  try {
+    const end = Date.now(),
+      old = end - 10 * hour;
+    // Two failed traces of spans that wait for a parent, together more than
+    // one packet may cut.
+    const waiting = Array.from({ length: 2 }, () => {
+      const [span] = f.fail(sdkTrace(old, 0));
+      return { ...span, attributes: {}, parentId: hex(8) };
+    });
+    const orphans = cutSpansPerPacket / 2 + 100;
+    for (const span of waiting)
+      assert.equal(
+        f.send(
+          Array.from({ length: orphans }, () => ({ ...span, spanId: hex(8) })),
+          old,
+        ).rejectedSpans,
+        0,
+      );
+    for (let packet = 0; f.share().committed <= f.share().budget; packet++)
+      f.send(
+        Array.from({ length: 100 }, () =>
+          sdkTrace(end - 2 * hour, 1, true),
+        ).flat(),
+        end - 2 * hour + packet,
+      );
+    f.maintain(end);
+    const kept = () =>
+      f.store.one<{ traces: number; spans: number; charged: number }>(
+        "SELECT COUNT(*) AS traces,COALESCE(SUM(spans),0) AS spans,(SELECT kept_bytes FROM trace_storage) AS charged FROM trace_summaries WHERE kept>0",
+      )!;
+    assert.equal(kept().spans, 2 * orphans);
+    assertLedger(f.store);
+    // Each missing parent arrives as its own parent.
+    f.send(
+      waiting.map((span) => ({
+        ...span,
+        spanId: span.parentId,
+        start: end - 10,
+      })),
+      end,
+    );
+    assert.equal(kept().traces, 1, "the packet leaves one to maintenance");
+    f.maintain(end + 1000);
+    assert.deepEqual(kept(), { traces: 0, spans: 0, charged: 0 });
     assertLedger(f.store);
   } finally {
     f.destroy();

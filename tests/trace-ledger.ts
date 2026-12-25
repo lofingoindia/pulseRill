@@ -5,7 +5,9 @@ import type { Store } from "../src/store.js";
 
 /** The ledger equals the estimates of the rows stored now, per scope. */
 export function assertLedger(store: Store) {
-  // What the kept failed traces take of it: each trace's own estimate.
+  // What the kept failed traces take of it: each trace's own estimate when it
+  // was kept. That stays as it was when maintenance cuts some of its spans, so
+  // the second check does not hold for such a trace.
   assert.deepEqual(
     store.all(
       "SELECT app,environment,kept_bytes AS kept FROM trace_storage WHERE kept_bytes<>0 ORDER BY app,environment",

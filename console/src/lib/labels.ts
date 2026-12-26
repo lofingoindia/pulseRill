@@ -95,17 +95,45 @@ export const reasonLabels: Record<string, string> = {
   not_configured: "Not set up",
   api_error_rate: "High error rate",
   api_latency: "Slow responses",
+  requests_served: "Serving requests",
+  too_few_requests: "Too few requests to tell",
   probe_failed: "Check failed",
   probe_latency: "Slow check",
   http_probe_failed: "HTTP check failed",
   http_probe_succeeded: "HTTP check passed",
   redis_subscriber_missing: "Redis subscriber missing",
+  source_disabled: "Ingestion suspended",
   worker_backlog_overdue: "Jobs overdue",
   worker_idle: "Worker idle",
 };
 
 export function reasonLabel(reason: string): string {
   return own(reasonLabels, reason) ?? humanize(reason);
+}
+
+const alertOutcomeLabels: Record<string, string> = {
+  accepted: "Accepted by the receiver",
+  rejected: "Rejected, will retry",
+  transport_failed: "Receiver unreachable, will retry",
+  expired: "Not sent: expired",
+  muted: "Not sent: alerts were off",
+  no_receiver: "Not sent: no receiver",
+  not_announced: "Not sent: the outage was not announced",
+};
+
+/** What became of an external alert. A waiting one is only as good as its
+ *  receiver: without one it isn't pending, it isn't being sent. */
+export function alertOutcomeLabel(
+  outcome: string | null,
+  receiverConfigured: boolean,
+): string {
+  const waiting =
+    outcome === null ||
+    outcome === "rejected" ||
+    outcome === "transport_failed";
+  if (waiting && !receiverConfigured) return alertOutcomeLabels.no_receiver;
+  if (outcome === null) return "Pending";
+  return own(alertOutcomeLabels, outcome) ?? humanize(outcome);
 }
 
 /** Plain label for how a job span links to the trace that queued it. */

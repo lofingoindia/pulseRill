@@ -94,8 +94,10 @@
   }
   .perf-kpis > div {
     display: grid;
+    align-content: start;
     gap: 2px;
     min-width: 0;
+    overflow-wrap: anywhere;
     padding: 14px 18px 15px;
     box-shadow: -1px 0 0 var(--pr-border);
   }
@@ -138,6 +140,9 @@
     background: var(--pr-sunken);
     color: var(--pr-muted);
   }
+  .notice + .table-scroll {
+    margin-top: var(--pr-space-3);
+  }
   .panel-aside {
     display: inline-flex;
     align-items: center;
@@ -158,6 +163,17 @@
     color: var(--pr-text);
     font-size: 12.5px;
     font-weight: 600;
+  }
+  .route-link {
+    display: inline-block;
+    color: var(--pr-text);
+  }
+  .route-link:hover {
+    text-decoration: none;
+  }
+  .route-link:hover strong {
+    color: var(--pr-accent-text);
+    text-decoration: underline;
   }
   .volume-cell {
     display: grid;

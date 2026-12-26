@@ -7,6 +7,7 @@ import {
   selectOption,
 } from "./fixtures.js";
 import AxeBuilder from "@axe-core/playwright";
+import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
@@ -63,14 +64,15 @@ test("Service details: compact evidence, metric kinds, keyboard inspection, gaps
       .locator(".stat")
       .filter({ has: page.getByText(label, { exact: true }) })
       .locator("strong");
+  // One in each chart: the requests and their latency.
   await expect(
     page.getByText("No data in this range", { exact: true }),
-  ).toBeVisible();
+  ).toHaveCount(2);
   await expect(
     page.locator(".service-header").getByText("No heartbeat", { exact: true }),
   ).toBeVisible();
   await expect(stat("Last data")).toHaveText("—");
-  await expect(stat("p95 latency")).toHaveText("—");
+  await expect(stat("p95 (last 5 min)")).toHaveText("—");
   await capture(page, "service-detail-empty-desktop");
   await audit(page);
 
@@ -120,7 +122,7 @@ test("Service details: compact evidence, metric kinds, keyboard inspection, gaps
   await page.getByRole("button", { name: "Refresh monitoring data" }).click();
   const chart = page.getByRole("img", { name: /^http.duration/ });
   await expect(chart).toBeVisible();
-  await expect(stat("p95 latency")).toHaveText("47.2 ms");
+  await expect(stat("p95 (last 5 min)")).toHaveText("47.2 ms");
   await expect(page.locator(".availability-column")).not.toHaveCount(0);
   const dependencies = page.locator(".evidence-list");
   await expect(
@@ -128,7 +130,10 @@ test("Service details: compact evidence, metric kinds, keyboard inspection, gaps
   ).toHaveAttribute("href", /app=restaurant.*environment=production/);
   await chart.focus();
   await expect(page.getByRole("tooltip")).toContainText("47.2 ms");
-  await expect(page.getByRole("tooltip")).toContainText("UTC");
+  await expect(page.getByRole("tooltip")).toContainText(
+    // With the name of the zone.
+    /(\d\d:){2}\d\d [A-Z]/,
+  );
   await page.keyboard.press("End");
   await expect(page.getByRole("tooltip")).toBeVisible();
   await capture(page, "service-detail-chart-tooltip");
@@ -271,4 +276,122 @@ test("Service details: compact evidence, metric kinds, keyboard inspection, gaps
   } finally {
     await viewerContext.close();
   }
+});
+
+test("Service traces show the end of their ids, which tells traces of one second apart", async ({
+  page,
+  monitor,
+}) => {
+  const web = register(monitor, { service: "web-api", type: "api" });
+  const start = "65a1b2c3d4e5f607",
+    ends = ["1111111111111111", "2222222222222222"];
+  await ingest(monitor.origin, web.token, "web-api", "traces", {
+    version: 2,
+    resource: { attributes: {} },
+    spans: ends.map((end) => ({
+      traceId: start + end,
+      spanId: end,
+      name: "GET /orders",
+      kind: "server",
+      start: Date.now() - 1000,
+      durationMs: 5,
+    })),
+  });
+  await signIn(page);
+  await page.goto("/services/web-api?app=restaurant&environment=production");
+  await page.getByRole("tab", { name: "Traces", exact: true }).click();
+  for (const end of ends)
+    await expect(
+      page.getByRole("link", { name: `…${end}`, exact: true }),
+    ).toHaveAttribute("href", new RegExp(`/traces/${start}${end}\\?`));
+  for (const theme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    for (const [name, width, height] of [
+      ["desktop", 1536, 1024],
+      ["mobile", 390, 844],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await capture(page, `service-detail-traces-${theme}-${name}`);
+      await audit(page);
+    }
+  }
+});
+
+test("Service details: a service that only sends traces shows where its numbers and status come from", async ({
+  page,
+  monitor,
+}) => {
+  const { token } = register(monitor, {
+    service: "orders",
+    type: "api",
+    metricNames: ["http.requests", "http.errors", "http.duration"],
+  });
+  const now = Date.now();
+  const span = (status: number) => ({
+    traceId: randomBytes(16).toString("hex"),
+    spanId: randomBytes(8).toString("hex"),
+    name: "GET /orders/{id}",
+    kind: 2, // SERVER
+    startTimeUnixNano: `${now - 40}000000`,
+    endTimeUnixNano: `${now - 5}000000`,
+    attributes: [
+      { key: "http.request.method", value: { stringValue: "GET" } },
+      { key: "http.response.status_code", value: { intValue: status } },
+    ],
+  });
+  const sent = await fetch(monitor.origin + "/v1/traces", {
+    method: "POST",
+    headers: {
+      authorization: "Bearer " + token,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      resourceSpans: [
+        {
+          resource: {
+            attributes: [
+              { key: "service.name", value: { stringValue: "orders" } },
+            ],
+          },
+          scopeSpans: [{ spans: [200, 200, 200, 500].map(span) }],
+        },
+      ],
+    }),
+  });
+  expect(await sent.json()).toEqual({});
+  monitor.evaluate();
+  await signIn(page);
+  await page.setViewportSize({ width: 1536, height: 1024 });
+  await page.goto("/services/orders?app=restaurant&environment=production");
+  const header = page.locator(".service-header");
+  await expect(header.getByText("Healthy", { exact: true })).toBeVisible();
+  await expect(
+    header.getByText("Receiving traces", { exact: true }),
+  ).toBeVisible();
+  await expect(header.getByText("Requests arriving")).toBeVisible();
+  const stats = page.locator(".stats-strip");
+  await expect(stats).toContainText("Traces, no heartbeat");
+  await expect(stats).toContainText("1 of 4 traced requests");
+  await expect(page.locator(".evidence-list")).toContainText(
+    "Serving requests",
+  );
+  await expect(page.getByRole("img", { name: /^http.requests/ })).toBeVisible();
+  // No animations: axe must not read text that still fades in.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.getByText("How health is decided", { exact: true }).click();
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    for (const [name, width, height] of [
+      ["desktop", 1536, 1024],
+      ["mobile", 390, 844],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await capture(page, `service-detail-traces-${colorScheme}-${name}`);
+      await audit(page);
+    }
+  }
+  await page.goto("/integrations?app=restaurant&environment=production");
+  await expect(
+    page.getByText("Receiving traces", { exact: true }),
+  ).toBeVisible();
 });

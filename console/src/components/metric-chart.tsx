@@ -3,7 +3,8 @@ import { Clock3 } from "lucide-react";
 import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
 import type { Metrics } from "../api/types";
-import { graphSeries, num } from "../lib/metrics";
+import { useScope } from "../hooks/data";
+import { date, dayAndTime, graphSeries, num, timeOfDay } from "../lib/metrics";
 import { Empty, Notice, Table } from "./ui";
 import { useTheme } from "../app/theme";
 const paletteSize = 5;
@@ -29,36 +30,28 @@ function SeriesKey({ index }: { index: number }) {
     </svg>
   );
 }
-const utc = (seconds: number) =>
-  new Date(seconds * 1000)
-    .toISOString()
-    .replace("T", " ")
-    .replace(/:\d\d\.000Z$/, " UTC");
 const compact = new Intl.NumberFormat("en", {
   notation: "compact",
   maximumFractionDigits: 1,
 });
-const clockTime = {
-  timeZone: "UTC",
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-} as const;
-const timeOfDay = new Intl.DateTimeFormat("en", clockTime),
-  dayAndTime = new Intl.DateTimeFormat("en", {
-    ...clockTime,
-    month: "short",
-    day: "numeric",
-  });
-/** Puts the plot's cursor on a moment in its range. */
+/** The values with a gap on both sides. No line leads to them, so each needs a
+ *  point of its own. */
+function alone(values: ArrayLike<number | null | undefined>) {
+  return Array.from(values, (_, index) => index).filter(
+    (index) =>
+      values[index] != null &&
+      values[index - 1] == null &&
+      values[index + 1] == null,
+  );
+}
+/** Puts the plot's cursor on a moment on its axis. */
 function point(
   plot: uPlot,
   time: number,
   { from, to }: { from: number; to: number },
 ) {
-  // From the range, not `valToPos`: the plot applies a new range later. The
-  // first bucket can start just before the range.
-  const share = Math.max(0, (time * 1000 - from) / (to - from));
+  // From the axis, not `valToPos`: the plot applies a new range later.
+  const share = (time * 1000 - from) / (to - from);
   plot.setCursor({
     left: share * plot.over.clientWidth,
     top: plot.bbox.height / devicePixelRatio / 2,
@@ -77,13 +70,17 @@ export default function MetricChart({
   label: string;
   height?: number;
 }) {
-  const { theme } = useTheme();
+  const { theme } = useTheme(),
+    { update } = useScope();
   const ref = useRef<HTMLDivElement>(null),
     plotRef = useRef<uPlot | null>(null),
     series = useMemo(() => graphSeries(data, field), [data, field]);
+  // The first slot can start before the range. Outside the axis its point
+  // could not be inspected.
+  const from = Math.min(data.from, (series.times[0] ?? Infinity) * 1000);
   const tooltipId = useId();
   // What the plot reads while it lives: it outlasts any one set of data.
-  const latest = useRef({ series, from: data.from, to: data.to });
+  const latest = useRef({ data, from, update });
   // The inspected moment, not its position: positions shift on a refresh.
   const [cursor, setCursor] = useState<{
     time: number;
@@ -91,12 +88,15 @@ export default function MetricChart({
     width: number;
   } | null>(null);
   // The moment chosen with the keyboard; null while the pointer inspects.
-  const chosen = useRef<number | null>(null);
+  const chosen = useRef<number | null>(null),
+    // While the mouse drags a time range. Moving the cursor would move its end.
+    dragging = useRef(false);
   const at = cursor === null ? -1 : series.times.indexOf(cursor.time),
     index = at < 0 ? null : at;
   function inspect(next: number) {
     chosen.current = series.times[next];
-    if (plotRef.current) point(plotRef.current, chosen.current, data);
+    if (plotRef.current)
+      point(plotRef.current, chosen.current, { from, to: data.to });
   }
   function leave() {
     chosen.current = null;
@@ -106,8 +106,8 @@ export default function MetricChart({
   const names = JSON.stringify(series.series.map((value) => value.name)),
     empty = !series.times.length;
   useEffect(() => {
-    latest.current = { series, from: data.from, to: data.to };
-  }, [series, data.from, data.to]);
+    latest.current = { data, from, update };
+  }, [data, from, update]);
   useEffect(() => {
     if (!ref.current || empty) return;
     const host = ref.current;
@@ -128,7 +128,10 @@ export default function MetricChart({
         scales: {
           x: {
             time: true,
-            range: () => [latest.current.from / 1000, latest.current.to / 1000],
+            range: () => [
+              latest.current.from / 1000,
+              latest.current.data.to / 1000,
+            ],
           },
           y: {
             range: (_plot, min, max) => [
@@ -139,7 +142,14 @@ export default function MetricChart({
         },
         legend: { show: false },
         cursor: {
-          drag: { x: false, y: false },
+          drag: { x: true, y: false, setScale: false, dist: 8 },
+          bind: {
+            // Not for the mouse events a browser makes up for a tap.
+            mousedown: (_plot, _target, press) => (event) => {
+              if (dragging.current) press(event);
+              return null;
+            },
+          },
           points: {
             size: 8,
             width: 2,
@@ -162,6 +172,27 @@ export default function MetricChart({
               );
             },
           ],
+          // A dragged range becomes the range of the page.
+          setSelect: [
+            (plot) => {
+              const { left, width } = plot.select,
+                { data, update } = latest.current,
+                time = (at: number) => plot.posToVal(at, "x") * 1000;
+              plot.setSelect({ left: 0, top: 0, width: 0, height: 0 }, false);
+              const from = Math.max(data.from, time(left)),
+                to = Math.min(data.to, time(left + width));
+              // Less than a bucket shows nothing more: a slip of the hand.
+              if (to - from < data.resolution) return;
+              // Whole minutes, as the page shows and stores them.
+              update({
+                from: String(
+                  Math.max(data.from, Math.floor(from / 60000) * 60000),
+                ),
+                to: String(Math.min(data.to, Math.ceil(to / 60000) * 60000)),
+                range: "custom",
+              });
+            },
+          ],
         },
         series: [
           {},
@@ -172,7 +203,13 @@ export default function MetricChart({
             dash: dashOf(index),
             width: 2,
             spanGaps: false,
-            points: { show: (plot: uPlot) => plot.data[0].length < 3, size: 7 },
+            points: {
+              fill: colors[index % colors.length],
+              show: (plot: uPlot) => plot.data[0].length < 3,
+              filter: (plot: uPlot, index: number, show: boolean) =>
+                show ? null : alone(plot.data[index]),
+              size: 7,
+            },
             value: (_plot: uPlot, value: number | null) => num(value, unit),
           })),
         ],
@@ -183,13 +220,13 @@ export default function MetricChart({
             grid: { show: false },
             ticks: { show: true, stroke: gridColor, width: 1, size: 4 },
             size: 32,
-            space: 70,
+            // A day with its time is wider than a time.
+            space: (_plot, _axis, min, max) => (max - min > 86400 ? 100 : 70),
             values: (_plot, splits) =>
               splits.map((value) =>
-                (latest.current.to - latest.current.from > 86400000
+                (latest.current.data.to - latest.current.data.from > 86400000
                   ? dayAndTime
-                  : timeOfDay
-                ).format(new Date(value * 1000)),
+                  : timeOfDay)(value * 1000),
               ),
           },
           {
@@ -232,9 +269,9 @@ export default function MetricChart({
         ...series.series.map((value) => value.values),
       ]);
       if (chosen.current !== null && series.times.includes(chosen.current))
-        point(plot, chosen.current, { from: data.from, to: data.to });
+        point(plot, chosen.current, { from, to: data.to });
     }, true);
-  }, [series, data.from, data.to, names, empty, unit, height, theme]);
+  }, [series, from, data.to, names, empty, unit, height, theme]);
   if (!data.points.length)
     return (
       <Empty title="No data in this range" icon={<Clock3 size={20} />}>
@@ -267,6 +304,21 @@ export default function MetricChart({
       )}
       <div
         className="chart-visual"
+        onPointerDown={(event) => {
+          const plot = plotRef.current?.over;
+          if (
+            event.pointerType !== "mouse" ||
+            event.button ||
+            !plot?.contains(event.target as Node)
+          )
+            return;
+          dragging.current = true;
+          // A drag that leaves the chart goes on until the button is up.
+          plot.setPointerCapture(event.pointerId);
+        }}
+        onLostPointerCapture={() => {
+          dragging.current = false;
+        }}
         onMouseMove={() => {
           chosen.current = null;
         }}
@@ -280,7 +332,9 @@ export default function MetricChart({
           tabIndex={0}
           aria-label={`${label}. ${data.points.length} points in ${data.resolution / 1000} second buckets. Use Left and Right arrows to inspect values.`}
           aria-describedby={index === null ? undefined : tooltipId}
-          onFocus={() => inspect(0)}
+          onFocus={() => {
+            if (!dragging.current) inspect(0);
+          }}
           onBlur={leave}
           onKeyDown={(event) => {
             if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key))
@@ -318,7 +372,7 @@ export default function MetricChart({
                 : { left: cursor.left + 14 }
             }
           >
-            <time>{utc(series.times[index])}</time>
+            <time>{date(series.times[index] * 1000)}</time>
             {shown.map((reading) => (
               <div key={reading.name}>
                 <SeriesKey index={reading.position} />
@@ -343,8 +397,8 @@ export default function MetricChart({
       <details className="chart-data">
         <summary>View data</summary>
         <p className="chart-footnote">
-          {num(data.resolution / 1000)}s buckets, UTC. Gaps mean nothing was
-          reported
+          {num(data.resolution / 1000)}s buckets, in your local time. Gaps mean
+          nothing was reported
           {field !== "value" ? "; percentiles are bucket estimates" : ""}.
         </p>
         <Table
@@ -356,8 +410,8 @@ export default function MetricChart({
           }
           columns={[
             {
-              title: "UTC time",
-              render: (point) => new Date(point.bucket).toISOString(),
+              title: "Time",
+              render: (point) => date(point.bucket),
             },
             {
               title: "Source",

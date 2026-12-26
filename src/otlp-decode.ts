@@ -19,6 +19,8 @@
 // invalid so its spans can be rejected one by one; only a request whose
 // framing is broken throws OtlpDecodeError (HTTP 400).
 import {
+  redactText,
+  storedValue,
   traceLimitsV2,
   traceSafetyCapsV2,
   truncate,
@@ -40,6 +42,7 @@ export type OtlpWireSpan = Record<string, unknown> | null;
  * itself could not be decoded; then every span of it is rejected.
  */
 export type OtlpScope = {
+  /** Name and version, at most as long as the attributes they become. */
   name?: string;
   version?: string;
   valid: boolean;
@@ -67,10 +70,23 @@ const kindName = (value: number) => spanKinds[value] ?? "invalid";
 const statusName = (value: number) => statusCodes[value] ?? "invalid";
 const maxCount = 4294967295;
 
-/** Collects one attribute map under the v2 limits. */
+/**
+ * A text over `cap`, the most the span schema takes, cut to `length`. Its
+ * secrets are redacted first: one across the cut would lose the part that
+ * identifies it. Any other text is left whole and is redacted, then cut, once:
+ * when the span is stored (normalizeSpanV2).
+ */
+const shorten = (text: string, length: number, cap = length) =>
+  text.length > cap ? truncate(redactText(text), length) : text;
+
+/**
+ * Collects one attribute map under the v2 limits. A string value over
+ * `valueLength` is redacted and cut here; any other is left to the storage step.
+ */
 class AttributeMap {
   readonly entries = new Map<string, AttributeValue>();
   dropped = 0;
+  constructor(readonly valueLength: number = traceSafetyCapsV2.attributeValueLength) {}
   full() {
     return this.entries.size >= traceLimitsV2.attributes;
   }
@@ -91,6 +107,12 @@ class AttributeMap {
   }
 }
 
+/**
+ * A resource's attributes. Its values are cut to their stored length here: the
+ * storage step redacts a resource again for every chunk of its spans.
+ */
+const resourceMap = () => new AttributeMap(traceLimitsV2.attributeValueLength);
+
 /** A decoded AnyValue before it becomes an attribute value. */
 type Plain = string | number | boolean | Plain[] | { [key: string]: Plain };
 const drop: unique symbol = Symbol("drop");
@@ -106,23 +128,39 @@ function doubleValue(value: number): Plain {
   return Number.isFinite(value) ? value : String(value);
 }
 /**
+ * The JSON text of a list. Its strings are redacted and cut first: escaped
+ * quotes hide a credential from redactText, and escapes make a long string up
+ * to six times longer, more than one match of redactText may cover.
+ */
+const jsonText = (value: Plain) =>
+  JSON.stringify(value, (_key, item) =>
+    typeof item === "string"
+      ? truncate(redactText(item), traceLimitsV2.attributeValueLength)
+      : item,
+  );
+/**
  * The v2 attribute value of a decoded AnyValue: primitives and homogeneous
  * primitive arrays as they are; any other array, a key-value list or bytes
- * (already base64) as their JSON text.
+ * (already base64) as their JSON text. A value over `length` is redacted and
+ * cut like normalizeAttributes does, for the same reason as in `shorten`.
  */
-function attributeValue(value: Decoded): AttributeValue | undefined {
+function attributeValue(
+  key: string,
+  value: Decoded,
+  length: number,
+): AttributeValue | undefined {
   if (value === drop) return undefined;
-  const cut = (text: string) => truncate(text, traceLimitsV2.attributeValueLength);
-  if (!Array.isArray(value))
-    return typeof value === "object"
-      ? cut(JSON.stringify(value))
-      : typeof value === "string"
-        ? cut(value)
-        : value;
-  const type = typeof value[0];
-  if (value.length === 0 || (type !== "object" && value.every((item) => typeof item === type)))
-    return (type === "string" ? (value as string[]).map(cut) : value) as AttributeValue;
-  return cut(JSON.stringify(value));
+  const list = Array.isArray(value),
+    type = list ? typeof value[0] : "object";
+  const kept =
+    typeof value !== "object" ||
+    (list && type !== "object" && value.every((item) => typeof item === type))
+      ? (value as AttributeValue)
+      : jsonText(value);
+  const isLong = (item: Plain) => typeof item === "string" && item.length > length;
+  return (Array.isArray(kept) ? kept.some(isLong) : isLong(kept))
+    ? storedValue(key, kept)
+    : kept;
 }
 
 // ---------------------------------------------------------------------------
@@ -160,7 +198,12 @@ function protoAnyValue(r: ProtoReader, depth: number): Decoded {
       case 7: {
         r.expect(wire, 2);
         const { start, end } = r.bytes();
-        value = r.buf.toString("base64", start, end);
+        // No more than is kept: base64 has no secret to find past the cut.
+        value = r.buf.toString(
+          "base64",
+          start,
+          Math.min(end, start + traceLimitsV2.attributeValueLength),
+        );
         break;
       }
       default:
@@ -217,7 +260,7 @@ function protoAttribute(r: ProtoReader, map: AttributeMap) {
     return;
   }
   const { key, value } = protoKeyValue(r, 0);
-  map.add(key, attributeValue(value));
+  map.add(key, attributeValue(key, value, map.valueLength));
 }
 const hex = (r: ProtoReader) => {
   const { start, end } = r.bytes();
@@ -250,7 +293,7 @@ function protoEvent(r: ProtoReader) {
     else r.skip(wire);
   }
   return {
-    name: truncate(name, traceSafetyCapsV2.eventNameLength),
+    name: shorten(name, traceSafetyCapsV2.eventNameLength),
     time: millis(time),
     attributes: attributes.object(),
     droppedAttributesCount: Math.min(maxCount, dropped + attributes.dropped),
@@ -420,14 +463,21 @@ function wireSpan(s: {
     ...(s.parentId ? { parentId: s.parentId } : {}),
     ...(s.traceState ? { traceState: s.traceState } : {}),
     // Over-long names and messages are cut (like attribute values), not rejected.
-    name: truncate(s.name, traceSafetyCapsV2.nameLength),
+    name: shorten(s.name, traceSafetyCapsV2.nameLength),
     kind: kindName(s.kind),
     start: millis(s.start),
     // Exact nanosecond difference; negative (end before start) fails the schema.
     durationMs: Number(s.end - s.start) / 1e6,
     status:
       s.status?.message && code === "error"
-        ? { code, message: truncate(s.status.message, traceLimitsV2.statusMessageLength) }
+        ? {
+            code,
+            message: shorten(
+              s.status.message,
+              traceLimitsV2.statusMessageLength,
+              traceSafetyCapsV2.statusMessageLength,
+            ),
+          }
         : { code },
     attributes: s.attributes.object(),
     events: s.events,
@@ -449,8 +499,9 @@ function protoScopeSpans(r: ProtoReader, scan: OtlpScan, maxSpans: number): Otlp
           const tag = inner.tag();
           if (tag.field === 1 || tag.field === 2) {
             inner.expect(tag.wire, 2);
-            if (tag.field === 1) scope.name = inner.string();
-            else scope.version = inner.string();
+            const text = shorten(inner.string(), traceLimitsV2.attributeValueLength);
+            if (tag.field === 1) scope.name = text;
+            else scope.version = text;
           } else inner.skip(tag.wire); // scope attributes are not stored
         }
       } catch (error) {
@@ -468,7 +519,7 @@ function protoScopeSpans(r: ProtoReader, scan: OtlpScan, maxSpans: number): Otlp
   return scope;
 }
 function protoResourceSpans(r: ProtoReader, scan: OtlpScan, maxSpans: number): OtlpResource {
-  const attributes = new AttributeMap();
+  const attributes = resourceMap();
   const resource: OtlpResource = {
     valid: true,
     attributes: {},
@@ -522,7 +573,9 @@ function scanProtobuf(body: Buffer, maxSpans: number): OtlpScan {
 // ---------------------------------------------------------------------------
 // OTLP JSON: the protobuf JSON mapping with lowerCamelCase keys only, hex
 // trace and span ids, integer enums and int64 as a decimal string or number.
-// Unknown keys are ignored. A value of the wrong JSON type is malformed.
+// Unknown keys are ignored. A null field is an absent one (its default); null
+// has no such meaning as a list element or as the whole request. A value of
+// the wrong JSON type is malformed.
 // ---------------------------------------------------------------------------
 
 type Json = Record<string, unknown>;
@@ -531,40 +584,49 @@ const isObject = (value: unknown): value is Json =>
 function malformed(): never {
   throw new OtlpDecodeError("malformed OTLP JSON");
 }
+const isUnset = (value: unknown) => value === undefined || value === null;
+/** The request or an element of a list. */
+const jsonElement = (value: unknown) => (isObject(value) ? value : malformed());
+/** An object field; the functions below read the other field types. */
 function jsonObject(value: unknown): Json {
-  if (value === undefined) return {};
-  return isObject(value) ? value : malformed();
+  return isUnset(value) ? {} : jsonElement(value);
 }
 function jsonArray(value: unknown): unknown[] {
-  if (value === undefined) return [];
+  if (isUnset(value)) return [];
   return Array.isArray(value) ? value : malformed();
 }
 function jsonString(value: unknown) {
-  if (value === undefined) return "";
+  if (isUnset(value)) return "";
   return typeof value === "string" ? value : malformed();
 }
 function jsonId(value: unknown) {
   // Hex ids are case-insensitive in OTLP JSON.
   return jsonString(value).toLowerCase();
 }
+/** A quoted number ("1.5", "1e3") as the number it stands for. */
+const jsonNumber = (value: unknown) =>
+  typeof value === "string" && /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(value)
+    ? Number(value)
+    : value;
 function jsonInteger(value: unknown) {
-  if (value === undefined) return 0;
-  const number = typeof value === "string" && /^-?\d{1,20}$/.test(value) ? Number(value) : value;
+  if (isUnset(value)) return 0;
+  const number = jsonNumber(value);
   return typeof number === "number" && Number.isSafeInteger(number) ? number : malformed();
 }
 function jsonCount(value: unknown) {
   const number = jsonInteger(value);
   return number < 0 ? malformed() : Math.min(maxCount, number);
 }
-/** An integer of the protobuf JSON mapping (decimal string or number) in [min, max]. */
+/** An integer of the protobuf JSON mapping (string or number) in [min, max]. */
 function jsonInteger64(value: unknown, min: bigint, max: bigint) {
-  if (value === undefined) return 0n;
+  if (isUnset(value)) return 0n;
+  // Plain digits are read exactly, also past 2^53.
+  const exact = typeof value === "string" && /^-?\d{1,20}$/.test(value);
+  const number = exact ? value : jsonNumber(value);
   const integer =
-    typeof value === "string" && /^-?\d{1,20}$/.test(value)
-      ? BigInt(value)
-      : typeof value === "number" && Number.isInteger(value)
-        ? BigInt(value)
-        : malformed();
+    exact || Number.isInteger(number)
+      ? BigInt(number as string | number)
+      : malformed();
   // Out of range is malformed, never wrapped (#168).
   return integer < min || integer > max ? malformed() : integer;
 }
@@ -574,17 +636,17 @@ const jsonInt64 = (value: unknown) =>
 const jsonNanos = (value: unknown) => jsonInteger64(value, 0n, 2n ** 64n - 1n);
 function jsonAnyValue(value: unknown, depth: number): Decoded {
   const v = jsonObject(value);
-  if (v.stringValue !== undefined) return jsonString(v.stringValue);
-  if (v.boolValue !== undefined)
+  if (!isUnset(v.stringValue)) return jsonString(v.stringValue);
+  if (!isUnset(v.boolValue))
     return typeof v.boolValue === "boolean" ? v.boolValue : malformed();
-  if (v.intValue !== undefined) return int64Value(jsonInt64(v.intValue));
-  if (v.doubleValue !== undefined) {
-    const d = v.doubleValue;
+  if (!isUnset(v.intValue)) return int64Value(jsonInt64(v.intValue));
+  if (!isUnset(v.doubleValue)) {
+    const d = jsonNumber(v.doubleValue);
     if (typeof d === "number") return d;
     return ["NaN", "Infinity", "-Infinity"].includes(d as string) ? (d as string) : malformed();
   }
-  if (v.arrayValue !== undefined || v.kvlistValue !== undefined) {
-    const keyed = v.kvlistValue !== undefined;
+  if (!isUnset(v.arrayValue) || !isUnset(v.kvlistValue)) {
+    const keyed = !isUnset(v.kvlistValue);
     const values = jsonArray(jsonObject(keyed ? v.kvlistValue : v.arrayValue).values);
     if (depth >= otlpDecodeLimits.depth || values.length > traceSafetyCapsV2.arrayValues)
       return drop;
@@ -592,19 +654,19 @@ function jsonAnyValue(value: unknown, depth: number): Decoded {
       entries: [string, Plain][] = [];
     for (const item of values) {
       if (keyed) {
-        const kv = jsonObject(item);
+        const kv = jsonElement(item);
         const inner = jsonAnyValue(kv.value, depth + 1);
         if (inner === drop) return drop;
         entries.push([jsonString(kv.key), inner]);
       } else {
-        const inner = jsonAnyValue(item, depth + 1);
+        const inner = jsonAnyValue(jsonElement(item), depth + 1);
         if (inner === drop) return drop;
         items.push(inner);
       }
     }
     return keyed ? Object.fromEntries(entries) : items;
   }
-  if (v.bytesValue !== undefined) {
+  if (!isUnset(v.bytesValue)) {
     const text = jsonString(v.bytesValue);
     return /^[A-Za-z0-9+/_-]*={0,2}$/.test(text) ? text : malformed();
   }
@@ -616,12 +678,13 @@ function jsonAttributes(value: unknown, map: AttributeMap) {
       map.dropped++;
       continue;
     }
-    const kv = jsonObject(item);
-    map.add(jsonString(kv.key), attributeValue(jsonAnyValue(kv.value, 0)));
+    const kv = jsonElement(item);
+    const key = jsonString(kv.key);
+    map.add(key, attributeValue(key, jsonAnyValue(kv.value, 0), map.valueLength));
   }
 }
 function jsonSpan(value: unknown): Record<string, unknown> {
-  const s = jsonObject(value);
+  const s = jsonElement(value);
   const attributes = new AttributeMap();
   jsonAttributes(s.attributes, attributes);
   const events: unknown[] = [],
@@ -629,18 +692,18 @@ function jsonSpan(value: unknown): Record<string, unknown> {
   const allEvents = jsonArray(s.events),
     allLinks = jsonArray(s.links);
   for (const item of allEvents.slice(0, traceLimitsV2.events)) {
-    const e = jsonObject(item);
+    const e = jsonElement(item);
     const map = new AttributeMap();
     jsonAttributes(e.attributes, map);
     events.push({
-      name: truncate(jsonString(e.name), traceSafetyCapsV2.eventNameLength),
+      name: shorten(jsonString(e.name), traceSafetyCapsV2.eventNameLength),
       time: millis(jsonNanos(e.timeUnixNano)),
       attributes: map.object(),
       droppedAttributesCount: Math.min(maxCount, jsonCount(e.droppedAttributesCount) + map.dropped),
     });
   }
   for (const item of allLinks.slice(0, traceLimitsV2.links)) {
-    const l = jsonObject(item);
+    const l = jsonElement(item);
     const map = new AttributeMap();
     jsonAttributes(l.attributes, map);
     const traceState = jsonString(l.traceState);
@@ -652,7 +715,7 @@ function jsonSpan(value: unknown): Record<string, unknown> {
       droppedAttributesCount: Math.min(maxCount, jsonCount(l.droppedAttributesCount) + map.dropped),
     });
   }
-  const status = s.status === undefined ? undefined : jsonObject(s.status);
+  const status = isUnset(s.status) ? undefined : jsonObject(s.status);
   return wireSpan({
     traceId: jsonId(s.traceId),
     spanId: jsonId(s.spanId),
@@ -682,8 +745,8 @@ function scanJson(body: Buffer, maxSpans: number): OtlpScan {
     throw new OtlpDecodeError("invalid JSON");
   }
   const scan: OtlpScan = { encoding: "json", resources: [], spans: 0, excess: 0 };
-  for (const item of jsonArray(jsonObject(root).resourceSpans)) {
-    const rs = jsonObject(item);
+  for (const item of jsonArray(jsonElement(root).resourceSpans)) {
+    const rs = jsonElement(item);
     const resource: OtlpResource = {
       valid: true,
       attributes: {},
@@ -692,7 +755,7 @@ function scanJson(body: Buffer, maxSpans: number): OtlpScan {
     };
     try {
       const r = jsonObject(rs.resource);
-      const map = new AttributeMap();
+      const map = resourceMap();
       jsonAttributes(r.attributes, map);
       resource.attributes = map.object();
       resource.droppedAttributesCount = Math.min(
@@ -704,7 +767,7 @@ function scanJson(body: Buffer, maxSpans: number): OtlpScan {
       resource.valid = false;
     }
     for (const scopeItem of jsonArray(rs.scopeSpans)) {
-      const ss = jsonObject(scopeItem);
+      const ss = jsonElement(scopeItem);
       const spans = jsonArray(ss.spans);
       const kept = Math.max(0, Math.min(spans.length, maxSpans - scan.spans));
       scan.spans += spans.length;
@@ -713,8 +776,8 @@ function scanJson(body: Buffer, maxSpans: number): OtlpScan {
       const scope: OtlpScope = { valid: true, spans: spans.slice(0, kept) };
       try {
         const sc = jsonObject(ss.scope);
-        scope.name = jsonString(sc.name);
-        scope.version = jsonString(sc.version);
+        scope.name = shorten(jsonString(sc.name), traceLimitsV2.attributeValueLength);
+        scope.version = shorten(jsonString(sc.version), traceLimitsV2.attributeValueLength);
       } catch (error) {
         if (!(error instanceof OtlpDecodeError)) throw error;
         scope.valid = false;

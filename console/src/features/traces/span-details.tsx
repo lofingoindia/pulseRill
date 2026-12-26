@@ -254,7 +254,7 @@ export default function SpanDetails({
                         <>
                           Linked from trace{" "}
                           <span className="mono">
-                            {link.traceId.slice(0, 12)}…
+                            …{link.traceId.slice(-12)}
                           </span>
                           {" · "}
                           <Link

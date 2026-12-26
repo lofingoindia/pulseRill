@@ -7,6 +7,7 @@ import { fixture } from "./fixture.js";
 test("collector-wide Retry-After is honored and quick outage failures cannot consume every retry before one export interval", async (t) => {
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
+  t.mock.method(performance, "now", () => now);
   t.mock.method(Math, "random", () => 0);
   for (const retryAfter of [undefined, "60"]) {
     const bodies: string[] = [];
@@ -129,6 +130,7 @@ test("an older collector's trace quota 429 cannot block independent metrics or h
   t.mock.method(Math, "random", () => 0);
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
+  t.mock.method(performance, "now", () => now);
   const f = fixture({ HM_REQUESTS_PER_MINUTE: "1000" });
   let monitor: Awaited<ReturnType<typeof createMonitor>> | undefined;
   let client: MonitorClient | undefined;
@@ -236,6 +238,7 @@ test("an older collector's v2 span quota 429 holds only trace packets and retrie
   t.mock.method(Math, "random", () => 0);
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
+  t.mock.method(performance, "now", () => now);
   const f = fixture({
     HM_MAX_SPANS_PER_SECOND: "100",
     HM_REQUESTS_PER_MINUTE: "1000",

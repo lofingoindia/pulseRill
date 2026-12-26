@@ -1,6 +1,7 @@
 import { Field } from "../../components/form";
 import { Select } from "../../components/select";
 import { lazy, Suspense, useState } from "react";
+import { Link } from "react-router-dom";
 import { ChartNoAxesCombined } from "lucide-react";
 import { useScope, useResource } from "../../hooks/data";
 import type {
@@ -17,13 +18,19 @@ import {
   Table,
   Skeleton,
   Empty,
+  Notice,
 } from "../../components/ui";
 import {
+  change,
   counterTotal,
+  coverage,
   histogramSummary,
   num,
   kindFor,
+  perMinute,
+  period,
 } from "../../lib/metrics";
+import { queryWith } from "../../lib/navigation";
 import { EvidenceNote } from "../../components/workspace";
 import "../../styles/pages/performance.css";
 import { Tooltip } from "../../components/tooltip";
@@ -38,27 +45,30 @@ const labelKeys = [
 ] as const;
 type Field = "p50" | "p95" | "p99";
 type Sort = "volume" | Field;
-// Signed percentage change, or null when either side is missing.
-function change(current: number | null, prior: number | null) {
-  if (current == null || prior == null || prior === 0) return null;
-  return ((current - prior) / prior) * 100;
-}
+// A rise in one of these is worse; in any other counter it is only more volume.
+const countsFailures = /(errors|timeouts|failures|failed)$/;
+// What the SDK calls requests without a route and routes past its limit. It
+// does so on metrics only, so no trace can be found by these.
+const sharedRoutes = ["unmatched", "other"];
+/** A change; `neutral` when neither direction is better, as for a volume. */
 function Delta({
   value,
-  higherIsWorse = true,
+  compared,
+  neutral,
 }: {
-  value: number | null;
-  higherIsWorse?: boolean;
+  value: number;
+  compared: string;
+  neutral: boolean;
 }) {
-  if (value == null) return null;
-  const worse = higherIsWorse ? value > 0 : value < 0;
-  const flat = Math.abs(value) < 1;
+  const flat = neutral || Math.abs(value) < 1;
   return (
     <Tooltip
       focusable
-      content="Compared with the previous interval of the same length"
+      content={`The period ${compared} against the same length of time before it`}
     >
-      <span className={`delta ${flat ? "flat" : worse ? "worse" : "better"}`}>
+      <span
+        className={`delta ${flat ? "flat" : value > 0 ? "worse" : "better"}`}
+      >
         {value > 0 ? "+" : ""}
         {num(value, "%")} vs previous
       </span>
@@ -104,11 +114,13 @@ export default function PerformancePage() {
     gauge = kind === "gauge",
     hist = kind === "histogram",
     suffix = unit ? ` ${unit}` : "",
+    comparing = params.get("compare") === "previous",
     main = useResource<Metrics>("metrics", {
       ...labelFilter,
       metric,
       aggregate: gauge ? undefined : "1",
       limit: 250,
+      compare: comparing ? "previous" : undefined,
     }),
     route = useResource<Metrics>(
       "metrics",
@@ -130,11 +142,12 @@ export default function PerformancePage() {
   const boundaries = definition?.bucketProfile
     ? bucketProfiles[definition.bucketProfile as keyof typeof bucketProfiles]
     : undefined;
-  const summary = histogramSummary(main.value?.data.points ?? [], boundaries),
+  const summary = histogramSummary(main.value?.data.total, boundaries),
     requests = counterTotal(volume.value?.data),
+    covered = coverage(volume.value?.data),
     failures = counterTotal(errors.value?.data);
-  const rangeMinutes = (Number(query.to) - Number(query.from)) / 60000;
-  const comparing = params.get("compare") === "previous";
+  // Where the figures of the selected range begin.
+  const start = Math.floor(Number(query.from) / 60000) * 60000;
   const previous = useResource<Metrics>(
     "metrics",
     {
@@ -142,33 +155,31 @@ export default function PerformancePage() {
       metric,
       aggregate: gauge ? undefined : "1",
       limit: 250,
-      from: Math.max(
-        0,
-        Number(query.from) - (Number(query.to) - Number(query.from)),
-      ),
-      to: Number(query.from),
+      from: Math.max(0, start - (Number(query.to) - Number(query.from))),
+      to: start,
     },
     comparing,
   );
-  const priorSummary = histogramSummary(
-    previous.value?.data.points ?? [],
-    boundaries,
-  );
-  const mainTotal = counterTotal(main.value?.data),
-    priorTotal = counterTotal(previous.value?.data);
-  const mainDelta = comparing
-    ? hist
-      ? change(summary[field], priorSummary[field])
-      : gauge
-        ? null
-        : change(mainTotal, priorTotal)
-    : null;
+  const priorSummary = histogramSummary(previous.value?.data.total, boundaries),
+    priorCovered = coverage(previous.value?.data);
+  const comparison = main.value?.data.comparison,
+    changed = change(comparison, (total) =>
+      hist ? histogramSummary(total, boundaries)[field] : total.value,
+    ),
+    delta = comparison && changed != null && (
+      <Delta
+        value={changed}
+        compared={period(comparison.current)}
+        neutral={!hist && !countsFailures.test(metric)}
+      />
+    );
   const activeFilters = Object.keys(labelFilter).length;
   const sortValue = (point: MetricPoint) =>
     sort === "volume" ? (hist ? point.count : point.value) : point[sort];
   const routes = [...(route.value?.data.points ?? [])].sort(
     (a, b) => (sortValue(b) ?? -1) - (sortValue(a) ?? -1),
   );
+  const total = route.value?.data.routes ?? 0;
   const maxVolume = Math.max(
     1,
     ...routes.map((value) => (hist ? value.count : value.value)),
@@ -177,7 +188,7 @@ export default function PerformancePage() {
     <div className="workspace-page performance-page">
       <PageHeading
         title="Performance"
-        description="Latency, throughput and errors across routes and operations."
+        description="Latency, throughput and errors across services and routes."
       />
       <div className="performance-toolbar">
         <label className="inline-field">
@@ -271,15 +282,13 @@ export default function PerformancePage() {
         <div>
           <span>Requests</span>
           <strong>{num(requests)}</strong>
-          <small>In the selected range</small>
+          <small>
+            {covered ? `Recorded ${covered}` : "In the selected range"}
+          </small>
         </div>
         <div>
           <span>Throughput</span>
-          <strong>
-            {requests == null || rangeMinutes <= 0
-              ? "—"
-              : num(requests / rangeMinutes, " /min")}
-          </strong>
+          <strong>{num(perMinute(volume.value?.data), " /min")}</strong>
           <small>Average over the range</small>
         </div>
         <div>
@@ -299,15 +308,9 @@ export default function PerformancePage() {
           <span>{hist ? `${metric} ${field}` : "Latency p95"}</span>
           <strong>{hist ? num(summary[field], suffix) : "—"}</strong>
           <small>
-            {hist ? (
-              comparing ? (
-                <Delta value={mainDelta} />
-              ) : (
-                `${num(summary.count)} samples`
-              )
-            ) : (
-              "Choose a duration metric"
-            )}
+            {hist
+              ? delta || `${num(summary.count)} samples`
+              : "Choose a duration metric"}
           </small>
         </div>
       </section>
@@ -320,7 +323,7 @@ export default function PerformancePage() {
           }
           aside={
             <span className="panel-aside">
-              {comparing && !hist && <Delta value={mainDelta} />}
+              {!hist && delta}
               <span className="tag">{kind}</span>
             </span>
           }
@@ -350,6 +353,7 @@ export default function PerformancePage() {
                       : gauge
                         ? "Gauges are shown per instance and never summed."
                         : `${num(counterTotal(previous.value.data), suffix)} in total`}
+                    {priorCovered && `, recorded ${priorCovered}`}
                   </p>
                   <Suspense fallback={<Skeleton />}>
                     <Chart
@@ -376,7 +380,7 @@ export default function PerformancePage() {
       </div>
       {!gauge && (
         <Panel
-          title={hist ? "Routes and operations" : "Breakdown"}
+          title="Services and routes"
           aside={
             routes.length > 1 && (
               <label className="inline-field">
@@ -396,6 +400,12 @@ export default function PerformancePage() {
           }
         >
           <DataState state={route}>
+            {total > routes.length && (
+              <Notice>
+                Top {routes.length} of {num(total)} by volume.
+                {!service && " Choose a service to see the rest of its routes."}
+              </Notice>
+            )}
             {routes.length ? (
               <Table
                 caption="Route comparison"
@@ -405,18 +415,35 @@ export default function PerformancePage() {
                 }
                 columns={[
                   {
-                    title: "Route / operation",
-                    render: (value) => (
-                      <span className="route-name">
-                        <strong className="mono">
-                          {value.labels.method ? `${value.labels.method} ` : ""}
-                          {value.labels.route ??
-                            value.labels.operation ??
-                            "All labels"}
-                        </strong>
-                        <small>{value.service}</small>
-                      </span>
-                    ),
+                    title: "Route",
+                    render: (value) => {
+                      const name = (
+                        <span className="route-name">
+                          <strong className="mono">
+                            {value.labels.method
+                              ? `${value.labels.method} `
+                              : ""}
+                            {value.labels.route ||
+                              value.labels.operation ||
+                              "No route"}
+                          </strong>
+                          <small>{value.service}</small>
+                        </span>
+                      );
+                      return value.labels.route &&
+                        !sharedRoutes.includes(value.labels.route) ? (
+                        <Tooltip content="Traces of this route">
+                          <Link
+                            className="route-link"
+                            to={`/traces?${queryWith(params, { service: value.service!, route: value.labels.route })}`}
+                          >
+                            {name}
+                          </Link>
+                        </Tooltip>
+                      ) : (
+                        name
+                      );
+                    },
                   },
                   {
                     title: "Volume",
@@ -477,7 +504,7 @@ export default function PerformancePage() {
           {gauge
             ? "Gauges are shown per instance and label and are never summed."
             : "Percentiles are estimated from histogram buckets merged across every contributing instance; they are never averaged and may include overflow."}{" "}
-          Throughput is the reported count divided by the selected range, so
+          Throughput is the reported count divided by the time it covers, so
           periods with no reports lower it. Empty intervals and unsampled traces
           do not prove zero traffic, and retention can limit how far back data
           goes.

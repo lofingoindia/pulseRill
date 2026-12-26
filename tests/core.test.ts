@@ -108,6 +108,56 @@ test("deployment safety settings fail closed", () => {
   assert.throws(() => configuration({ HM_MAX_APPS: "1.5" }));
   assert.throws(() => configuration({ HM_ACTOR_KEY: "short" }));
 });
+test("the soft budget stays inside the database file's limit; the shipped budgets already do", () => {
+  const budgets = (soft: string, hard: string) => {
+    const { softBytes, softLimited } = configuration({
+      HM_STORAGE_SOFT_MB: soft,
+      HM_STORAGE_HARD_MB: hard,
+    });
+    return [softBytes / 1048576, softLimited];
+  };
+  assert.deepEqual(budgets("700", "1000"), [700, false]);
+  assert.deepEqual(budgets("701", "1000"), [700, true]);
+  assert.deepEqual(budgets("999", "1000"), [700, true]);
+  assert.equal(configuration({}).softLimited, false);
+  // .env.example equals the defaults (above); the Docker deployment has its own.
+  for (const file of ["deploy/.env.example", "deploy/compose.yaml"]) {
+    const text = readFileSync(file, "utf8");
+    const value = (name: string) =>
+      new RegExp(`PULSERILL_STORAGE_${name}_MB(?:=|:-)(\\d+)`).exec(text)![1];
+    assert.deepEqual(
+      budgets(value("SOFT"), value("HARD")),
+      [Number(value("SOFT")), false],
+      file,
+    );
+  }
+});
+test("a filling database reaches soft pressure, and still takes heartbeats, before it is full", () => {
+  const f = fixture({ HM_STORAGE_SOFT_MB: "15", HM_STORAGE_HARD_MB: "16" });
+  try {
+    f.store.db.exec("CREATE TABLE filling(data BLOB)");
+    const fill = f.store.db.prepare(
+      "INSERT INTO filling VALUES(zeroblob(262144))",
+    );
+    while (f.store.storage().pressure === "normal") fill.run();
+    const now = Date.now();
+    f.store.ingestHeartbeat(
+      {
+        ...metricBatch(),
+        start: now,
+        end: now,
+        status: "Healthy",
+        reason: "connected",
+        capabilities: [],
+        dependencies: [],
+      },
+      f.store.authenticate("Bearer " + f.ingest.token),
+      now,
+    );
+  } finally {
+    f.destroy();
+  }
+});
 test("HM_MAX_SSE_CLIENTS leaves the Console at least one live stream", () => {
   // The Console reserves at least one slot for direct readers, so a single
   // slot would leave it none: refused with a clear error instead.
@@ -140,6 +190,7 @@ test("empty settings are unset and numbers must be plain decimals", () => {
     HM_HOST: "",
     HM_TRUSTED_PROXIES: "",
     HM_ACTOR_KEY: "",
+    HM_ALERT_FORMAT: "",
     HM_ALERT_URL: "",
     HM_ALERT_IPS: "",
     HM_ALERT_TOKEN: "",
@@ -148,6 +199,7 @@ test("empty settings are unset and numbers must be plain decimals", () => {
   assert.equal(blank.host, "127.0.0.1");
   assert.deepEqual(blank.trustedProxies, []);
   assert.equal(blank.actorKey, undefined);
+  assert.equal(blank.alertFormat, "pulserill");
   assert.equal(blank.alertUrl, undefined);
   assert.deepEqual(blank.alertIps, []);
   // Entries are trimmed like HM_TRUSTED_PROXIES (#172).

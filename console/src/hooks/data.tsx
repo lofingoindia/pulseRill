@@ -150,8 +150,8 @@ export function ScopeProvider({ children }: { children: ReactNode }) {
       // server closes every stream after <=295 s) then reconnects quietly.
       healthy = false,
       sequence: number | undefined,
-      // The first change after a quiet period refreshes promptly.
-      reconciled = 0;
+      // When the stream last reported a change.
+      changedAt = 0;
     const disconnected = () => {
       clearTimeout(grace);
       grace = undefined;
@@ -179,15 +179,19 @@ export function ScopeProvider({ children }: { children: ReactNode }) {
         const changed =
           data.sequence === undefined || data.sequence !== sequence;
         sequence = data.sequence;
-        if (!changed || invalidation) return;
-        // Coalesce bursts of changes into at most one refresh per interval.
+        if (!changed) return;
+        changedAt = Date.now();
+        if (invalidation) return;
+        // Coalesce bursts of changes into at most one refresh per interval. The
+        // page's own first reads count as one, so they are not repeated at once;
+        // the first change after a quiet period refreshes promptly.
         invalidation = setTimeout(
           () => {
             invalidation = undefined;
-            reconciled = Date.now();
-            invalidate();
+            // The Refresh control may have read everything since.
+            if (changedAt >= lastWave.current) invalidate();
           },
-          Math.max(750, STREAM_REFRESH_MS - (Date.now() - reconciled)),
+          Math.max(750, STREAM_REFRESH_MS - (Date.now() - lastWave.current)),
         );
       };
       for (const event of ["snapshot", "change", "heartbeat"])

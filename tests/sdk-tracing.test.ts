@@ -33,9 +33,10 @@ import {
   parseTracestate,
   sampledByRatio,
   TraceTrust,
+  type ExportErrorEvent,
   type MonitorOptions,
 } from "../sdk/index.js";
-import { traceStorage } from "../sdk/trace.js";
+import { traceId, traceStorage } from "../sdk/trace.js";
 import {
   rabbitmqConsumer,
   rabbitmqPublisher,
@@ -151,6 +152,31 @@ test("ratio sampling is the OTel threshold on the trace id's 56 low bits and is 
   }
   for (const trace of ids.slice(0, 20000))
     if (sampledByRatio(trace, 0.1)) assert.equal(sampledByRatio(trace, 0.2), true);
+});
+
+test("trace ids start with their second, and ratio sampling stays unbiased within one second", (t) => {
+  let now = 0;
+  t.mock.method(Date, "now", () => now);
+  for (const [at, prefix] of [
+    [0, "00000000"],
+    [1_800_000_000_999, "6b49d200"],
+    [2 ** 32 * 1000 + 5000, "00000005"], // Past 2106 it wraps and stays 32 characters.
+  ] as const) {
+    now = at;
+    const id = traceId();
+    assert.match(id, /^[0-9a-f]{32}$/);
+    assert.equal(id.slice(0, 8), prefix);
+    // The 12 random bytes are never all zero, so neither is the id.
+    assert.notEqual(id.slice(8), "0".repeat(24));
+  }
+  now = 1_800_000_000_000;
+  const ids = Array.from({ length: 100000 }, traceId);
+  assert.equal(new Set(ids).size, ids.length);
+  // Bounds are above six standard deviations.
+  for (const p of [0.01, 0.1, 0.5]) {
+    const share = ids.filter((trace) => sampledByRatio(trace, p)).length / ids.length;
+    assert.ok(Math.abs(share - p) < 0.01, `p=${p} share=${share}`);
+  }
 });
 
 test("traceparent, tracestate and baggage parsing follow W3C", () => {
@@ -1388,4 +1414,77 @@ test("maxTracesPerSecond is validated with a clear error", () => {
     );
   for (const value of [1, 1000000, Infinity])
     void capture("api", { maxTracesPerSecond: value }).client.shutdown();
+});
+
+test("a span keeps any non-empty name, cut at 512 characters", async () => {
+  const { client, spans } = capture("api");
+  const names = ["load user", "GET /users/:id", "SELECT shop.orders", "\u00fcn\u00efcode \u2713", "x".repeat(600)];
+  try {
+    for (const name of names) {
+      await client.span(name, "internal", async () => {});
+      client.spanSync(name, "internal", () => {});
+      await client.span("parent", "server", async () => client.beginOperation(name, "db")("success"));
+    }
+    await client.flush();
+    const stored = names.map((name) => name.slice(0, 512));
+    const named = (kind: string) => spans.filter((span) => span.kind === kind).map((span) => span.name);
+    assert.deepEqual(named("internal"), stored.flatMap((name) => [name, name]));
+    assert.deepEqual(named("client"), stored);
+  } finally {
+    await client.shutdown();
+  }
+});
+
+test("a span without a name or with an unknown kind runs its work, is counted and reported once", async (t) => {
+  const events: ExportErrorEvent[] = [];
+  const warnings: unknown[] = [];
+  t.mock.method(process, "emitWarning", (message: string, options: { code: string }) =>
+    warnings.push([options.code, message]),
+  );
+  const heard = capture("api", { onError: (event) => void events.push(event) });
+  const quiet = capture("api");
+  try {
+    for (const { client, spans } of [heard, quiet]) {
+      assert.equal(await client.span("", "internal", async () => 1), 1);
+      assert.equal(await client.span(undefined as never, "internal", async () => 2), 2);
+      assert.equal(await client.span("load", "INTERNAL" as never, async () => 3), 3);
+      assert.equal(client.spanSync("", "internal", () => 4), 4);
+      await client.flush();
+      assert.deepEqual(spans, []);
+      assert.equal(client.stats().droppedSpans.invalid, 4);
+      assert.equal(client.stats().dropped, 4);
+    }
+    assert.deepEqual(events.map(({ kind, code }) => [kind, code]), [["rejected", "span_refused"]]);
+    assert.deepEqual(warnings, [["PULSERILL_SDK_SPAN", events[0].message]]);
+  } finally {
+    await heard.client.shutdown();
+    await quiet.client.shutdown();
+  }
+});
+
+test("past 10000 trace ids the oldest is forgotten first, without searching the map again", async (t) => {
+  const { client } = capture("api", { maxSpansPerTrace: 1 });
+  const record = (trace: string) =>
+    client.span("step", "server", async () => {}, { incoming: `00-${trace}-${"b".repeat(16)}-01` });
+  const trace = (index: number) => "a".repeat(20) + index.toString(16).padStart(12, "0");
+  const overBudget = async (index: number) => {
+    const before = client.stats().traceBudgetDropped;
+    await record(trace(index));
+    return client.stats().traceBudgetDropped > before;
+  };
+  try {
+    const iterators = t.mock.method(Map.prototype, "keys");
+    // The 10000 most recent ids are 1 to 10000, whatever earlier tests left.
+    for (let index = 0; index <= 10000; index++) await record(trace(index));
+    assert.equal(iterators.mock.callCount(), 0);
+    iterators.mock.restore();
+    assert.equal(await overBudget(1), true);
+    assert.equal(await overBudget(10000), true);
+    assert.equal(await overBudget(0), false);
+    // Its return evicted the oldest one left.
+    assert.equal(await overBudget(1), false);
+    assert.equal(await overBudget(3), true);
+  } finally {
+    await client.shutdown();
+  }
 });

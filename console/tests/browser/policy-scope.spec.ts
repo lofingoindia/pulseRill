@@ -127,3 +127,40 @@ test("environment policy editor blocks a draft after a concurrent revision chang
   );
   expect(monitor.store.policy(scope).revision).toBe(before.revision + 1);
 });
+
+test("without a receiver, Settings and the incident page say that no alert is sent", async ({
+  page,
+  monitor,
+}) => {
+  register(monitor, { service: "api", type: "api" });
+  const { store } = monitor;
+  const now = Date.now();
+  const incident = Number(
+    store.run(
+      "INSERT INTO incidents(app,environment,service,status,reason,opened,updated) VALUES('restaurant','production','api','Down','probe_failed',?,?)",
+      now,
+      now,
+    ).lastInsertRowid,
+  );
+  store.run(
+    "INSERT INTO alerts(incident,event,due) VALUES(?,'opened',?)",
+    incident,
+    now,
+  );
+  await signIn(page);
+  await page.goto("/settings?app=restaurant&environment=production");
+  const setting = page
+    .locator(".policy-list > div")
+    .filter({ hasText: "External alerts" });
+  await expect(setting.locator("strong")).toHaveText("No receiver");
+  await expect(setting).toContainText("incidents appear only in this Console");
+  await page.goto(
+    `/incidents/${incident}?app=restaurant&environment=production`,
+  );
+  await expect(
+    page.getByText("No alert receiver is configured."),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("cell", { name: "Not sent: no receiver" }),
+  ).toBeVisible();
+});

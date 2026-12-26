@@ -1,9 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import Database from "better-sqlite3";
 import { fixture } from "./fixture.js";
 import { createMonitor } from "../src/server.js";
-import type { Credential } from "../src/store.js";
+import { preMigrationDirectory } from "../src/pre-migration.js";
+import type { Credential, Store } from "../src/store.js";
 import type { Metric, Scope } from "../src/protocol.js";
 import { buckets } from "../sdk/metrics.js";
 
@@ -319,11 +323,152 @@ test("scheduled receipt expiry keeps up with 1200 admitted batches per minute", 
     );
     assert.equal(
       f.store.one<{ n: number }>("SELECT COUNT(*) AS n FROM observations")!.n,
-      1200,
-      "receipt expiry must not erase retained observations",
+      sources.length,
+      "receipt expiry must not erase the newest heartbeat of an instance",
     );
   } finally {
     await monitor?.close();
+    f.destroy();
+  }
+});
+
+/** Any committed change, as ingest makes. */
+const write = (store: Store) =>
+  store.run("INSERT INTO metadata VALUES('test',1) ON CONFLICT(key) DO UPDATE SET value=value+1");
+
+test("maintenance and its checkpoints keep their pace after the clock was turned back", async (t) => {
+  let wall = Date.now();
+  t.mock.method(Date, "now", () => wall);
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const f = fixture();
+  const cleanup = t.mock.method(f.store, "cleanup"),
+    checkpoint = t.mock.method(f.store, "checkpoint");
+  let monitor: Awaited<ReturnType<typeof createMonitor>> | undefined;
+  /** Passes, one every 1.1 s, and checkpoints during eleven busy seconds. */
+  const run = () => {
+    const before = [cleanup.mock.callCount(), checkpoint.mock.callCount()];
+    for (let elapsed = 0; elapsed < 11000; elapsed += 100) {
+      wall += 100;
+      write(f.store);
+      t.mock.timers.tick(100);
+    }
+    return [
+      cleanup.mock.callCount() - before[0],
+      checkpoint.mock.callCount() - before[1],
+    ];
+  };
+  try {
+    monitor = await createMonitor({
+      store: f.store,
+      config: f.config,
+      logger: false,
+    });
+    assert.deepEqual(run(), [10, 10]);
+    wall -= 3600000;
+    assert.deepEqual(run(), [10, 10]);
+  } finally {
+    await monitor?.close();
+    f.destroy();
+  }
+});
+
+test("an idle collector makes one maintenance pass in ten seconds, until something is written or storage is under pressure", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const f = fixture();
+  const cleanup = t.mock.method(f.store, "cleanup"),
+    use = f.store.storage.bind(f.store);
+  let pressure: ReturnType<typeof use>["pressure"] = "normal";
+  t.mock.method(f.store, "storage", () => ({ ...use(), pressure }));
+  let monitor: Awaited<ReturnType<typeof createMonitor>> | undefined;
+  /** Passes during `seconds`. */
+  const passes = (seconds: number) => {
+    const before = cleanup.mock.callCount();
+    for (let tick = 0; tick < seconds * 10; tick++) t.mock.timers.tick(100);
+    return cleanup.mock.callCount() - before;
+  };
+  try {
+    monitor = await createMonitor({ store: f.store, config: f.config, logger: false });
+    // Past the start and one health evaluation, which writes every 15 s.
+    passes(16);
+    assert.equal(passes(9.9), 1);
+    write(f.store);
+    assert.equal(passes(1.1), 1, "a write is followed by the next regular pass");
+    pressure = "soft";
+    passes(10);
+    assert.equal(passes(11), 10, "no pass is skipped under pressure");
+  } finally {
+    await monitor?.close();
+    f.destroy();
+  }
+});
+
+test("under pressure free pages return to the disk within a few passes, and slowly on a slow disk or while a reader holds the WAL", (t) => {
+  const f = fixture();
+  const reader = new Database(f.store.filename, { readonly: true });
+  try {
+    let clock = 0,
+      passMs = 0;
+    t.mock.method(performance, "now", () => clock);
+    const free = () => f.store.db.pragma("freelist_count", { simple: true }) as number,
+      size = () => f.store.db.pragma("page_count", { simple: true }) as number,
+      /** The pages each of the next passes returns. */
+      returned = (passes: number) =>
+        Array.from({ length: passes }, () => {
+          const before = free();
+          assert.equal(f.store.cleanup().pending, true);
+          return before - free();
+        });
+    f.store.db.exec(
+      "CREATE TABLE filler(content); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2000) INSERT INTO filler SELECT zeroblob(4000) FROM n; DROP TABLE filler",
+    );
+    assert.ok(free() >= 2000);
+    const use = f.store.storage.bind(f.store);
+    assert.equal(f.store.cleanup().pending, false, "without pressure they stay for reuse");
+    t.mock.method(f.store, "storage", () => {
+      clock += passMs;
+      return { ...use(), pressure: "soft" as const };
+    });
+    reader.exec("BEGIN");
+    reader.prepare("SELECT 1 FROM metadata").get();
+    write(f.store);
+    const before = free();
+    f.store.cleanup();
+    assert.equal(before - free(), 16);
+    reader.exec("ROLLBACK");
+    const pages = size();
+    assert.deepEqual(returned(5), [32, 64, 128, 256, 256]);
+    passMs = 250;
+    assert.deepEqual(returned(6), [256, 128, 64, 32, 16, 16]);
+    passMs = 0;
+    let passes = 1;
+    while (f.store.cleanup().pending) passes++;
+    assert.equal(free(), 0);
+    assert.ok(size() < pages - 1950, `${pages} to ${size()} pages`);
+    assert.ok(passes <= 7, String(passes));
+  } finally {
+    reader.close();
+    f.destroy();
+  }
+});
+
+test("page reclamation and the expiry of the upgrade copy do not wait for the old time to return", (t) => {
+  const f = fixture();
+  try {
+    const now = Date.now(),
+      pragma = t.mock.method(f.store.db, "pragma");
+    f.store.cleanup(now);
+    const directory = join(f.directory, preMigrationDirectory),
+      copy = join(directory, "schema-14-to-15.sqlite");
+    mkdirSync(directory);
+    writeFileSync(copy, "");
+    utimesSync(copy, 0, 0);
+    pragma.mock.resetCalls();
+    f.store.cleanup(now - 3600000);
+    assert.ok(!existsSync(copy));
+    assert.ok(
+      pragma.mock.calls.some((call) => call.arguments[0] === "freelist_count"),
+    );
+  } finally {
     f.destroy();
   }
 });

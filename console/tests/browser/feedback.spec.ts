@@ -290,6 +290,8 @@ test("a success that names someone leaves with the session", async ({
   await createUser(monitor.store, "second", testPassword, "Viewer", [
     { app: "restaurant", environment: "production" },
   ]);
+  // From a page of their own: the sign-in returns to the page it interrupted.
+  await page.goto("/overview");
   await signIn(page, "second");
   await page.goto("/account?app=restaurant&environment=production");
   await page.getByRole("button", { name: "Sign out", exact: true }).click();

@@ -12,6 +12,8 @@ import { useToast } from "../../components/toast";
 type AuthState = {
   session: AuthSession | null;
   loading: boolean;
+  /** The session ended with the Sign out button, not by expiring. */
+  signedOut: boolean;
   setSession: (session: AuthSession | null) => void;
   refresh: () => Promise<void>;
   mutate: <T>(path: string, body: unknown, method?: string) => Promise<T>;
@@ -20,7 +22,8 @@ type AuthState = {
 const AuthContext = createContext<AuthState | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<AuthSession | null>(null),
-    [loading, setLoading] = useState(true);
+    [loading, setLoading] = useState(true),
+    [signedOut, setSignedOut] = useState(false);
   const { endSession } = useToast(),
     user = session?.user.id;
   useEffect(() => (user ? endSession : undefined), [user, endSession]);
@@ -33,7 +36,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
   useEffect(() => {
     void refresh();
-    const expire = () => setSession(null);
+    const expire = () => {
+      setSignedOut(false);
+      setSession(null);
+    };
     window.addEventListener("pulserill:session-expired", expire);
     return () =>
       window.removeEventListener("pulserill:session-expired", expire);
@@ -69,11 +75,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [session?.verified, session?.csrf]);
   const logout = async () => {
     await mutate("/console/auth/logout", {});
+    setSignedOut(true);
     setSession(null);
   };
   return (
     <AuthContext.Provider
-      value={{ session, loading, setSession, refresh, mutate, logout }}
+      value={{
+        session,
+        loading,
+        signedOut,
+        setSession,
+        refresh,
+        mutate,
+        logout,
+      }}
     >
       {children}
     </AuthContext.Provider>

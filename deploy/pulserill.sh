@@ -4,7 +4,8 @@
 #   ./pulserill.sh install [DOMAIN]    first install: write .env, get the image,
 #                                      create the Owner (interactive), start
 #   ./pulserill.sh status              versions, volume, health
-#   ./pulserill.sh backup              stop, back up to ./backups, start again
+#   ./pulserill.sh backup              stop, copy to ./backups, start again, then
+#                                      verify the copy while PulseRill runs
 #   ./pulserill.sh update IMAGE        back up, switch to IMAGE, verify; on failure
 #                                      restore the backup and the old image
 #                                      ("upgrade" is the same command)
@@ -93,19 +94,21 @@ bootstrapped() {
 
 # Runs an offline operator command with the collector stopped. Backups are
 # mounted outside the data volume.
+operator_name="" # set for one call: the name of its container
 operator() { # operator IMAGE VOLUME ARGS...
   local img="$1" vol="$2"; shift 2
   PULSERILL_IMAGE="$img" PULSERILL_DATA_VOLUME="$vol" \
-    compose run --rm --no-deps -T -v "$BACKUPS:/backups" pulserill node /app/dist/src/operator.js "$@"
+    compose run --rm --no-deps -T ${operator_name:+--name "$operator_name"} -v "$BACKUPS:/backups" pulserill node /app/dist/src/operator.js "$@"
 }
 prepare_backups() { # prepare_backups IMAGE
   mkdir -p "$BACKUPS"
   # Backups belong to the container user (uid 1000) and are private to it,
-  # including any copied in from elsewhere. The group of this directory may
+  # including any copied in from elsewhere. A copy cut short is only in the way
+  # (no other command runs now). The group of this directory may
   # list backups/, so host-side path checks work for the operator (any user in
   # the docker group); only uid 1000 and root can read inside a backup.
   docker run --rm --no-healthcheck --user 0 --entrypoint sh -v "$BACKUPS:/backups" "$1" \
-    -c "chown -R 1000:1000 /backups && find /backups -mindepth 1 -exec chmod go-rwx {} + && chown 1000:$(stat -c %g .) /backups && chmod 750 /backups"
+    -c "rm -rf /backups/.partial-pulserill-backup-*; chown -R 1000:1000 /backups && find /backups -mindepth 1 -exec chmod go-rwx {} + && chown 1000:$(stat -c %g .) /backups && chmod 750 /backups"
 }
 healthy_now() { compose exec -T pulserill node -e "fetch('http://127.0.0.1:4187/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))" >/dev/null 2>&1; }
 # wait_healthy SECONDS: start, wait up to SECONDS for the container to be
@@ -117,8 +120,10 @@ healthy_now() { compose exec -T pulserill node -e "fetch('http://127.0.0.1:4187/
 wait_healthy() {
   # A command killed while Compose was replacing the container leaves two, and
   # the next `up` fails on them. All data is in the volume, so start afresh.
-  [ "$(compose ps -aq pulserill 2>/dev/null | wc -l)" -le 1 ] || compose rm -sf pulserill >/dev/null 2>&1 || true
-  compose up -d --wait --wait-timeout "$1" >/dev/null 2>&1 || return 1
+  # Containers of `compose run`, such as one still verifying a backup, do not count.
+  # Not through compose(): its redirection would also silence a trap that runs meanwhile.
+  [ "$(compose ps -a pulserill --format '{{.Label "com.docker.compose.oneoff"}}' 2>/dev/null | grep -c False)" -le 1 ] || docker compose rm -sf pulserill >/dev/null 2>&1 || true
+  docker compose up -d --wait --wait-timeout "$1" >/dev/null 2>&1 || return 1
   local id started limit deadline body code phase next=$((SECONDS + 30))
   id="$(compose ps -q pulserill)" || return 1
   started="$(docker inspect -f '{{.State.StartedAt}}' "$id")" || return 1
@@ -143,11 +148,11 @@ backup_with() { # backup_with IMAGE -> prints the backup path on the host
   prepare_backups "$1"
   out="$(operator "$1" "$(volume)" backup /backups)" || return 1
   log "backup: $out"
-  printf '%s\n' "$BACKUPS/$(node_free_basename "$out")"
+  printf '%s\n' "$BACKUPS/$(node_free_basename backup "$out")"
 }
-# Extracts the backup directory name from the operator's JSON line without
-# needing Node or jq on the host.
-node_free_basename() { sed -n 's|.*"backup":"/backups/\([^"]*\)".*|\1|p' <<<"$1"; }
+# Extracts a directory name from the operator's JSON line without needing Node
+# or jq on the host: KEY is "backup" or, for a copy, "unverified".
+node_free_basename() { sed -n 's|.*"'"$1"'":"/backups/\([^"]*\)".*|\1|p' <<<"$2"; } # node_free_basename KEY LINE
 
 cmd="${1:-}"
 # Compose prefers a variable exported in the shell over .env, so a leftover one
@@ -226,11 +231,42 @@ case "$cmd" in
     else log "PulseRill is not running"; fi
     ;;
   backup)
-    compose stop pulserill
-    path="$(backup_with "$(image)")" || { compose up -d; die "backup failed; the installation was restarted unchanged"; }
-    compose up -d
-    wait_healthy 120 || die "PulseRill did not become healthy after the backup"
-    log "done: $path"
+    img="$(image)"
+    prepare_backups "$img"
+    # Stopped only for the copy, and started again however this ends: an error,
+    # Ctrl-C, a lost SSH session (then nothing can be printed either). The
+    # copying container can outlive its command and would still own the data.
+    copier="pulserill-copy-$$"
+    # Docker's commands handle Ctrl-C themselves, so ignoring it here is not
+    # enough: a second one would end them. In a session of their own they never
+    # get it. An interrupted stop still goes on in the container, and until it
+    # has exited "up" would leave it as it is: wait for that first. After an
+    # interrupted replacement of the container "up" can fail: start afresh.
+    start_again() {
+      trap '' INT TERM HUP PIPE; set +e
+      log "starting PulseRill again"
+      setsid docker rm -f "$copier" >/dev/null 2>&1
+      [ -n "$stopped" ] || setsid docker compose stop pulserill >/dev/null 2>&1
+      setsid docker compose up -d >/dev/null 2>&1 \
+        || { setsid docker compose rm -sf pulserill; setsid docker compose up -d; } >/dev/null 2>&1 \
+        || log "ERROR: PulseRill is stopped; start it with 'docker compose up -d'"
+    }
+    stopped=""
+    trap start_again EXIT
+    trap 'exit 1' INT TERM HUP PIPE
+    compose stop pulserill; stopped=1
+    out="$(operator_name="$copier" operator "$img" "$(volume)" backup /backups --copy-only)" || die "backup failed; nothing was changed"
+    healthy=1; wait_healthy 120 || { healthy=""; log "ERROR: PulseRill did not become healthy after the copy"; }
+    trap - EXIT INT TERM HUP PIPE
+    copy="$(node_free_basename unverified "$out")"
+    # A release from before --copy-only ignores it and has made a verified backup.
+    if [ -n "$copy" ]; then
+      log "copied; verifying $BACKUPS/$copy while PulseRill runs (a large database takes minutes)"
+      out="$(operator "$img" "$(volume)" complete "/backups/$copy")" \
+        || die "the copy could not be verified and is NOT a backup: $BACKUPS/$copy. PulseRill was started again. If the check found damage, the live database probably has it too: keep your earlier backups"
+    fi
+    log "done: $BACKUPS/$(node_free_basename backup "$out")"
+    [ -n "$healthy" ] || die "PulseRill is not healthy; see 'docker compose logs pulserill'"
     ;;
   update|upgrade)
     new="${2:-}"; [ -n "$new" ] || die "usage: ./pulserill.sh update IMAGE"
@@ -323,5 +359,5 @@ case "$cmd" in
     log "running from $target${kept:+. The previous volume is kept; remove it with 'docker volume rm' once you no longer need it}"
     ;;
   *)
-    sed -n '2,18p' "$SELF" >&2; exit 2 ;;
+    sed -n '2,19p' "$SELF" >&2; exit 2 ;;
 esac

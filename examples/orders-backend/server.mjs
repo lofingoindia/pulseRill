@@ -31,7 +31,9 @@ if (process.env.MONITOR_URL) {
     runtimeMetrics: process.env.MONITOR_RUNTIME_METRICS !== "0",
     ...(process.env.MONITOR_MAX_PENDING ? { maxPending: Number(process.env.MONITOR_MAX_PENDING) } : {}),
   });
-  monitor.heartbeat("Healthy", "process_alive");
+  const report = () => monitor.heartbeat("Healthy", "process_alive");
+  report();
+  setInterval(report, 60000).unref();
 }
 
 // Business operations, optionally observed.

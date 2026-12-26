@@ -21,6 +21,15 @@ A context is a parent only while its span runs. Work that outlives the span that
 
 Leaf driver operations (`beginOperation`) never start traces: they record a span only inside a sampled parent. Unsampled errors and slow operations still have a separate diagnostic budget of five per source minute. Aggregate counts and latency histograms are recorded for every operation, sampled or not.
 
+## Trace ids
+
+A trace id the SDK makes is the second the trace started (four bytes of Unix time) followed by twelve random bytes. Ids made one after another then sort next to each other, so the collector adds index entries together instead of writing to a different place on disk for each trace. Two things follow:
+
+- Anyone who sees a trace id, for example in a `traceparent` header sent to another company, can read the second the trace started. The rest is random, and sampling uses only that random part.
+- Ids made in the same second share their first characters. The Console's trace pages show the end of an id where they show only a part; do the same in your own logs.
+
+The collector accepts any valid trace id. OpenTelemetry SDKs make fully random ones by default. In OpenTelemetry JavaScript, the generator from [`@opentelemetry/id-generator-aws-xray`](https://www.npmjs.com/package/@opentelemetry/id-generator-aws-xray) makes ids of the same form, which reduces the collector's disk writes: pass `idGenerator: new AWSXRayIdGenerator()` to `NodeSDK`. It works without AWS.
+
 ## Propagation
 
 | Direction         | Behaviour                                                                                                                                                                                                       |
@@ -45,7 +54,7 @@ The SDK sends protocol v2 spans named and described with the [OpenTelemetry sema
 | Queue publish (RabbitMQ, BullMQ)       | producer | `publish {queue}`                                  | `messaging.system.name` (`rabbitmq`, `bullmq`), `messaging.operation.type: "send"`, `messaging.operation.name: "publish"`, `messaging.destination.name`.                                                                            |
 | Queue process (RabbitMQ, BullMQ, `jobRunner`) | consumer | `process {queue}`                           | `messaging.system.name` (the queue engine), `messaging.operation.type: "process"`, `messaging.operation.name: "process"`, `messaging.destination.name`, `pulserill.job.*`. The span also links the producer's context (with its `tracestate` when it came on the message), as the messaging conventions recommend, even when it continues that context as its parent.                                                          |
 
-Other labels are sent as `pulserill.{label}` (`pulserill.vhost`, `pulserill.stage`, `pulserill.operation` outside databases, …); on spans you create with `span()`, `route` and `method` become `http.route` and `http.request.method` and `queue` becomes `messaging.destination.name`. Any failed span carries `error.type`: the failure's error code or class name, else its error class (`timeout`, `server_error`, …). The status message stays the error class. The SDK does not know collection or table names, so it sends no `db.collection.name`; pass it in `attributes` on `span()` and it is exported unchanged. SDK facts are `pulserill.*` attributes (`pulserill.boundary`, `pulserill.capture_reason`, `pulserill.link.trace_id`, `pulserill.job.*`).
+Other labels are sent as `pulserill.{label}` (`pulserill.vhost`, `pulserill.stage`, `pulserill.operation` outside databases, …); on spans you create with `span()`, `route` and `method` become `http.route` and `http.request.method` and `queue` becomes `messaging.destination.name`. Any failed span carries `error.type`: the failure's error code or class name, else its error class (`timeout`, `server_error`, …). The status message is the error class: `timeout` for `ETIMEDOUT`, a connect timeout, a `TimeoutError` (such as `AbortSignal.timeout()`) or a 504 answer, `unavailable` for `ECONNREFUSED` and `ENOTFOUND`, also when `fetch()` wraps them, `server_error` for any other 5xx answer, and `failed` for anything else. The SDK does not know collection or table names, so it sends no `db.collection.name`; pass it in `attributes` on `span()` and it is exported unchanged. SDK facts are `pulserill.*` attributes (`pulserill.boundary`, `pulserill.capture_reason`, `pulserill.link.trace_id`, `pulserill.job.*`).
 
 `url.path` is the route template (`/orders/42` under `/orders/:id` is sent as `/orders/:id`) and, without a route, left out (only a `urlPath` hook can supply it, and its result is ID-scrubbed); the `urlPath` client option changes or removes it ([what is exported](web-frameworks.md#what-is-exported)). `http.route` is the template.
 

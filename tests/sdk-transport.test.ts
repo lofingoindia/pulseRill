@@ -13,6 +13,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { MonitorClient, type Metric } from "../sdk/index.js";
+import { createMonitor } from "../src/server.js";
+import { fixture } from "./fixture.js";
 
 const token = "hm_" + "0".repeat(24) + "." + "a".repeat(43);
 const identity = {
@@ -257,6 +259,101 @@ test("process.event_loop_ms reports lag beyond the sampling interval: near zero 
   const blocked = await sampleLag();
   assert.ok(blocked > 2, `blocked lag ${blocked} ms`);
   await client.shutdown();
+});
+
+test("process.event_loop_max_ms goes only to a collector that drops unknown names one by one", async () => {
+  const packets: { metrics?: Metric[] }[] = [];
+  let answer = (): Response => Response.json({ data: {} });
+  const client = new MonitorClient({
+    ...identity,
+    endpoint: "http://127.0.0.1:1",
+    runtimeMetrics: true,
+    onError: () => {},
+    transport: async (_url, init) => {
+      packets.push(JSON.parse(String(init?.body)));
+      return answer();
+    },
+  });
+  const sent = async () => {
+    (client as unknown as { recordRuntime(): void }).recordRuntime();
+    packets.length = 0;
+    await client.flush();
+    const names = packets.flatMap((packet) => packet.metrics ?? []).map((metric) => metric.name);
+    assert.ok(names.includes("process.event_loop_ms"));
+    return names.includes("process.event_loop_max_ms");
+  };
+  try {
+    const current = () =>
+      Response.json({ data: {} }, { headers: { "x-monitor-unknown-metrics": "dropped" } });
+    assert.equal(await sent(), false, "before any answer");
+    assert.equal(await sent(), false, "a 1.0 collector");
+    answer = current;
+    assert.equal(await sent(), false, "before the first answer of the new collector");
+    assert.equal(await sent(), true);
+    // Rolled back to 1.0: after the first refusal, the metric is left out again.
+    answer = () => Response.json({ error: "invalid_request" }, { status: 400 });
+    assert.equal(await sent(), true);
+    assert.equal(await sent(), false);
+    // An outage says nothing about the collector behind it.
+    answer = current;
+    await sent();
+    answer = () => new Response(null, { status: 503 });
+    await sent();
+    assert.equal((client as unknown as { dropsUnknownMetrics: boolean }).dropsUnknownMetrics, true);
+  } finally {
+    await client.shutdown();
+  }
+});
+
+test("a stall stays visible in the collector's rollups after quiet intervals", async () => {
+  const f = fixture();
+  const monitor = await createMonitor({ config: f.config, store: f.store, timers: false, logger: false });
+  let client: MonitorClient | undefined;
+  try {
+    await monitor.app.listen({ host: "127.0.0.1", port: 0 });
+    client = new MonitorClient({
+      ...f.scope,
+      service: "api",
+      instance: "node-1",
+      endpoint: `http://127.0.0.1:${(monitor.app.server.address() as AddressInfo).port}`,
+      token: f.ingest.token,
+      timers: false,
+      runtimeMetrics: true,
+    });
+    const interval = async (stallMs: number) => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      const until = performance.now() + stallMs;
+      while (performance.now() < until);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      (client as unknown as { recordRuntime(): void }).recordRuntime();
+      await client!.flush();
+    };
+    client.heartbeat("Healthy", "process_alive");
+    await client.flush();
+    for (const stallMs of [0, 400, 0, 0]) await interval(stallMs);
+    assert.equal(client.stats().dropped, 0);
+    const read = async (query: string) => {
+      const response = await monitor.app.inject({
+        url: `/v1/metrics?app=${f.scope.app}&environment=${f.scope.environment}&service=api&${query}`,
+        headers: { authorization: "Bearer " + f.read.token },
+      });
+      assert.equal(response.statusCode, 200, response.body);
+      return response.json().data;
+    };
+    const { total } = await read("metric=process.event_loop_max_ms&aggregate=1");
+    assert.equal(total.count, 4, "one sample per interval");
+    // The 400 ms stall is one sample above 250 ms (buckets 5, 10, 25, 50, 100, 250, ...).
+    const slow = total.buckets.slice(6).reduce((sum: number, count: number) => sum + count, 0);
+    assert.ok(slow >= 1, JSON.stringify(total));
+    assert.ok(total.sum >= 380, JSON.stringify(total));
+    // The gauge keeps the last, quiet interval only.
+    const gauge = await read("metric=process.event_loop_ms");
+    assert.ok(gauge.points.at(-1).value < 250);
+  } finally {
+    await client?.shutdown();
+    await monitor.close();
+    f.destroy();
+  }
 });
 
 /** A collector that keeps each request's encoding and decoded body, and answers per `answer`. */

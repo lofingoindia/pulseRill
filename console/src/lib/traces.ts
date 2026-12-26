@@ -1,9 +1,18 @@
 // Pure helpers for trace search and the trace waterfall. No React, so the
 // tree, windowing and parsing rules are unit-tested (tests/traces.test.ts).
-import type { Span } from "../api/types.js";
+import type { Capacity, Span } from "../api/types.js";
 import { formatAttribute, maskAttribute } from "./attributes.js";
 import { filterValueLabel } from "./labels.js";
 import { num } from "./metrics.js";
+
+/** How far back failed traces go, when that is further than the others. */
+export const failedTraceHours = ({
+  effectiveHours,
+  failedEffectiveHours,
+}: Pick<Capacity["traces"], "effectiveHours" | "failedEffectiveHours">) =>
+  failedEffectiveHours !== undefined && failedEffectiveHours > effectiveHours
+    ? failedEffectiveHours
+    : undefined;
 
 /** One row of the waterfall, in display (pre-)order. */
 export type TraceNode =

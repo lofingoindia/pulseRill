@@ -3,8 +3,10 @@ import { useParams, Link } from "react-router-dom";
 import {
   ArrowLeft,
   BellRing,
+  ChartNoAxesCombined,
   CircleCheck,
   History,
+  Route,
   TriangleAlert,
 } from "lucide-react";
 import { useScope, useResource } from "../../hooks/data";
@@ -33,7 +35,7 @@ import { date, duration } from "../../lib/metrics";
 import { queryWith } from "../../lib/navigation";
 import "../../styles/pages/incidents.css";
 import { Form } from "../../components/form";
-import { reasonLabel } from "../../lib/labels";
+import { alertOutcomeLabel, reasonLabel } from "../../lib/labels";
 
 const lifecycle = (incident: Incident) =>
   incident.resolved
@@ -43,6 +45,12 @@ const lifecycle = (incident: Incident) =>
       : "Open";
 const lasted = (incident: Incident) =>
   duration((incident.resolved ?? Date.now()) - incident.opened);
+/** The time range of an incident, with what led up to it and the recovery. */
+const around = (incident: Incident) => ({
+  from: String(incident.opened - 15 * 60000),
+  to: String((incident.resolved ?? Date.now()) + 5 * 60000),
+  range: "custom",
+});
 
 function Lifecycle({ incident }: { incident: Incident }) {
   const value = lifecycle(incident);
@@ -104,7 +112,7 @@ function IncidentList() {
             ? rows.length
               ? `${rows.length} open${acknowledged ? `, ${acknowledged} acknowledged` : ""}. Incidents resolve automatically when the service recovers.`
               : "Nothing needs attention right now."
-            : "Incidents open when a service is down or degraded for consecutive checks."
+            : "Incidents open when a service is down or degraded for consecutive checks, or stops reporting."
         }
       />
       <SectionNavigation
@@ -196,9 +204,9 @@ function IncidentList() {
                 </span>
                 <strong className="empty-title">No open incidents</strong>
                 <p>
-                  Every service in this scope is reporting without sustained
-                  failures. A service that stops reporting shows as No
-                  heartbeat.
+                  No service in this scope has a sustained failure. One that
+                  stops reporting shows as No heartbeat, and an incident opens
+                  after about five minutes.
                 </p>
                 <button
                   className="button secondary"
@@ -233,9 +241,18 @@ function IncidentList() {
       <EvidenceNote title="How incidents open and resolve">
         <p>
           An incident opens after a service fails the configured number of
-          consecutive health checks, and resolves only after it recovers for the
-          configured number of checks. Acknowledging records that someone is
-          looking; it does not change health or close the incident.
+          consecutive health checks, and resolves after it recovers for the
+          configured number of checks or its ingestion is suspended.
+          Acknowledging records that someone is looking; it does not change
+          health or close the incident.
+        </p>
+        <p>
+          An incident also opens when every instance of a service stops
+          reporting for about five minutes. The service may have crashed, or it
+          cannot reach the collector. This incident ends within minutes after
+          the service reports again without a failure. For a job that runs once
+          an hour or once a day, set the expected cadence in its service
+          settings, so the time between two runs is not taken for an outage.
         </p>
       </EvidenceNote>
     </div>
@@ -244,6 +261,7 @@ function IncidentList() {
 
 const timelineTone: Record<string, string> = {
   opened: "down",
+  stopped_reporting: "down",
   resolved: "healthy",
   recovered: "healthy",
   acknowledged: "info",
@@ -256,6 +274,8 @@ function IncidentDetail({ id }: { id: string }) {
     [ack, setAck] = useState(false);
   const detail = useResource<Incident>(`incidents/${id}`);
   const incident = detail.value?.data;
+  const outcomeLabel = (outcome: string | null) =>
+    alertOutcomeLabel(outcome, incident?.externalAlertsConfigured === true);
   const canAcknowledge =
     incident &&
     !incident.resolved &&
@@ -279,10 +299,26 @@ function IncidentDetail({ id }: { id: string }) {
             : "Loading incident…"
         }
         action={
-          canAcknowledge && (
-            <button className="button primary" onClick={() => setAck(true)}>
-              <BellRing size={15} /> Acknowledge incident
-            </button>
+          incident && (
+            <>
+              <Link
+                className="button secondary"
+                to={`/services/${encodeURIComponent(incident.service)}?${queryWith(params, around(incident))}`}
+              >
+                <ChartNoAxesCombined size={15} aria-hidden="true" /> Metrics
+              </Link>
+              <Link
+                className="button secondary"
+                to={`/traces?${queryWith(params, { ...around(incident), service: incident.service, status: "error" })}`}
+              >
+                <Route size={15} aria-hidden="true" /> Failed traces
+              </Link>
+              {canAcknowledge && (
+                <button className="button primary" onClick={() => setAck(true)}>
+                  <BellRing size={15} /> Acknowledge incident
+                </button>
+              )}
+            </>
           )
         }
       />
@@ -369,7 +405,7 @@ function IncidentDetail({ id }: { id: string }) {
                       </dd>
                     </div>
                     <div>
-                      <dt>Recovered</dt>
+                      <dt>Resolved</dt>
                       <dd>
                         {incident.resolved
                           ? date(incident.resolved)
@@ -387,6 +423,12 @@ function IncidentDetail({ id }: { id: string }) {
                     </span>
                   }
                 >
+                  {!incident.externalAlertsConfigured && (
+                    <p className="panel-note">
+                      No alert receiver is configured. Incidents appear only in
+                      this Console.
+                    </p>
+                  )}
                   {incident.alerts?.length ? (
                     <Table
                       caption="Alert delivery"
@@ -404,12 +446,12 @@ function IncidentDetail({ id }: { id: string }) {
                           render: (value) =>
                             value.delivered ? (
                               <span>
-                                {value.outcome ?? "Delivered"}
+                                {outcomeLabel(value.outcome ?? "accepted")}
                                 <small>{date(value.delivered)}</small>
                               </span>
                             ) : (
                               <span className="muted">
-                                {value.outcome ?? "Pending"}
+                                {outcomeLabel(value.outcome)}
                               </span>
                             ),
                         },
@@ -468,7 +510,9 @@ function IncidentDetail({ id }: { id: string }) {
       <EvidenceNote title="About acknowledgment">
         <Notice>
           Acknowledging records operator attention with your name and reason.
-          Only recovery observations resolve an incident.
+          An incident resolves when the service recovers or its ingestion is
+          suspended. One for silence also resolves when the service reports
+          again without a failure.
         </Notice>
       </EvidenceNote>
     </div>

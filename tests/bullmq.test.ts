@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { MonitorClient, parseTraceparent } from "../sdk/index.js";
 import { MessageTraceTrust } from "../sdk/message-trace.js";
+import { rabbitmqAdapter } from "../sdk/rabbitmq.js";
 import {
   bullmqProducer,
   bullmqProcessor,
@@ -426,6 +427,26 @@ test("BullMQ snapshots use existing bounded counts, explicit paused depth and op
   );
   assert.equal(requests[0].includes("stalled"), false);
 });
+test("queue probes keep their interval when the wall clock steps back", async (t) => {
+  let wall = Date.now(),
+    clock = 5000,
+    counted = 0,
+    read = 0;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => clock);
+  const bull = bullmqAdapter({ getJobCounts: async () => (counted++, {}) }, identity);
+  const rabbit = rabbitmqAdapter({
+    metricsUrl: "http://127.0.0.1:1",
+    transport: async () => (read++, new Response("")),
+  });
+  for (const expected of [1, 1, 2]) {
+    await bull();
+    await rabbit();
+    assert.deepEqual([counted, read], [expected, expected]);
+    wall -= 1800000;
+    clock += 15000;
+  }
+});
 test("BullMQ v6 meta pause includes native wait and prioritized depth without rewriting raw waiting", async () => {
   const probe = bullmqAdapter(
     {
@@ -552,4 +573,21 @@ test("async retryDelayMs and eligibleAt callbacks never reach the host and count
     await f.client.shutdown();
   }
   assert.deepEqual(unhandled, []);
+});
+test("BullMQ worker instrumentation never rethrows an error the owner's one-time listener handled", async () => {
+  const f = capture("worker"),
+    worker = new EventEmitter(),
+    handled: Error[] = [],
+    failure = Error("connection lost");
+  worker.once("error", (error) => handled.push(error));
+  const observer = bullmqWorker(f.client, worker, identity);
+  try {
+    worker.emit("error", failure);
+    assert.deepEqual(handled, [failure]);
+    assert.equal((await f.metrics())["queue.worker_errors"].value, 1);
+  } finally {
+    observer.dispose();
+    assert.deepEqual(worker.eventNames(), []);
+    await f.client.shutdown();
+  }
 });

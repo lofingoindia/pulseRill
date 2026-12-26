@@ -23,6 +23,7 @@ const total = (reasons: Record<string, number>) => Object.values(reasons).reduce
 test("every recorded span is accounted for exactly once, whatever the collector answers", async (t) => {
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
+  t.mock.method(performance, "now", () => now);
   let seed = 7;
   const random = (below: number) => (seed = (seed * 48271) % 2147483647) % below;
   let accepted = 0;

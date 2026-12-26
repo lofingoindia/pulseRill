@@ -1595,6 +1595,10 @@
     overflow-wrap: anywhere;
     pointer-events: auto;
   }
+  /* A page rule that sets `display` on spans must not show a closed one. */
+  .tooltip:not(:popover-open) {
+    display: none !important;
+  }
   .tooltip:popover-open {
     animation: pr-pop-in var(--pr-duration-fast) var(--pr-ease-out);
   }
@@ -1651,6 +1655,16 @@
   }
 
   /* ---------- Charts ---------- */
+  .chart-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+    gap: var(--pr-space-4);
+  }
+  /* As tall as the chart that comes, with its "View data", so nothing moves. */
+  .chart-panel .skeleton {
+    align-content: start;
+    min-height: 268px;
+  }
   .chart-visual {
     position: relative;
   }
@@ -1832,6 +1846,9 @@
     gap: 8px;
     color: var(--pr-muted);
     font-size: 12px;
+  }
+  .availability-axis time:last-child {
+    text-align: right;
   }
   .availability-readout {
     min-height: 18px;

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Packages a release from a clean checkout into .local/release/<version>/:
 #   pulserill-<version>-linux-amd64.tar.gz     docker save of pulserill:<version>
-#   pulserill-sdk-<sdk version>.tgz      npm pack of sdk/ (dist + package.json)
+#   pulserill-sdk-<sdk version>.tgz      npm pack of sdk/ (dist, package.json, README, LICENSE)
 #   *.sha256                                    one checksum file per artifact
 #   manifest.json                               versions, commit, image ID, checksums
 # Only linux/amd64 is packaged: arm64 is not qualified.
@@ -26,6 +26,7 @@ labels="$(docker image inspect "$image" --format '{{index .Config.Labels "org.op
 [ "$labels" = "$version $commit" ] || { echo "Image labels '$labels' do not match $version $commit" >&2; exit 1; }
 docker save "$image" | gzip -n > "$out/pulserill-$version-linux-amd64.tar.gz"
 
+rm -rf sdk/dist # or the archive keeps the output of source files removed since
 npm run -s build:sdk >/dev/null
 npm pack ./sdk --pack-destination "$out" --silent >/dev/null
 sdk="pulserill-sdk-$sdk_version.tgz"

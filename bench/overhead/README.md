@@ -21,13 +21,21 @@ hit the 1200 s deadline before the real-I/O and stress cases:
 | `tracing-down`         | PASS         | 1.96 [1.64, 2.28]                    | 3.0    |
 | `tracing-unresponsive` | INCONCLUSIVE | 2.53 [2.08, 2.97]                    | 3.0    |
 
+**Do not read the rows as the cost of an outage.** The cases differ only in
+the answer to one export per process pair. Measured on its own, an export takes
+1 to 5 ms of CPU in all three (14 to 16 ms for the first of a process): at most
+about 0.03 µs per operation when spread over a pair. Only
+`metrics-unresponsive` is higher than `healthy` by more than the interval of
+their difference (0.70 against about 0.54 µs), which is most likely noise
+between cases, but no run has shown that.
+
 Against OpenTelemetry's metrics SDK (`pulserill-vs-otel`) the CPU ratio was
 +0.37 % [-2.22, 3.03]: INCONCLUSIVE, level within noise.
 
 ```bash
 npm run bench:overhead                                  # full, counted run (~17-18 min on 4 vCPUs, close to the 20 min deadline; the A/A-retry path exceeds it)
 node bench/overhead/run.mjs --analyze <dir>/raw.json    # recompute the verdict from saved data
-npm run test:bench                                      # unit tests of the decision rules
+npm run test:bench                                      # unit tests of the decision rules and the quick check (needs the built SDK)
 ```
 
 Output goes to `.local/bench/overhead-<time>/` (`raw.json`, `report.md`), or to
@@ -43,6 +51,42 @@ are re-analysed with the `analysis.mjs` of the commit recorded in them.
 
 The rules below are pre-registration **v5** (`preregistration.json`; its
 `changes` list gives the reasons for each version).
+
+## Quick check while developing
+
+`abba.mjs` answers a smaller question in a few minutes: did a change make the
+SDK's hot path slower?
+
+```bash
+npm run build:sdk && npm run bench:abba                         # CPU per operation this build adds over no SDK
+npm run bench:abba -- --against ../other-checkout/sdk/dist      # this build against another one, such as main's
+npm run bench:abba -- --against ../other-checkout/sdk/dist --case labels --runs 10
+```
+
+Both arms run in one process, in rounds ordered A B B A, so drift hits both
+alike. Every case runs in 5 fresh processes (`--runs`), and the interval is
+over their means. Each case also compares this build with itself (A/A); with
+`--against`, a case is called "slower" or "faster" only when its interval lies
+beyond everything the A/A interval covers. Exit code: 1 when a case is slower,
+2 on a harness error, else 0. Run it again before believing a small difference. As a check of the
+check, against the SDK of v1.0.0 it reports `trace-ids` as 4 to 5 µs per operation
+faster (past 10,000 traces, that SDK stepped over the ids it had already
+forgotten for every new one) and no difference in the other cases.
+
+| Case | What runs |
+| --- | --- |
+| `metrics` | `request()` around 25 unlabelled `beginOperation()` calls, sample rate 0 |
+| `labels` | the same with `engine` and `operation` labels |
+| `tracing` | the same as `metrics` at sample rate 0.1 |
+| `trace-ids` | every request a new sampled trace with one operation, after 10,500 earlier traces: the SDK tracks 10,000 trace ids |
+
+**What it does not prove.** It is not the release gate and says nothing about
+the 1.5 µs and 3.0 µs budgets, whatever number it prints. It reads far lower
+than the duet (about 0.45 µs for `metrics`, against 1.9): there is no database,
+HTTP server or load around the calls, and that may not be all of the
+difference. It leaves out the export, runtime metrics, latency and memory, and
+both arms share one heap and JIT, so a cost that only shows in a process of its
+own is hidden. Only the duet below judges those.
 
 ## What it measures
 

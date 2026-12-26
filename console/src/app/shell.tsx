@@ -49,6 +49,7 @@ import { Dialog, ErrorText, Notice, Submit } from "../components/ui";
 import { Tooltip } from "../components/tooltip";
 import { sessionEnded, useToast } from "../components/toast";
 import { isChunkLoadError } from "../lib/chunk-reload";
+import { date, dayAndTime } from "../lib/metrics";
 import { queryWith } from "../lib/navigation";
 import { useTheme } from "./theme";
 import { Form } from "../components/form";
@@ -62,9 +63,7 @@ function StreamStatus() {
     <Tooltip
       focusable
       content={
-        lastSignal
-          ? `Last signal ${new Date(lastSignal).toLocaleTimeString()}`
-          : "Awaiting stream"
+        lastSignal ? `Last signal ${date(lastSignal)}` : "Awaiting stream"
       }
     >
       <span
@@ -148,13 +147,6 @@ const rangeLabels: Record<string, string> = {
   "7d": "Last 7 days",
   "30d": "Last 30 days",
 };
-const shortDate = (value: number) =>
-  new Date(value).toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
 
 // A failed page (for example a rejected lazy chunk) must not take the
 // navigation and scope controls down with it. Navigating away resets it;
@@ -463,7 +455,8 @@ export default function Shell() {
                 to = Number(params.get("to"));
               setRangeDefaults(
                 from > 0 && to > from
-                  ? { from, to }
+                  ? // The range of an open incident reaches past now.
+                    { from, to: Math.min(to, now) }
                   : { from: now - 86400000, to: now },
               );
               rangeOpening.next();
@@ -478,7 +471,7 @@ export default function Shell() {
           ))}
           <option value="custom">
             {customRange
-              ? `${shortDate(Number(params.get("from")))} – ${shortDate(Number(params.get("to")))}`
+              ? `${dayAndTime(Number(params.get("from")))} – ${dayAndTime(Number(params.get("to")))}`
               : "Custom range…"}
           </option>
         </Select>

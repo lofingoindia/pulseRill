@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { fixture } from "./fixture.js";
-import { serviceEvidence } from "../src/health.js";
+import { evaluateHealth, serviceEvidence } from "../src/health.js";
+import type { State } from "../src/store.js";
 import type { Metric, HealthStatus } from "../src/protocol.js";
 
 function observers(type: "worker" | "redis") {
@@ -30,13 +31,7 @@ function observers(type: "worker" | "redis") {
     }),
     credential = f.store.authenticate("Bearer " + issued.token);
   const now = Date.now() - 10;
-  const report = (
-    instance: string,
-    end: number,
-    metrics: Metric[],
-    status: HealthStatus = "Healthy",
-    reason = "process_alive",
-  ) => {
+  const measure = (instance: string, end: number, metrics: Metric[]) => {
     const packet = {
       version: 1 as const,
       ...f.scope,
@@ -48,6 +43,17 @@ function observers(type: "worker" | "redis") {
       end,
     };
     f.store.ingestMetrics({ ...packet, metrics }, credential, end);
+    return packet;
+  };
+  /** Metrics and the heartbeat that goes with them. */
+  const report = (
+    instance: string,
+    end: number,
+    metrics: Metric[],
+    status: HealthStatus = "Healthy",
+    reason = "process_alive",
+  ) => {
+    const packet = measure(instance, end, metrics);
     f.store.ingestHeartbeat(
       {
         ...packet,
@@ -73,6 +79,7 @@ function observers(type: "worker" | "redis") {
   return {
     f,
     now,
+    measure,
     report,
     evidence: () =>
       serviceEvidence(f.store, f.store.service(source)!, now + 10),
@@ -125,6 +132,68 @@ test("worker backlog and age never cross observer, stage or measured-interval id
     );
     assert.equal(w.evidence().candidate, "Degraded");
     assert.equal(w.evidence().reason, "worker_failed");
+  } finally {
+    w.f.destroy();
+  }
+});
+
+test("a healthy observer adds no evidence of another one's overdue worker or missing subscriber", () => {
+  const w = observers("worker"),
+    r = observers("redis");
+  const ready = (value: number): Metric[] => [
+    { name: "redis.subscriber_ready", value, labels: {} },
+  ];
+  try {
+    for (const [o, bad, good] of [
+      [w, worker(3, 3600), worker(0, 0)],
+      [r, ready(0), ready(1)],
+    ] as const) {
+      o.report("bad", o.now - 2000, bad);
+      o.report("healthy", o.now - 1000, good);
+      const first = o.evidence();
+      assert.equal(first.candidate, "Degraded");
+      o.report("healthy", o.now, good);
+      assert.equal(o.evidence().evidenceId, first.evidenceId);
+      o.report("bad", o.now, bad);
+      assert.ok(o.evidence().evidenceId > first.evidenceId);
+    }
+  } finally {
+    w.f.destroy();
+    r.f.destroy();
+  }
+});
+
+test("a heartbeat counts once, also when metrics alone change which workers are overdue", () => {
+  const w = observers("worker");
+  const evaluate = () => {
+    evaluateHealth(w.f.store, w.now + 10);
+    const { candidate, streak } = w.f.store.one<State>(
+      "SELECT * FROM service_state WHERE service='observer'",
+    )!;
+    return [candidate, streak];
+  };
+  try {
+    w.report("one", w.now - 5000, worker(3, 3600));
+    w.report("two", w.now - 4000, worker(3, 3600));
+    assert.deepEqual(evaluate(), ["Degraded", 1]);
+    // The newest heartbeat leaves the overdue ones and comes back unchanged.
+    w.measure("two", w.now - 3000, worker(0, 0));
+    assert.deepEqual(evaluate(), ["Degraded", 1]);
+    w.measure("two", w.now - 2000, worker(3, 3600));
+    assert.deepEqual(evaluate(), ["Degraded", 1]);
+    w.report("two", w.now - 1000, worker(3, 3600));
+    assert.deepEqual(evaluate(), ["Degraded", 2]);
+  } finally {
+    w.f.destroy();
+  }
+});
+
+test("a gauge dated before the clock was turned back does not stand in for the current one", () => {
+  const w = observers("worker");
+  try {
+    w.report("one", w.now + 3600000, worker(3, 3600));
+    w.report("one", w.now, worker(0, 0));
+    assert.equal(w.evidence().reason, "worker_idle");
   } finally {
     w.f.destroy();
   }

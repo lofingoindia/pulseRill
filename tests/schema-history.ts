@@ -2,6 +2,15 @@
 // that need an installation created by an earlier release. Each constant
 // undoes exactly one migration in src/migrations.ts.
 
+/** Undo migration 19 (failed traces kept beyond the ordinary history). */
+export const revertSchema19 = `
+DROP INDEX trace_summaries_expiry;
+ALTER TABLE trace_summaries DROP COLUMN kept;
+ALTER TABLE trace_storage DROP COLUMN kept_bytes;
+CREATE INDEX trace_summaries_expiry ON trace_summaries(app,environment,received);
+PRAGMA user_version = 18;
+`;
+
 /** Undo migration 18 (receipts without the sequence gap, index of failed traces). */
 export const revertSchema18 = `
 DROP INDEX trace_summaries_failed;

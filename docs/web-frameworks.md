@@ -1,6 +1,8 @@
-# Express, Node HTTP and Next.js
+# Express, Fastify, Node HTTP and Next.js
 
 One `MonitorClient` per process, created once at startup. Each request then gets a `server` span (OpenTelemetry HTTP conventions: `http.route`, `http.request.method`, `http.response.status_code`, `url.path`, `url.scheme`) and the `http.requests`, `http.errors`, `http.duration`, `http.timeouts` and `http.active` metrics. Spans started inside the handler (`span`, `operation`, `fetch`, queue adapters) are its children.
+
+Where you create the client, also report the process's health at once and then every 60 seconds, as in [Next.js](#nextjs) below and in the [quickstart](quickstart.md#4-add-the-sdk-to-your-app). Requests alone do not make a service Healthy, and one heartbeat alone turns Unknown after about two minutes.
 
 ## Express (4 and 5)
 
@@ -23,7 +25,7 @@ app.use(monitor.middleware({ route: (req) => routeFor(req) }));
 
 A request that no route with a string path matched (a 404, a CORS preflight answered by `app.options("*")`, a RegExp or array route) has no `http.route` and its span name is the method alone. Without a route there is no template to check a path against, so its span has **no `url.path`** unless the `urlPath` hook returns one (the hook gets the raw path; its result is cut at `?` and ID-scrubbed). A matched route that calls `next()` keeps its route, whatever answers after it.
 
-The span ends when the response finishes. 5xx answers and a response the server closes early (destroyed with an error, an error after the headers were sent, a server timeout) are errors, 504 also counts as a timeout, 4xx are not errors. A client that goes away first (a closed tab, an abandoned long poll, a stream the browser closes) is not a server error: the span is kept with `pulserill.aborted: true` and the status already sent, if any; its `outcome` label is that status's class, or `client_error` when the client left before any status was sent. A stream may last up to one hour and keep its span; a longer one is not exported and is counted in `stats().dropped`.
+The span ends when the response finishes. 5xx answers and a response the server closes early (destroyed with an error, an error after the headers were sent, a server timeout) are errors, 504 also counts as a timeout, 4xx are not errors. A client that goes away first (a closed tab, an abandoned long poll, a stream the browser closes) is not a server error: the span is kept with `pulserill.aborted: true` and the status already sent, if any; its `outcome` label is that status's class, or `client_error` when the client left before any status was sent. The same holds when it left while an earlier async middleware (a session lookup) was still running: the request is recorded as soon as this middleware runs, with its route if the router matches it at once. Over HTTP/2 a client that goes away first is not told apart: the span has no `pulserill.aborted` and carries the response's status at that moment (200 by default). A stream may last up to one hour and keep its span; a longer one is not exported and is counted in `stats().dropped`.
 
 ### HTTP metrics need no route list
 
@@ -35,7 +37,22 @@ The span ends when the response finishes. 5xx answers and a response the server 
 
 Any metrics the collector still refuses are reported through `onError` (a `rejected` event with the reason and, for an unregistered label, the label and value), never only counted.
 
-## Node `http`, Connect, Fastify's raw handler
+## Fastify
+
+Run the middleware on the raw request in an `onRequest` hook, before the routes, and pass it the route Fastify matched. The routes stay as they are:
+
+```ts
+const routes = new WeakMap();
+const traced = monitor.middleware({ route: (req) => routes.get(req) });
+app.addHook("onRequest", (request, reply, done) => {
+  if (request.routeOptions.url) routes.set(request.raw, request.routeOptions.url);
+  traced(request.raw, reply.raw, () => done());
+});
+```
+
+Spans and metrics are named by the full template, plugin prefixes included, such as `GET /v1/orders/:id`. A request that matches no route is `unmatched`, and its path is not exported. Spans started in the handler are children of the request's span.
+
+## Node `http` and Connect
 
 The middleware takes `(req, res, next)` and calls `next` inside the request's span. Register it once per request: on a request it already traces, a second `middleware()` only calls `next`. For a plain `node:http` server, pass the handler as `next`. Connect and plain `node:http` have no router the middleware can read, so every request is `unmatched`, with no `http.route` or `url.path`, until you say which route it is. Return a template, never `req.url`:
 
@@ -52,7 +69,14 @@ Create the client once per server process and keep it on `globalThis`: Next.js c
 // lib/monitor.ts
 import { MonitorClient } from "@pulserill/sdk";
 const shared = globalThis as { pulserill?: MonitorClient };
-export const monitor = (shared.pulserill ??= new MonitorClient({ /* ... */ }));
+export const monitor = (shared.pulserill ??= start());
+function start() {
+  const monitor = new MonitorClient({ /* ... */ });
+  const report = () => monitor.heartbeat("Healthy", "process_alive");
+  report();
+  setInterval(report, 60000).unref();
+  return monitor;
+}
 ```
 
 Route handlers (`app/**/route.ts`) are one line each. The route is the file's path; `request()` passes Next.js's `{ params }` through and accepts `NextRequest` and synchronous handlers. Type the handler's arguments, as Next.js checks the exported handler's type:
@@ -84,7 +108,7 @@ export default function handler(req: NextApiRequest, res: NextApiResponse) {
 }
 ```
 
-Server Actions have no request object to wrap. Run the action's body in a root server span (the name is letters, digits and `._:-`, no spaces):
+Server Actions have no request object to wrap. Run the action's body in a root server span (any name of 1 to 512 characters):
 
 ```ts
 "use server";

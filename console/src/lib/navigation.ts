@@ -16,3 +16,21 @@ export function queryWith(
   }
   return next.toString();
 }
+
+/**
+ * Where to go after signing in: the page that asked for it, or the Overview.
+ * Only a path of this Console counts. A browser reads "//host" and "/\host" as
+ * another site, also where they only appear once "." segments are resolved.
+ */
+export function returnPath(path: unknown, origin = window.location.origin) {
+  if (
+    typeof path !== "string" ||
+    !path.startsWith("/") ||
+    !URL.canParse(path, origin)
+  )
+    return "/overview";
+  const url = new URL(path, origin);
+  return url.origin === origin && !url.pathname.startsWith("//")
+    ? url.pathname + url.search + url.hash
+    : "/overview";
+}

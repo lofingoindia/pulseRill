@@ -30,11 +30,12 @@
     "check:hygiene": "bash scripts/check-hygiene.sh",
     "check:docs-install": "node scripts/check-docs-install.mjs",
     "bench:overhead": "bash scripts/bench-overhead.sh",
+    "bench:abba": "node bench/overhead/abba.mjs",
     "test:bench": "node --test bench/overhead/*.test.mjs"
   },
   "dependencies": {
     "better-sqlite3": "13.0.3",
-    "fastify": "5.12.8",
+    "fastify": "5.12.10",
     "zod": "4.6.7"
   },
   "devDependencies": {

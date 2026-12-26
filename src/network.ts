@@ -1,11 +1,18 @@
+import dns from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
+import { setTimeout as pause } from "node:timers/promises";
 import { MonitorError } from "./protocol.js";
 
 type PinnedTarget = {
   url: string;
   addresses: string[];
+  /**
+   * Hosts that may go without `addresses`, over HTTPS only: they are looked up
+   * for each request, which then goes to the public addresses checked here.
+   */
+  unpinnedHosts?: readonly string[];
   token?: string;
   allowLoopback?: boolean;
 };
@@ -45,6 +52,16 @@ const denied = blockList([
   ["fd00:ec2::254", 128, "ipv6"], // AWS IMDS over IPv6
   ["100.100.100.200", 32, "ipv4"], // Alibaba Cloud metadata
 ]);
+// Allowed for pins, which an operator chose, but not for a DNS answer.
+const privateRanges = blockList([
+  ["10.0.0.0", 8, "ipv4"],
+  ["172.16.0.0", 12, "ipv4"],
+  ["192.168.0.0", 16, "ipv4"],
+  ["100.64.0.0", 10, "ipv4"], // shared address space (carrier-grade NAT)
+  ["192.0.0.0", 24, "ipv4"], // protocol assignments
+  ["198.18.0.0", 15, "ipv4"], // benchmarking
+  ["fc00::", 7, "ipv6"], // unique local
+]);
 function safeAddress(address: string, allowLoopback: boolean) {
   const family = isIP(address);
   // A zone index ("fe80::1%eth0") names an interface, never a pinned host.
@@ -54,15 +71,56 @@ function safeAddress(address: string, allowLoopback: boolean) {
   if (loopback.check(address, type)) return allowLoopback;
   return !denied.check(address, type);
 }
+/** Looks up a host without pins; one address that is not public refuses it. */
+async function publicAddresses(
+  hostname: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+) {
+  // Not dns.lookup(): it cannot be cancelled, and the process cannot end while
+  // it waits for a name server that does not answer. The first timeout leaves
+  // time for the next name server, and then for the request.
+  const resolver = new dns.Resolver({ timeout: 500 });
+  const [ipv4, ipv6] = await Promise.race([
+    Promise.allSettled([
+      resolver.resolve4(hostname),
+      resolver.resolve6(hostname),
+    ]),
+    pause(timeoutMs, undefined, { signal, ref: false }).then(() => {
+      throw new Error("network_timeout");
+    }),
+  ]).finally(() => resolver.cancel());
+  // A host may have addresses of one family only.
+  if (ipv4.status === "rejected" && ipv6.status === "rejected")
+    throw ipv4.reason;
+  const answers = [ipv4, ipv6].flatMap((answer) =>
+    answer.status === "fulfilled" ? answer.value : [],
+  );
+  if (
+    !answers.length ||
+    answers.some(
+      (address) =>
+        !safeAddress(address, false) ||
+        privateRanges.check(address, isIP(address) === 4 ? "ipv4" : "ipv6"),
+    )
+  )
+    throw new MonitorError(422, "dns_address_denied");
+  return answers;
+}
 export function validateTarget(target: PinnedTarget) {
   const url = URL.canParse(target.url) ? new URL(target.url) : null;
+  // `host`, not `hostname`: another port is another service.
+  const unpinned =
+    !target.addresses.length &&
+    url?.protocol === "https:" &&
+    target.unpinnedHosts?.includes(url.host);
   if (
     !url ||
     url.username ||
     url.password ||
     url.hash ||
     !["https:", "http:"].includes(url.protocol) ||
-    target.addresses.length < 1 ||
+    (target.addresses.length < 1 && !unpinned) ||
     target.addresses.length > 8 ||
     target.addresses.some(
       (ip) => !safeAddress(ip, target.allowLoopback === true),
@@ -94,14 +152,23 @@ export async function pinnedRequest(
     hostname = url.hostname.replace(/^\[|\]$/g, "");
   if (isIP(hostname) && !target.addresses.includes(hostname))
     throw new MonitorError(422, "dns_address_denied");
-  // Operator pins are socket destinations, not hints to a second DNS lookup. DNS changes cannot rebind this connection.
-  const selected = {
-    address: isIP(hostname) ? hostname : target.addresses[0],
-    family: isIP(isIP(hostname) ? hostname : target.addresses[0]),
-  };
-  if (!safeAddress(selected.address, target.allowLoopback === true))
-    throw new MonitorError(422, "unsafe_network_target");
-  return new Promise<{ status: number; body: string }>((resolve, reject) => {
+  const started = performance.now(),
+    timeoutMs = options.timeoutMs ?? 2000;
+  const addresses = target.addresses.length
+    ? target.addresses
+    : await publicAddresses(hostname, timeoutMs, options.signal);
+  // The addresses are socket destinations, not hints to a second DNS lookup. DNS changes cannot rebind this connection.
+  // Every one was checked, so Node may try them in turn until one accepts the connection.
+  const pins = addresses.map((address) => ({
+    address,
+    family: isIP(address),
+  }));
+  return new Promise<{
+    status: number;
+    body: string;
+    /** Only when the answer has a Retry-After header. */
+    retryAfter?: string;
+  }>((resolve, reject) => {
     const transport = url.protocol === "https:" ? httpsRequest : httpRequest;
     // Keep original hostname for certificate verification/SNI; pin the actual socket destination.
     const request = transport(
@@ -110,8 +177,14 @@ export async function pinnedRequest(
         method: options.method ?? "GET",
         agent: false,
         rejectUnauthorized: true,
-        lookup: (_hostname, _options, callback) =>
-          callback(null, selected.address, selected.family),
+        // Later, like a real lookup: without a route the connection fails inside
+        // the callback, which nothing would catch before the request is set up.
+        lookup: (_hostname, { all }, callback) =>
+          setImmediate(() =>
+            all
+              ? callback(null, pins)
+              : callback(null, pins[0].address, pins[0].family),
+          ),
         headers: {
           ...options.headers,
           ...(target.token ? { Authorization: `Bearer ${target.token}` } : {}),
@@ -130,22 +203,24 @@ export async function pinnedRequest(
           chunks.push(chunk);
         });
         response.on("error", reject);
+        const retryAfter = response.headers["retry-after"];
         response.on("end", () =>
           resolve({
             status: response.statusCode ?? 0,
             body: Buffer.concat(chunks).toString("utf8"),
+            ...(retryAfter !== undefined && { retryAfter }),
           }),
         );
       },
     );
     const deadline = setTimeout(
       () => request.destroy(new Error("network_timeout")),
-      options.timeoutMs ?? 2000,
+      Math.max(1, timeoutMs - (performance.now() - started)),
     );
     deadline.unref();
     request.once("close", () => clearTimeout(deadline));
     request.once("error", reject);
-    if (options.body) request.write(options.body);
-    request.end();
+    // In one piece, so that it has a Content-Length instead of being chunked.
+    request.end(options.body);
   });
 }

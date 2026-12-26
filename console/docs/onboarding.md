@@ -33,7 +33,7 @@ Use a stable instance identity and the actual collector endpoint. During Vite de
 
 `monitor.request(approvedRoute, ownerFetchHandler)` observes a Fetch-compatible handler. Express, Connect and `node:http` use `app.use(monitor.middleware())`, and a Next.js Route Handler exports the wrapped handler; see [web frameworks](../../docs/web-frameworks.md). `monitor.operation`, `monitor.heartbeat`, `monitor.flush` and `monitor.shutdown` are actual SDK methods.
 
-Continue measured heartbeats at the registered cadence; one initial heartbeat is insufficient. Keep business execution, connections, claims, retries, acknowledgments and transactions with their existing owner. Production monitoring transport is background/bounded; the Console never executes business jobs.
+The generated snippet repeats its heartbeat every 60 seconds; for a database it repeats the probe and reports the result, a failure as Down. Keep that timer, since one initial heartbeat is insufficient: a service without a recent one reads Unknown and its health rules do not run. For source types without a check of their own the snippet reports Unknown until you replace it with the status you measure. Keep business execution, connections, claims, retries, acknowledgments and transactions with their existing owner. Production monitoring transport is background/bounded; the Console never executes business jobs.
 
 ## Engine integration
 

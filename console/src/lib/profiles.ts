@@ -50,6 +50,7 @@ export const profiles = {
       "process.heap",
       "process.cpu_ms",
       "process.event_loop_ms",
+      "process.event_loop_max_ms",
       "process.uptime",
     ],
   },

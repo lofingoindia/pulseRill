@@ -56,7 +56,9 @@ export default function IntegrationsPage() {
         label: services.loading ? "Checking…" : "Not reporting",
       }
     : live.freshness == null
-      ? { tone: "pending", label: "Waiting for first data" }
+      ? live.signals.fromTraces
+        ? { tone: "healthy", label: "Receiving traces" }
+        : { tone: "pending", label: "Waiting for first data" }
       : live.freshness > live.freshnessMs
         ? { tone: "stale", label: `Last data ${duration(live.freshness)} ago` }
         : {

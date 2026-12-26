@@ -275,6 +275,7 @@ export type SpanOptions<T> = {
 type Packet = {
   kind: string;
   body: string;
+  /** Monotonic, like retryAt and every other age and cooldown: a wall-clock step must not hold or expire packets. */
   at: number;
   attempts: number;
   unconfirmed: boolean;
@@ -293,7 +294,8 @@ type Packet = {
 /**
  * Why a recorded span was not delivered. `buffer_full` and `queue_full`: spans
  * came faster than export carried them; `too_large`: past the packet limit;
- * `too_long`: past one hour; `invalid`: an attribute could not be read;
+ * `too_long`: past one hour; `invalid`: an attribute could not be read, or the
+ * span had an empty name or an unknown kind;
  * `rejected`: the collector refused its whole packet; `expired`: its packet
  * ran out of attempts or time; `stopped`: it ended after shutdown began.
  */
@@ -358,11 +360,14 @@ const traceBudgets = new WeakMap<TraceContext, TraceBudget>();
 /** Bounded: the oldest trace ids are forgotten first. */
 const maxTrackedTraces = 10000;
 const traceIdBudgets = new Map<string, TraceBudget>();
+// One iterator for good: a new one per eviction steps over the hole of every
+// entry deleted since the map was last rehashed.
+const oldestTraces = traceIdBudgets.keys();
 function traceBudget(trace: string): TraceBudget {
   let budget = traceIdBudgets.get(trace);
   if (!budget) {
     if (traceIdBudgets.size >= maxTrackedTraces)
-      traceIdBudgets.delete(traceIdBudgets.keys().next().value!);
+      traceIdBudgets.delete(oldestTraces.next().value!);
     budget = { used: 0 };
     traceIdBudgets.set(trace, budget);
   }
@@ -386,15 +391,8 @@ const metricRejectReasons = new Set([
   "custom_storage_reservation",
   "custom_series_limit",
   "series_limit",
+  "unknown_metric",
 ]);
-/** Names that passed `safeCode`: instrumentation reuses a handful of constants. */
-const validCodes = new Set<string>();
-function validCode(name: string) {
-  if (validCodes.has(name)) return true;
-  if (!safeCode.test(name)) return false;
-  if (typeof name === "string" && validCodes.size < 1000) validCodes.add(name);
-  return true;
-}
 const credential = /^hm_[a-f0-9]{24}\.[A-Za-z0-9_-]{43}$/;
 const credentialRule =
   'token must be "hm_", 24 lowercase hex characters, "." and 43 base64url characters';
@@ -406,13 +404,24 @@ function integerOption(name: string, value: number, min: number, max: number) {
 const loopResolutionMs = 20;
 const emptyOperationLabels: Labels = Object.freeze({});
 const ignoreOperation: OperationCompletion = () => {};
-/** A 4xx answer is the client's error, not the server span's. */
-const serverErrorResult = (response: Response) =>
-  response.status === 504
+/** The status a `request()` handler answered with; undefined when it returned no Response. */
+function responseStatus(response: unknown): number | undefined {
+  try {
+    const status = (response as { status?: unknown } | null | undefined)?.status;
+    return typeof status === "number" ? status : undefined;
+  } catch {
+    return undefined; // Never replace the handler's result with a getter's error.
+  }
+}
+/** A 4xx answer is the client's error, not the server span's; no answer is the server's. */
+const serverErrorResult = (response: unknown) => {
+  const status = responseStatus(response);
+  return status === 504
     ? "timeout"
-    : response.status >= 500
+    : status === undefined || status >= 500
       ? "server_error"
       : false;
+};
 /** Spans buffered before export; more are dropped and counted. */
 const maxBufferedSpans = 2048;
 /** Longest span protocol v2 accepts: a stream or long poll up to an hour keeps its span. */
@@ -432,17 +441,17 @@ const minGzipBytes = 1024;
 const tracePacketBytes = 1048576;
 const packetBytes = 262144;
 function failureClass(failure: unknown): TraceSpan["error"] {
-  let code: string | undefined;
+  // The code error.type exports: never a DOMException's numeric legacy code
+  // (AbortSignal.timeout()), and also the one fetch() wraps in `cause`.
+  const code = errorType(failure);
+  let name: unknown;
   try {
-    code =
-      (failure as { code?: string })?.code ??
-      (failure as { name?: string })?.name;
+    name = (failure as { name?: unknown } | null | undefined)?.name;
   } catch {
-    /* Never inspect a failure's message or stack; unsafe getters are ignored. */
+    /* Unsafe getters are ignored. */
   }
-  return ["ETIMEDOUT", "TimeoutError", "UND_ERR_CONNECT_TIMEOUT"].includes(
-    code ?? "",
-  )
+  return name === "TimeoutError" ||
+    ["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT"].includes(code ?? "")
     ? "timeout"
     : ["ECONNREFUSED", "ENOTFOUND"].includes(code ?? "")
       ? "unavailable"
@@ -467,6 +476,14 @@ function errorType(failure: unknown): string | undefined {
   }
   return undefined;
 }
+/** A caller's attributes as they are when the span ends: the object may be reused before the export. */
+function snapshot(attributes: Labels = {}): Labels {
+  try {
+    return { ...attributes };
+  } catch {
+    return attributes; // A getter that throws: the export counts the span as invalid.
+  }
+}
 /** The method fetch() sends: it uppercases these six, and sends any other as given. */
 function fetchMethod(method: unknown = "GET") {
   if (typeof method !== "string") return "_OTHER";
@@ -483,6 +500,8 @@ const redisFacts: SpanFacts = Object.freeze({ type: "redis" });
  */
 const maxAbandonedTransports = 4;
 const abandonedRecoveryMs = 60000;
+/** The first trace leaves this long after its first span, later ones at the regular interval. */
+const firstTraceMs = 1000;
 /** Pause before the next scheduled send after a flush failed in the SDK itself, so a lasting fault is no busy loop. */
 const failedFlushPauseMs = 1000;
 /**
@@ -498,6 +517,8 @@ const failedFlushPauseMs = 1000;
  * fallback (no `url.path`, failing closed; the route label `unmatched`); nothing was dropped.
  * `rejected` with code `metric_refused` (once per metric) means `record()` got
  * an unknown metric or a label that is not allowed: that sample was dropped.
+ * `rejected` with code `span_refused` (once per client) means a span with an
+ * empty name or an unknown kind was not recorded; its work ran as usual.
  * `rejected` with code `queue_full` (once per client) means the export queue
  * or span buffer filled up and telemetry was dropped; see `stats()`.
  */
@@ -512,7 +533,7 @@ export type ExportErrorEvent = {
    * (at most 16). Add each to the service registration to have it stored.
    */
   rejectedLabels?: { metric: string; label: string; value: string | null }[];
-  /** `route_limit`, `callback_failed`, `metric_refused` and `queue_full` only: what happened, in words. */
+  /** `route_limit`, `callback_failed`, `metric_refused`, `span_refused` and `queue_full` only: what happened, in words. */
   message?: string;
 };
 // eslint-disable-next-line no-control-regex
@@ -618,6 +639,8 @@ export class MonitorClient {
   private shutdownSummary: ShutdownReport | null = null;
   private timer?: ReturnType<typeof setInterval>;
   private retryTimer?: ReturnType<typeof setTimeout>;
+  /** Set for good by the first span; see spanPressure(). */
+  private firstTimer?: ReturnType<typeof setTimeout>;
   private scheduledAt = Infinity;
   /** No scheduled send before this (monotonic), after a flush that failed. */
   private pausedUntil = 0;
@@ -638,6 +661,8 @@ export class MonitorClient {
   private readonly resource: string;
   private runtimeTimer?: ReturnType<typeof setInterval>;
   private delay?: ReturnType<typeof monitorEventLoopDelay>;
+  /** The collector drops a metric name it does not know alone; 1.0 refuses the whole packet. */
+  private dropsUnknownMetrics = false;
   private cpu = process.cpuUsage();
   private dropped = 0;
   private failed = 0;
@@ -682,6 +707,7 @@ export class MonitorClient {
     stopped: 0,
   };
   private warnedQueueFull = false;
+  private warnedSpanRefused = false;
   private readonly ordinaryCeiling: number;
   private readonly diagnosticCeiling: number;
   private readonly maxDiagnosticSeconds: number;
@@ -945,7 +971,7 @@ export class MonitorClient {
     this.pending.push({
       kind,
       body: text,
-      at: Date.now(),
+      at: performance.now(),
       attempts: 0,
       unconfirmed: false,
       retryAt: 0,
@@ -1365,6 +1391,11 @@ export class MonitorClient {
       return true;
     }
   }
+  /**
+   * Runs `work` inside a span and returns its result. `name` is any non-empty
+   * text (cut at 512 characters): keep it low-cardinality, such as
+   * `load user`, and put ids in attributes.
+   */
   async span<T>(
     name: string,
     kind: TraceSpan["kind"],
@@ -1385,8 +1416,7 @@ export class MonitorClient {
     fresh: boolean,
     facts?: SpanFacts,
   ): Promise<T> {
-    if (this.stopped || !validCode(name) || !spanKinds.has(kind))
-      return work();
+    if (this.stopped || !this.validSpan(name, kind)) return work();
     const stored = traceStorage.getStore();
     // A finished span's context can linger in timers and listeners created
     // inside it; it is never a parent again.
@@ -1597,12 +1627,12 @@ export class MonitorClient {
           spanId: context?.spanId ?? spanId(),
           parentId: context?.parentId,
           link: context?.link ?? message?.traceId ?? options.link,
-          name,
+          name: name.slice(0, maxV2Name),
           kind,
           start,
           durationMs,
           error,
-          attributes: options.attributes ?? {},
+          attributes: snapshot(options.attributes),
           boundary,
           captureReason: retainedReason,
           ...(message && (kind === "worker" || kind === "consumer")
@@ -1636,6 +1666,22 @@ export class MonitorClient {
         });
       }
     }
+  }
+  /** Whether a span can be recorded: any name but an empty one, and a known kind. Counts and reports a refusal. */
+  private validSpan(name: unknown, kind: TraceSpan["kind"]) {
+    if (typeof name === "string" && name && spanKinds.has(kind)) return true;
+    this.dropped++;
+    this.droppedSpans.invalid++;
+    if (!this.warnedSpanRefused) {
+      this.warnedSpanRefused = true;
+      this.notice(
+        "span_refused",
+        `PulseRill did not record a span: its name must be a non-empty string and its kind one of ${[...spanKinds].join(", ")}. ` +
+          "The work itself ran as usual. Later refusals are only counted, in stats().droppedSpans.invalid.",
+        "PULSERILL_SDK_SPAN",
+      );
+    }
+    return false;
   }
   /** Shared bounded sampled/error/slow admission; unsampled success allocates no span. */
   /** `budget` is the trace slot still to claim; a span() that reserved at start passes none. */
@@ -1689,8 +1735,7 @@ export class MonitorClient {
     work: () => T,
     attributes: Labels = {},
   ): T {
-    if (this.stopped || !validCode(name) || !spanKinds.has(kind))
-      return work();
+    if (this.stopped || !this.validSpan(name, kind)) return work();
     const active = liveContext();
     const parent =
       active?.app === this.options.app &&
@@ -1757,7 +1802,7 @@ export class MonitorClient {
     try {
       return traceStorage.run(context, work);
     } catch (failure) {
-      error = "failed";
+      error = failureClass(failure);
       failureType = errorType(failure);
       throw failure;
     } finally {
@@ -1776,12 +1821,12 @@ export class MonitorClient {
           traceId: context.traceId,
           spanId: context.spanId,
           parentId: context.parentId,
-          name,
+          name: name.slice(0, maxV2Name),
           kind,
           start,
           durationMs,
           error,
-          attributes,
+          attributes: snapshot(attributes),
           boundary: "local",
           captureReason,
           ...(context.traceState ? { traceState: context.traceState } : {}),
@@ -1852,13 +1897,12 @@ export class MonitorClient {
               timedOut = false;
             try {
               const response = await handler(request, ...rest);
-              facts.status = status = response.status;
+              facts.status = status = responseStatus(response);
+              failed = status === undefined;
               return response;
             } catch (error) {
               failed = true;
-              timedOut =
-                (error as { name?: string })?.name === "TimeoutError" ||
-                (error as { code?: string })?.code === "ETIMEDOUT";
+              timedOut = failureClass(error) === "timeout";
               throw error;
             } finally {
               // One wall-clock reading for every series of this request.
@@ -2028,11 +2072,16 @@ export class MonitorClient {
           };
           response.once("finish", () => end(false));
           response.once("close", () => end(!response.writableFinished));
+          // Over before this middleware ran (an earlier one outlived the client
+          // or answered): neither event comes any more, so end it here, once
+          // the router has named the route.
+          const over = response.destroyed || response.writableFinished;
           try {
             next?.();
           } catch (error) {
             thrown = { error };
           }
+          if (over) end(!response.writableFinished);
         });
       this.runSpan(
         "http.request",
@@ -2176,7 +2225,7 @@ export class MonitorClient {
     const start = Date.now(),
       monotonicStart = performance.now();
     try {
-      if (!validCode(name) || (family !== "db" && family !== "redis"))
+      if (typeof name !== "string" || !name || (family !== "db" && family !== "redis"))
         throw Error("Invalid leaf operation");
       const recorders = this.operationRecorders(family, labels);
       const active = liveContext();
@@ -2234,7 +2283,7 @@ export class MonitorClient {
               traceId: parent?.traceId ?? traceId(),
               spanId: spanId(),
               parentId: parent?.spanId,
-              name,
+              name: name.slice(0, maxV2Name),
               kind: family === "db" ? "database" : "client",
               start,
               durationMs,
@@ -2453,6 +2502,7 @@ export class MonitorClient {
     }
   }
   stats() {
+    const retryAt = this.nextRetryAt();
     return {
       dropped: this.dropped,
       flushFailures: this.failed,
@@ -2483,11 +2533,12 @@ export class MonitorClient {
       transportBlocked:
         this.transportBusy ||
         (this.abandonedCalls.size >= maxAbandonedTransports &&
-          Date.now() - this.abandonedCalls.values().next().value!.at < abandonedRecoveryMs),
+          performance.now() - this.abandonedCalls.values().next().value!.at < abandonedRecoveryMs),
       pendingBytes: this.pending.reduce((bytes, packet) => bytes + Buffer.byteLength(packet.body), 0),
-      retryAt: this.nextRetryAt(),
+      /** When export may resume after a failure (epoch ms); 0 or past when nothing waits. */
+      retryAt: retryAt && Math.round(Date.now() + retryAt - performance.now()),
       quotaThrottledPackets: this.pending.filter(
-        (packet) => packet.retryAt > Date.now(),
+        (packet) => packet.retryAt > performance.now(),
       ).length,
       shutdown: this.shutdownSummary ? { ...this.shutdownSummary } : null,
     };
@@ -2717,7 +2768,7 @@ export class MonitorClient {
     this.flushing = completion.finally(() => {
       this.flushing = null;
       if (!this.transportBlocked() && this.pending.length)
-        this.scheduleSend(Math.max(0, this.nextRetryAt() - Date.now()));
+        this.scheduleSend(Math.max(0, this.nextRetryAt() - performance.now()));
       else if (this.spans.length >= this.pressureSpans && this.traceSlots() > 0)
         this.scheduleSend(0);
     });
@@ -2734,7 +2785,7 @@ export class MonitorClient {
   private scheduleSend(delay: number) {
     if (this.stopped || this.options.timers === false) return;
     delay = Math.max(delay, this.pausedUntil - performance.now());
-    const at = Date.now() + delay;
+    const at = performance.now() + delay;
     if (this.retryTimer && this.scheduledAt <= at) return;
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.scheduledAt = at;
@@ -2776,11 +2827,23 @@ export class MonitorClient {
   }
   /**
    * Called before a span is buffered: starts a span-pressure send once that
-   * span completes a full packet and the trace queue has a place for it.
+   * span completes a full packet and the trace queue has a place for it. The
+   * first span also arms one flush, so that a new setup shows its first trace
+   * after a second instead of an interval; a full packet sent sooner replaces it.
    */
   private spanPressure() {
-    if (this.spans.length >= this.pressureSpans - 1 && this.traceSlots() > 0)
+    if (!this.firstTimer && this.options.timers !== false) {
+      this.firstTimer = setTimeout(() => {
+        this.flush().catch(() => {
+          this.failed++;
+        });
+      }, firstTraceMs);
+      this.firstTimer.unref();
+    }
+    if (this.spans.length >= this.pressureSpans - 1 && this.traceSlots() > 0) {
+      clearTimeout(this.firstTimer);
       this.scheduleSend(0);
+    }
   }
   /** A v2 trace packet of already serialized spans, with a new identity unless one is given. */
   private tracePacket(spans: string[], identity = this.identity("traces")) {
@@ -2996,7 +3059,7 @@ export class MonitorClient {
       i < batchSize && this.pending.length && performance.now() < deadline;
       i++
     ) {
-      if (this.transportBlocked() || Date.now() < this.retryAt) break;
+      if (this.transportBlocked() || performance.now() < this.retryAt) break;
       const kinds = new Set<string>();
       const packet = this.pending.find((candidate) => {
         if (kinds.has(candidate.kind)) return false;
@@ -3005,13 +3068,13 @@ export class MonitorClient {
         // independent metrics/heartbeat, or allow a newer trace to skip it.
         return (
           !attempted.has(candidate) &&
-          (Date.now() - candidate.at > 240000 ||
+          (performance.now() - candidate.at > 240000 ||
             candidate.attempts >= 3 ||
-            Date.now() >= candidate.retryAt)
+            performance.now() >= candidate.retryAt)
         );
       });
       if (!packet) break;
-      if (Date.now() - packet.at > 240000 || packet.attempts >= 3) {
+      if (performance.now() - packet.at > 240000 || packet.attempts >= 3) {
         this.pending.splice(this.pending.indexOf(packet), 1);
         this.dropped++;
         this.droppedSpans.expired += packet.spans ?? 0;
@@ -3081,6 +3144,10 @@ export class MonitorClient {
               spanLimit,
               this.options.maxSpansPerTrace ?? 1000,
             );
+          // A 400 without it may be a collector rolled back to 1.0.
+          if (!abandoned && (response.ok || response.status === 400))
+            this.dropsUnknownMetrics =
+              response.headers.get("x-monitor-unknown-metrics") === "dropped";
           const retrySeconds = Number(response.headers.get("retry-after"));
           if (Number.isFinite(retrySeconds) && retrySeconds > 0)
             retryAfterMs = Math.min(60000, retrySeconds * 1000);
@@ -3129,7 +3196,7 @@ export class MonitorClient {
           settled = true;
           if (abandoned) this.abandonedCalls.delete(abandoned);
           release();
-          if (!this.flushing && this.pending.length) this.scheduleSend(Math.max(0, this.nextRetryAt() - Date.now()));
+          if (!this.flushing && this.pending.length) this.scheduleSend(Math.max(0, this.nextRetryAt() - performance.now()));
         });
         const response = await Promise.race([operation, expired]);
         packet.unconfirmed = false;
@@ -3207,7 +3274,7 @@ export class MonitorClient {
           this.report({ kind: "throttled", status, code: errorCode });
           const delay = Math.max(retryAfterMs, Math.min(30000, 1000 * 2 ** (packet.attempts - 1)));
           packet.retryAt =
-            Date.now() + (retryAfterMs ? delay : Math.round(delay * (0.5 + Math.random() * 0.5)));
+            performance.now() + (retryAfterMs ? delay : Math.round(delay * (0.5 + Math.random() * 0.5)));
         } else if (
           status === 429 &&
           retryAfterMs &&
@@ -3223,7 +3290,7 @@ export class MonitorClient {
           this.failed++;
           packet.attempts--;
           this.report({ kind: "unavailable", status, code: errorCode });
-          this.retryAt = Date.now() + Math.max(1000, retryAfterMs);
+          this.retryAt = performance.now() + Math.max(1000, retryAfterMs);
           break;
         } else {
           this.report({ kind: "unavailable", status, code: errorCode });
@@ -3235,7 +3302,7 @@ export class MonitorClient {
           // The transport ignored the abort. Give up on it and free the slot,
           // so one hung call cannot stop every later export; at most
           // maxAbandonedTransports such calls stay outstanding.
-          abandoned = { at: Date.now() };
+          abandoned = { at: performance.now() };
           this.abandonedCalls.add(abandoned);
           this.transportTimeouts++;
           release();
@@ -3266,7 +3333,7 @@ export class MonitorClient {
     // again (#50). A transport that never settles can then leave about one
     // call per retry cooldown behind, each holding what that transport keeps.
     const oldest = this.abandonedCalls.values().next().value!;
-    if (Date.now() - oldest.at < abandonedRecoveryMs) return true;
+    if (performance.now() - oldest.at < abandonedRecoveryMs) return true;
     this.abandonedCalls.delete(oldest);
     return false;
   }
@@ -3381,7 +3448,7 @@ export class MonitorClient {
       kinds.add(packet.kind);
       next = Math.min(
         next,
-        packet.attempts >= 3 || Date.now() - packet.at > 240000
+        packet.attempts >= 3 || performance.now() - packet.at > 240000
           ? 0
           : packet.retryAt,
       );
@@ -3395,13 +3462,20 @@ export class MonitorClient {
     // Automatic draining must not compress the former 15-second export cadence
     // into three immediate outage attempts. Retain the finite attempt/age limits
     // and honor collector-wide overload advice without sleeping business work.
-    this.retryAt = Date.now() + Math.max(15000, retryAfterMs, Math.round(delay * (0.5 + Math.random() * 0.5)));
+    this.retryAt = performance.now() + Math.max(15000, retryAfterMs, Math.round(delay * (0.5 + Math.random() * 0.5)));
   }
   startRuntimeMetrics() {
     if (this.stopped || this.runtimeTimer) return;
     this.delay = monitorEventLoopDelay({ resolution: loopResolutionMs });
     this.delay.enable();
-    this.runtimeTimer = setInterval(() => this.recordRuntime(), 15000);
+    this.runtimeTimer = setInterval(() => {
+      try {
+        this.recordRuntime();
+      } catch {
+        // process.memoryUsage() throws when the process is out of file descriptors.
+        this.dropped++;
+      }
+    }, 15000);
     this.runtimeTimer.unref();
   }
   private recordRuntime() {
@@ -3418,6 +3492,13 @@ export class MonitorClient {
       "process.event_loop_ms",
       Number.isFinite(mean) ? Math.max(0, mean - loopResolutionMs) : 0,
     );
+    // One sample per interval, its longest stall. The mean hides a stall, and
+    // of a gauge only the last value of a minute is stored.
+    if (this.dropsUnknownMetrics)
+      this.record(
+        "process.event_loop_max_ms",
+        Math.max(0, this.delay!.max / 1e6 - loopResolutionMs),
+      );
     this.record("process.uptime", process.uptime());
     this.delay!.reset();
   }
@@ -3425,6 +3506,7 @@ export class MonitorClient {
     if (this.shutdownPromise) return this.shutdownPromise;
     if (this.timer) clearInterval(this.timer);
     if (this.retryTimer) clearTimeout(this.retryTimer);
+    if (this.firstTimer) clearTimeout(this.firstTimer);
     if (this.runtimeTimer) clearInterval(this.runtimeTimer);
     this.delay?.disable();
     this.stopped = true;
@@ -3447,7 +3529,7 @@ export class MonitorClient {
         !this.transportBlocked() &&
         performance.now() < deadline
       ) {
-        const cooldown = Math.max(0, this.nextRetryAt() - Date.now());
+        const cooldown = Math.max(0, this.nextRetryAt() - performance.now());
         if (cooldown) {
           if (cooldown >= deadline - performance.now()) break;
           await new Promise<void>((resolve) => setTimeout(resolve, cooldown));
@@ -3498,6 +3580,8 @@ export type NodeRequest = {
 export type NodeResponse = {
   statusCode: number;
   writableFinished?: boolean;
+  /** Whether its connection is already gone. */
+  destroyed?: boolean;
   /** Whether the status line was sent (the status is then the client's answer). */
   headersSent?: boolean;
   /** The error the server destroyed the response with, if any. */

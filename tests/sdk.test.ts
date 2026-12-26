@@ -96,6 +96,7 @@ test("traceparent validates zero IDs, version, casing and flags", () => {
 test("hot path updates memory and never sends; retry preserves exact batch identity", async (context) => {
   let now = Date.now();
   context.mock.method(Date, "now", () => now);
+  context.mock.method(performance, "now", () => now);
   const packets: string[] = [];
   const client = new MonitorClient({
     ...options,
@@ -440,4 +441,24 @@ test("the SDK package accepts every Node release from 22.3 on", () => {
   const sdk = JSON.parse(readFileSync(join(process.cwd(), "sdk/package.json"), "utf8"));
   // process.getBuiltinModule (22.3) is the newest runtime API the SDK uses.
   assert.equal(sdk.engines.node, ">=22.3.0");
+});
+
+test("runtime metrics that cannot be read never reach the host", async (context) => {
+  context.mock.timers.enable({ apis: ["setInterval"] });
+  const client = new MonitorClient({
+    ...options,
+    runtimeMetrics: true,
+    transport: async () => new Response("{}"),
+  });
+  try {
+    // What Node throws when the process is out of file descriptors.
+    const failing = context.mock.method(process, "memoryUsage", () => {
+      throw Object.assign(new Error("EMFILE: too many open files"), { code: "EMFILE" });
+    });
+    context.mock.timers.tick(15000);
+    assert.equal(failing.mock.callCount(), 1);
+    assert.equal(client.stats().dropped, 1);
+  } finally {
+    await client.shutdown();
+  }
 });

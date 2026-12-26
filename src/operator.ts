@@ -1,9 +1,10 @@
 import Database from "better-sqlite3";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { sendTestAlert } from "./alerts.js";
 import { configuration, type Configuration } from "./config.js";
 import { ownDataDirectory, rejectNewerSchema, storageUse, Store } from "./store.js";
-import { createBackup, restoreBackup, verifyBackup } from "./backup.js";
+import { completeBackup, copyForBackup, createBackup, restoreBackup, verifyBackup } from "./backup.js";
 import { ExpectedError, expectedMessage, readJsonFile, reportFailure } from "./expected-error.js";
 import { MonitorError, type Registration } from "./protocol.js";
 import { version } from "./version.js";
@@ -11,7 +12,7 @@ import { version } from "./version.js";
 // Offline operator workflow. Run as the collector's OS account with the collector stopped.
 // Credentials are emitted exactly once to operator stdout; never route this command to application logs.
 const usage =
-  "Usage: operator version | register FILE | issue FILE | revoke ID | check | backup DIR | verify BACKUP | restore BACKUP";
+  "Usage: operator version | register FILE | issue FILE | revoke ID | check | test-alert | backup DIR [--copy-only] | complete COPY | verify BACKUP | restore BACKUP";
 
 function register(store: Store, value: unknown) {
   const list = Array.isArray(value) ? value : [value];
@@ -60,12 +61,18 @@ function check(config: Configuration) {
   }
 }
 
-async function run([command, value]: string[]) {
+async function run([command, value, option]: string[]) {
   // These never open the Store, so they never migrate the database: an older
   // installation is backed up exactly as it is, before an upgrade migrates it.
   if (command === "version") return console.log(version);
-  if (command === "backup" && value) {
-    const { path, manifest } = await createBackup(configuration().dataDir, value);
+  // Reads only the settings, so it also works while the collector runs.
+  if (command === "test-alert")
+    return console.log(`Test alert accepted by ${await sendTestAlert(configuration())}.`);
+  if (command === "backup" && value && option === "--copy-only")
+    return console.log(JSON.stringify({ unverified: await copyForBackup(configuration().dataDir, value) }));
+  if ((command === "backup" || command === "complete") && value) {
+    const { path, manifest } =
+      command === "complete" ? completeBackup(value) : await createBackup(configuration().dataDir, value);
     return console.log(JSON.stringify({ backup: path, version: manifest.version, schema: manifest.schema }));
   }
   if (command === "verify" && value) {

@@ -233,4 +233,17 @@ ALTER TABLE receipts DROP COLUMN gap;
 CREATE INDEX trace_summaries_failed ON trace_summaries(app,environment,start DESC,trace) WHERE errors>0;
 `,
   },
+  {
+    // Failed traces outlast healthy ones when an app's trace share is full:
+    // the bytes a failed trace takes of the part set aside for them (0: it is
+    // in the ordinary history), their sum per scope, and the oldest trace of
+    // each kind. The index replaces the one of schema 12.
+    version: 19,
+    sql: `
+ALTER TABLE trace_summaries ADD COLUMN kept INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE trace_storage ADD COLUMN kept_bytes INTEGER NOT NULL DEFAULT 0;
+DROP INDEX trace_summaries_expiry;
+CREATE INDEX trace_summaries_expiry ON trace_summaries(app,environment,kept>0,received);
+`,
+  },
 ];

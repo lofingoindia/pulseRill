@@ -121,8 +121,8 @@ test("in-process Console reads have their own budget; network callers stay limit
     });
   // Distinct ranges miss the read cache, so every request reaches the
   // collector. Far past its 120-a-minute read ceiling, the Console's own
-  // 300-a-minute session limit is the only one that applies.
-  for (let index = 0; index < 300; index++) {
+  // 600-a-minute user limit is the only one that applies.
+  for (let index = 0; index < 600; index++) {
     const response = await h.app.inject({
       url: path(index),
       headers: { cookie: owner.cookie },
@@ -130,7 +130,7 @@ test("in-process Console reads have their own budget; network callers stay limit
     assert.equal(response.statusCode, 200, response.body);
   }
   const limited = await h.app.inject({
-    url: path(300),
+    url: path(600),
     headers: { cookie: owner.cookie },
   });
   assert.equal(limited.statusCode, 429);

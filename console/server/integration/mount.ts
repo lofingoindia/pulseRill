@@ -63,6 +63,9 @@ export async function mountConsole(
   // session proves only the password, so it must not spend the user's budget.
   // The key set is bounded by LRU eviction, so many distinct clients never
   // lock everyone out.
+  // One open screen makes about 60 API requests a minute, so a user's budget
+  // covers about ten. Page and asset loads of a user count apart, or a few
+  // loads with an empty cache would use up the data's budget.
   const rates = new MinuteLimiter(3000);
   app.addHook("onRequest", async (request, reply) => {
     if (!(request.routeOptions.config as { pulserill?: boolean }).pulserill)
@@ -80,13 +83,18 @@ export async function mountConsole(
     });
     if (url.protocol === "https:")
       reply.header("Strict-Transport-Security", "max-age=31536000");
-    let key = "ip:" + clientKey(request.ip);
+    let key = "ip:" + clientKey(request.ip),
+      limit = 300;
     try {
-      key = "user:" + identity.read(request, true).user.id;
+      const { id } = identity.read(request, true).user,
+        api = request.routeOptions.url?.startsWith("/console/");
+      key = (api ? "user:" : "pages:") + id;
+      limit = 600;
     } catch {
       // No fully verified session: keep the address key.
     }
-    if (rates.hit(key) > 300) throw new MonitorError(429, "console_rate_limit");
+    if (rates.hit(key) > limit)
+      throw new MonitorError(429, "console_rate_limit");
   });
   mountAuth(app, identity);
   mountStream(app, identity, options.secrets, options.streamLifetimeMs);

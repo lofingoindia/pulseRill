@@ -43,13 +43,15 @@ Native broker, database, benchmark and soak qualifications are separate (`npm ru
 
 ## Release checks
 
-`scripts/release-check.sh` runs every gate a release candidate must pass, in order: the repository hygiene check, the root suite, a consumer install of the packed SDK (`scripts/verify-sdk-package.mjs`), the SDK install commands in the docs, OpenTelemetry interoperability (`npm run test:interop`), the Console and its browser suite, the Docker image build, a native SQLite load inside the image and a store integrity check on a fresh volume. It needs Docker and python3. Run it before you ask for review on anything that touches the build, the image or the deployment:
+`scripts/release-check.sh` runs every gate a release candidate must pass, in order: the repository hygiene check, the root suite, a consumer install of the packed SDK (`scripts/verify-sdk-package.mjs`), the SDK install commands and the release versions in the docs, OpenTelemetry interoperability (`npm run test:interop`), the Console and its browser suite, the Docker image build, a native SQLite load inside the image and a store integrity check on a fresh volume. It needs Docker and python3. Run it before you ask for review on anything that touches the build, the image or the deployment:
 
 ```sh
 bash scripts/release-check.sh
 ```
 
 The hygiene check can also be run on its own with `npm run check:hygiene`. It fails on company or private-application names, the old project name, personal local paths, Windows drive paths, real email addresses, PowerShell or cmd code and calls and the Windows npm wrapper in tracked files. If a match is genuinely unavoidable, add the path to `scripts/hygiene-allowlist.txt` with a comment that says why.
+
+The steps of a release, up to the container image and the SDK's npm package, are in [docs/releasing.md](docs/releasing.md).
 
 ## Pull requests
 

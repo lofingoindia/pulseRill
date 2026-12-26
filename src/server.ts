@@ -73,8 +73,9 @@ const querySchema = z
       .optional(),
     boundary: z.enum(["public", "internal", "local", "legacy"]).optional(),
     captureReason: captureReasonSchema.optional(),
-    aggregate: z.enum(["1", "route"]).optional(),
+    aggregate: z.enum(["1", "all", "route"]).optional(),
     downsample: z.literal("1").optional(),
+    compare: z.literal("previous").optional(),
     event: code.optional(),
     severity: z.enum(["info", "warning", "critical"]).optional(),
     error: z
@@ -194,7 +195,15 @@ export async function createMonitor(
     ...(options.transport
       ? {
           trustProxy: "127.0.0.1",
-          serverFactory: (handler) => createServer((request, response) => {
+          serverFactory: (handler) => createServer({
+            // The only clients are the front and the Console's stream relay in
+            // this process. Both time their requests and streams themselves; a
+            // timer here would be overdue after a long storage stall and close
+            // a connection that holds a request.
+            keepAliveTimeout: 0,
+            headersTimeout: 0,
+            requestTimeout: 0,
+          }, (request, response) => {
             const transport = options.transport!;
             if (request.headers["x-pulserill-transport"] !== transport.secret) {
               response.writeHead(403, { "content-type": "application/json" });
@@ -209,24 +218,14 @@ export async function createMonitor(
               if (typeof id === "string") transport.settled(id);
             };
             response.once("finish", finish);
-            // The network owner destroys this response when its caller goes
-            // away mid-body (#128), so finish never fires. Non-stream routes
+            // The network owner returns the slot when the answer starts. This
+            // report is for an answer lost on the way there: non-stream routes
             // write headers only after their storage work is done, so a close
             // after headers must still return the slot. A route that writes
             // headers before its storage work ends must settle on its own.
             response.once("close", () => {
               if (response.headersSent) finish();
             });
-            // A stream has completed all authorization/storage work once its
-            // headers are written; its socket is governed by separate SSE caps.
-            if (["/v1/stream", "/console/stream"].includes(request.url?.split("?")[0] ?? "")) {
-              const writeHead = response.writeHead;
-              response.writeHead = ((...args: unknown[]) => {
-                const result = Reflect.apply(writeHead, response, args);
-                finish();
-                return result;
-              }) as typeof writeHead;
-            }
             const deadline = request.headers["x-pulserill-deadline"];
             if (typeof deadline === "string" && Number(deadline) < Date.now()) {
               if (isOtlpExport(request.method ?? "", request.url ?? "")) {
@@ -286,10 +285,20 @@ export async function createMonitor(
     // Requests the installed Console signed for an enabled Console user.
     consoleActors = new WeakSet<FastifyRequest>(),
     clients = new Set<Client>();
-  app.server.maxConnections = config.maxConnections;
+  if (options.transport)
+    // The front has applied Node's limit of 1000 header lines, then added its
+    // own: a second limit here would cut those off. It bounds its connections
+    // too, and must not lose one it has already written a request to.
+    app.server.maxHeadersCount = 0;
+  else app.server.maxConnections = config.maxConnections;
   // Trace quota drops (#224), already limited to one line a minute per scope
   // and reason.
   store.warn = (fields, message) => app.log.warn(fields, message);
+  if (config.softLimited)
+    app.log.warn(
+      { softBytes: config.softBytes, hardBytes: config.hardBytes },
+      "HM_STORAGE_SOFT_MB is above 70% of HM_STORAGE_HARD_MB; 70% is used",
+    );
   const loopDelay = monitorEventLoopDelay({ resolution: 20 });
   if (options.timers !== false) loopDelay.enable();
   let cpuStart = process.cpuUsage(),
@@ -337,7 +346,8 @@ export async function createMonitor(
   }[] = [];
   let stopped = false,
     lastPublished = store.sequence(),
-    lastWarning = 0;
+    lastWarning = 0,
+    lastEvaluated = performance.now();
   app.addHook("onRequest", async (request, reply) => {
     reply.header("Cache-Control", "private, no-store");
     if (stopped) throw new MonitorError(503, "shutting_down");
@@ -460,6 +470,8 @@ export async function createMonitor(
     if (request.url.startsWith("/v1/ingest/") && [200, 413, 429].includes(reply.statusCode)) {
       reply.header("X-Monitor-Trace-Limit", String(config.maxTracesPerMinute));
       reply.header("X-Monitor-Span-Limit", String(config.maxSpans));
+      // An SDK sends a metric newer than 1.0 only to a collector that says so.
+      reply.header("X-Monitor-Unknown-Metrics", "dropped");
     }
     return payload;
   });
@@ -537,7 +549,7 @@ export async function createMonitor(
     };
   }
   function coarsen(q: ReturnType<typeof normalizeQuery>) {
-    if (!q.downsample || q.aggregate === "route") return false;
+    if (!q.downsample) return false;
     const maximum = Math.max(
       3600000,
       Math.ceil((q.to - q.from) / 3600000) * 7200000,
@@ -605,21 +617,25 @@ export async function createMonitor(
   // own savepoint (nested Store.transaction), so a rejected packet rolls back
   // alone, and no packet is acknowledged before the shared COMMIT is durable.
   // Execution order, receipts, quotas and accounting are those of running the
-  // packets one after another.
+  // packets one after another. Large packets make a group slow, and everything
+  // else waits for its commit, so past groupMs the rest goes into the next one.
   type Pending = {
     run: () => unknown;
     resolve: (value: unknown) => void;
     reject: (error: unknown) => void;
   };
   const pendingIngest: Pending[] = [];
-  const groupLimit = 16;
+  const groupLimit = 16,
+    groupMs = 100;
   function commitIngestGroup() {
     const group = pendingIngest.splice(0, groupLimit);
     if (pendingIngest.length) setImmediate(commitIngestGroup);
     const outcomes: { error?: unknown; value?: unknown }[] = [];
+    const started = performance.now();
     try {
       store.transaction(() => {
         for (const item of group) {
+          if (outcomes.length && performance.now() - started >= groupMs) break;
           try {
             outcomes.push({ value: item.run() });
           } catch (error) {
@@ -634,6 +650,9 @@ export async function createMonitor(
       for (const item of group) item.reject(error);
       return;
     }
+    const rest = group.splice(outcomes.length);
+    if (rest.length && pendingIngest.unshift(...rest) === rest.length)
+      setImmediate(commitIngestGroup);
     group.forEach((item, index) => {
       const outcome = outcomes[index];
       if ("error" in outcome) item.reject(outcome.error);
@@ -917,26 +936,40 @@ export async function createMonitor(
     q.limit = Number(
       (request.query as InputQuery).limit ?? config.maxQueryPoints,
     );
-    let points: ReturnType<Store["metrics"]>;
-    while (true) {
-      try {
-        points = store.metrics(q);
-        break;
-      } catch (error) {
-        if (!(
-          error instanceof MonitorError &&
-          error.code === "query_series_too_large" &&
-          coarsen(q)
-        ))
-          throw error;
+    q.resolution = store.retainedResolution(
+      q,
+      // The chart of the previous period is drawn next to this one.
+      q.compare ? 2 * q.from - q.to : q.from,
+      q.resolution,
+    );
+    const timeline = () => {
+      while (true) {
+        try {
+          return store.metrics(q);
+        } catch (error) {
+          if (!(
+            error instanceof MonitorError &&
+            error.code === "query_series_too_large" &&
+            coarsen(q)
+          ))
+            throw error;
+        }
       }
-    }
+    };
+    const answer =
+      q.aggregate === "route"
+        ? store.routeTotals(q)
+        : {
+            points: timeline(),
+            total: store.metricTotal(q),
+            ...(q.compare ? { comparison: store.metricComparison(q) } : {}),
+          };
     return result({
       resolution: q.resolution,
       from: q.from,
       to: q.to,
       aggregation: q.aggregate ?? "series",
-      points,
+      ...answer,
       ...(q.downsample
         ? { downsampling: "counter_histogram_sum_gauge_last_per_instance" }
         : {}),
@@ -1079,6 +1112,7 @@ export async function createMonitor(
           "SELECT event,attempts,delivered,outcome FROM alerts WHERE incident=? ORDER BY id DESC LIMIT 20",
           id,
         ),
+        externalAlertsConfigured: !!config.alertUrl,
       });
     },
   );
@@ -1185,7 +1219,10 @@ export async function createMonitor(
     },
   );
   route("GET", "/v1/settings", "read", { querystring: queryJson }, (request) =>
-    result(store.settings(query(request))),
+    result({
+      ...store.settings(query(request)),
+      externalAlertsConfigured: !!config.alertUrl,
+    }),
   );
   const capacityQuery = z.object({ app: code, environment: code }).strict();
   route(
@@ -1412,7 +1449,8 @@ export async function createMonitor(
   });
   app.get(
     "/v1/stream",
-    { schema: { querystring: queryJson } },
+    // A HEAD request would open a stream nobody reads.
+    { exposeHeadRoute: false, schema: { querystring: queryJson } },
     async (request, reply) => {
       const q = query(request),
         credential = auth(request, "read");
@@ -1478,14 +1516,14 @@ export async function createMonitor(
   app.get("/healthz", async () => ({ status: stopped ? "stopping" : "alive" }));
   app.get("/readyz", async (_request, reply) => {
     const storage = store.storage();
-    if (stopped || storage.failure || storage.pressure === "hard")
-      reply.code(503);
-    return {
-      status:
-        stopped || storage.failure || storage.pressure === "hard"
-          ? "unavailable"
-          : "ready",
-    };
+    const unavailable =
+      stopped ||
+      storage.failure ||
+      storage.pressure === "hard" ||
+      // Outages would go unnoticed; far above one slow maintenance pass.
+      (options.timers !== false && performance.now() - lastEvaluated > 120000);
+    if (unavailable) reply.code(503);
+    return { status: unavailable ? "unavailable" : "ready" };
   });
   const openapi = () => {
     const paths: Record<string, unknown> = {};
@@ -1567,7 +1605,7 @@ export async function createMonitor(
       get: {
         security: [],
         responses: {
-          "200": { description: "Storage ready" },
+          "200": { description: "Storage ready and health evaluation running" },
           "503": { description: "Collector unavailable" },
         },
       },
@@ -1611,19 +1649,40 @@ export async function createMonitor(
           guarded(() => {
             sampleRuntime();
             evaluateHealth(store);
+            lastEvaluated = performance.now();
             publish("heartbeat");
           }),
         15000,
       ),
     );
-    let nextMaintenance = 0;
+    // Counted in ticks: after the clock is turned back, a deadline on it would
+    // not come until the old time returned.
+    let maintenanceWait = 0,
+      idlePasses = 0,
+      changes: number | undefined;
+    const totalChanges = () =>
+      store.one<{ changes: number }>("SELECT total_changes() AS changes")!
+        .changes;
     timers.push(
       setInterval(
         () =>
           guarded(() => {
-            if (Date.now() < nextMaintenance) return;
-            const maintenance = store.cleanup();
-            nextMaintenance = Date.now() + (maintenance.pending ? 100 : 1000);
+            if (maintenanceWait-- > 0) return;
+            // Nothing was written since a pass that found nothing to do, so
+            // another would only write and flush its own marker. What expires
+            // with time alone waits for the ninth, within ten seconds.
+            if (idlePasses < 8 && totalChanges() === changes) {
+              idlePasses++;
+              maintenanceWait = 10;
+              return;
+            }
+            idlePasses = 0;
+            changes = undefined;
+            const { pending, pressure, deletedRows } = store.cleanup();
+            // Just over a second, or, with work pending, one tick without a pass,
+            // so that slow passes do not run back to back.
+            maintenanceWait = pending ? 1 : 10;
+            if (!pending && !pressure && !deletedRows) changes = totalChanges();
           }),
         100,
       ),

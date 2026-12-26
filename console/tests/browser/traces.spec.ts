@@ -15,8 +15,8 @@ import {
 const scope = "app=restaurant&environment=production";
 const hex = (seed: number, length: number) =>
   seed.toString(16).padStart(length, "0");
-// Distinct first eight characters: the list shows the ID's start.
-const traceId = (seed: number) => hex(seed, 8) + "c".repeat(24);
+// Distinct last eight characters: the list shows the ID's end.
+const traceId = (seed: number) => "c".repeat(24) + hex(seed, 8);
 const spanId = (seed: number) => hex(seed, 16);
 
 async function noSeriousViolations(page: Page, label: string) {
@@ -175,7 +175,7 @@ test("traces: find a slow failed request by filters or ID and see why it failed"
   );
   // The failed and slow trace reads as both in its row.
   const first = page.locator("tr", {
-    has: page.getByText(traceId(1).slice(0, 8)),
+    has: page.getByText(traceId(1).slice(-8)),
   });
   await expect(first).toContainText("GET /orders");
   await expect(first).toContainText("2 failed spans");
@@ -183,7 +183,7 @@ test("traces: find a slow failed request by filters or ID and see why it failed"
   await expect(first.locator(".duration-cell")).toHaveClass(/error/);
   await expect(
     page
-      .locator("tr", { has: page.getByText(traceId(3).slice(0, 8)) })
+      .locator("tr", { has: page.getByText(traceId(3).slice(-8)) })
       .locator(".duration-cell"),
   ).toHaveClass(/slow/);
   await noSeriousViolations(page, "list");
@@ -302,7 +302,7 @@ test("traces: find a slow failed request by filters or ID and see why it failed"
   await expect(rows).toHaveCount(4);
 
   // The detail: summary, services, first error in one click.
-  await rows.filter({ has: page.getByText(traceId(1).slice(0, 8)) }).click();
+  await rows.filter({ has: page.getByText(traceId(1).slice(-8)) }).click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(
     "GET /orders",
   );
@@ -739,7 +739,7 @@ test("traces: partial traces, producer links and span links, stored or not", asy
   const links = dialog.locator(".span-links li");
   await expect(links).toHaveCount(2);
   await expect(links.first()).toContainText(
-    `Linked from trace ${missingTrace.slice(0, 12)}`,
+    `Linked from trace …${missingTrace.slice(-12)}`,
   );
   const leaked = () =>
     page.evaluate(
@@ -786,6 +786,67 @@ test("traces: partial traces, producer links and span links, stored or not", asy
   // The list marks it partial too.
   await page.goto(`/traces?${scope}`);
   await expect(
-    page.locator("tr", { has: page.getByText(partialTrace.slice(0, 8)) }),
+    page.locator("tr", { has: page.getByText(partialTrace.slice(-8)) }),
   ).toContainText("partial");
+});
+
+test("traces: the summary names a few services in full and counts many", async ({
+  page,
+  monitor,
+}) => {
+  const now = Date.now() - 20000,
+    names = [
+      "api",
+      "notification-fulfilment-service",
+      "warehouse-replenishment-forecast-calculation-worker",
+      "zone-service",
+    ];
+  for (const [at, service] of names.entries()) {
+    const { token } = register(monitor, { service, type: "api" });
+    // The first trace has the first three services, the second all four.
+    for (const trace of at < 3 ? [1, 2] : [2])
+      await v2(monitor, token, service, [
+        {
+          traceId: traceId(trace),
+          spanId: spanId(at + 1),
+          ...(at ? { parentId: spanId(1) } : {}),
+          name: `GET /${service}`,
+          kind: "server",
+          start: now + at,
+          durationMs: 100,
+        },
+      ]);
+  }
+  await signIn(page);
+  const services = page.locator(".trace-summary .summary-services"),
+    chips = services.locator(".service-chip"),
+    legend = page.locator(".lane-legend li");
+  await page.goto(`/traces/${traceId(1)}?${scope}`);
+  await expect(chips).toHaveText(names.slice(0, 3));
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await shot(page, `trace-services-${width}`);
+    // No name runs over the next one or out of its cell.
+    await expect
+      .poll(() =>
+        chips.evaluateAll((chips) =>
+          chips
+            .filter((chip) => {
+              const text = document.createRange();
+              text.selectNodeContents(chip);
+              return (
+                text.getBoundingClientRect().right >
+                chip.getBoundingClientRect().right + 1
+              );
+            })
+            .map((chip) => chip.textContent),
+        ),
+      )
+      .toEqual([]);
+    await noHorizontalOverflow(page);
+  }
+  await page.goto(`/traces/${traceId(2)}?${scope}`);
+  await expect(services).toHaveText("4");
+  await expect(legend).toHaveText(names);
+  await shot(page, "trace-services-many-390");
 });

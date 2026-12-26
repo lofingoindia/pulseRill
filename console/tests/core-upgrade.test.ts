@@ -16,6 +16,7 @@ import {
   revertSchema16,
   revertSchema17,
   revertSchema18,
+  revertSchema19,
 } from "../../tests/schema-history.js";
 import { migrations } from "../../src/migrations.js";
 import { bootstrapOwner } from "../server/bootstrap/service.js";
@@ -108,11 +109,12 @@ async function oldInstallation(t: TestContext) {
     },
     credential,
   );
-  // Version 11 adds exactly this index (and versions 12 to 18 the objects
-  // that revertSchema18 to revertSchema12 remove). Recreate v10 only in this
+  // Version 11 adds exactly this index (and versions 12 to 19 the objects
+  // that revertSchema19 to revertSchema12 remove). Recreate v10 only in this
   // new fixture.
   store.db.exec(
-    revertSchema18 +
+    revertSchema19 +
+      revertSchema18 +
       revertSchema17 +
       revertSchema16 +
       revertSchema15 +

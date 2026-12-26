@@ -98,6 +98,7 @@ export const catalog = {
   "process.heap": "gauge",
   "process.cpu_ms": "counter",
   "process.event_loop_ms": "gauge",
+  "process.event_loop_max_ms": "histogram",
   "process.uptime": "gauge",
   "sdk.dropped": "counter",
   "sdk.flush_failed": "counter",

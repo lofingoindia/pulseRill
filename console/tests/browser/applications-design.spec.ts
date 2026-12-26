@@ -1,5 +1,6 @@
-import { test, expect, signIn } from "./fixtures.js";
+import { test, expect, signIn, register, ingest } from "./fixtures.js";
 import AxeBuilder from "@axe-core/playwright";
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
@@ -401,4 +402,39 @@ test("Applications: responsive directory, direct workspace links, global scope s
   ).toBeVisible();
   await page.getByRole("link", { name: "Back to applications" }).click();
   await expect(page.locator(".application-card")).toHaveCount(3);
+});
+
+test("a closed tooltip never covers the environment links of an application", async ({
+  page,
+  monitor,
+}) => {
+  const issued = register(monitor, { service: "api", type: "api" });
+  // The third failing heartbeat in a row makes it Down.
+  const boot = randomUUID();
+  for (let sequence = 1; sequence <= 3; sequence++) {
+    await ingest(monitor.origin, issued.token, "api", "heartbeat", {
+      boot,
+      sequence,
+      status: "Down",
+      reason: "probe_failed",
+      dependencies: [],
+      capabilities: [],
+    });
+    monitor.evaluate();
+  }
+  await signIn(page);
+  await page.goto(
+    "/applications/restaurant?app=restaurant&environment=production",
+  );
+  const environment = page.locator(".application-environment-nav a"),
+    tooltip = environment.locator(".tooltip");
+  await expect(tooltip).toHaveText("1 service needs attention");
+  await capture(page, "application-environments");
+  await expect(tooltip).toBeHidden();
+  // It still opens for its own mark.
+  await tooltip.locator("xpath=preceding-sibling::*[1]").hover();
+  await expect(tooltip).toBeVisible();
+  await capture(page, "application-environment-tooltip");
+  await page.mouse.move(0, 0);
+  await expect(tooltip).toBeHidden();
 });

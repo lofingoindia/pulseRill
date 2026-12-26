@@ -519,12 +519,10 @@ test("SQLite FULL rolls back receipts, reports failure and recovers after capaci
     const count = f.store.one<{ count: number }>(
       "SELECT COUNT(*) AS count FROM receipts",
     )!.count;
-    assert.equal(
-      f.store.one<{ count: number }>(
-        "SELECT COUNT(*) AS count FROM observations",
-      )!.count,
-      count,
-    );
+    // The instance keeps its newest heartbeat: the last one that was stored.
+    assert.deepEqual(f.store.all("SELECT id FROM observations"), [
+      { id: count },
+    ]);
     f.store.db.pragma(`max_page_count=${pages + 1000}`);
     f.store.ingestHeartbeat(
       {

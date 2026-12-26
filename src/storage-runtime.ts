@@ -3,7 +3,12 @@ import Fastify, {
   type FastifyReply,
   type FastifyRequest,
 } from "fastify";
-import { Agent, request as httpRequest, type ClientRequest } from "node:http";
+import {
+  Agent,
+  maxHeaderSize,
+  request as httpRequest,
+  type ClientRequest,
+} from "node:http";
 import { randomBytes } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import type { EventEmitter } from "node:events";
@@ -23,11 +28,15 @@ type Work = {
   reply: FastifyReply;
   payload: Buffer;
   bytes: number;
+  /** The caller's address: its socket no longer has one once it is closed. */
+  ip: string;
   state: "queued" | "running" | "settled";
   detached: boolean;
   responseStarted?: boolean;
   /** An OTLP export (POST /v1/traces); see limits.otlp. */
   otlp: boolean;
+  /** A native trace packet; see limits.traces. */
+  traces: boolean;
   /** A console password check; see limits.auth. */
   auth: boolean;
   timer: ReturnType<typeof setTimeout>;
@@ -48,6 +57,9 @@ const authRoutes = [
 ] as const;
 const hopHeaders = new Set([
   "connection",
+  // Answered by the public listener; the private one would refuse an unknown
+  // expectation itself (417).
+  "expect",
   "keep-alive",
   "proxy-authenticate",
   "proxy-authorization",
@@ -57,8 +69,9 @@ const hopHeaders = new Set([
   "upgrade",
 ]);
 
-const isStream = (request: FastifyRequest) =>
-  ["/v1/stream", "/console/stream"].includes(request.url.split("?")[0]);
+/** By the matched route: the URL can spell the same path in other ways. */
+const isExport = (request: FastifyRequest) =>
+  isOtlpExport(request.method, request.routeOptions.url ?? request.url);
 
 type StartupPhase = "initializing" | "migrating" | "checking";
 type StartupLog = (fields: object, message: string) => void;
@@ -240,8 +253,17 @@ export async function createStorageRuntime(
     ),
     {
       workerData: { ...options, config, secret } satisfies StorageWorkerOptions,
-      // Not the --import and --require options of the main thread.
-      execArgv: source ? ["--import", "tsx"] : [],
+      // Large packets would grow the space for new objects to more than 100 MB
+      // that then stay in use. Kept small, it costs about a tenth more CPU.
+      // The rest of the heap keeps the limit Node gives it.
+      resourceLimits: { maxYoungGenerationSizeMb: 6 },
+      // Not the --import and --require options of the main thread. The header
+      // limit is the public listener's doubled, so whatever that accepts plus
+      // the headers added in dispatch() fits the private listener too.
+      execArgv: [
+        `--max-http-header-size=${2 * maxHeaderSize}`,
+        ...(source ? ["--import", "tsx"] : []),
+      ],
     },
   );
   const app = Fastify({
@@ -255,6 +277,9 @@ export async function createStorageRuntime(
     bodyLimit: config.bodyBytes,
     requestTimeout: 10000,
     connectionTimeout: 15000,
+    // Node allows 60 s for the headers and looks for requests past either
+    // deadline only every 30 s unless told otherwise.
+    http: { headersTimeout: 10000, connectionsCheckingInterval: 2000 },
     forceCloseConnections: true,
   });
   app.server.maxConnections = config.maxConnections;
@@ -267,14 +292,34 @@ export async function createStorageRuntime(
     done(null, body),
   );
   const limits = Object.freeze({
-    requests: 32,
+    // Room for every process of a large installation to send at once, as they
+    // do after a restart or an outage; `bytes` is what bounds their memory.
+    requests: 128,
     bytes: 8 * 1024 ** 2,
+    // All request bodies still arriving; nobody checked their senders yet. The
+    // first part of each is free, so small packets never wait on large ones;
+    // HM_MAX_CONNECTIONS bounds those parts.
+    uploadBytes: 16 * 1024 ** 2,
+    uploadFreeBytes: 65536,
     active: 8,
+    // Answers their callers are still reading. They hold no slot, but the
+    // storage owner keeps each whole until its last byte is sent. Past this
+    // size in all, the oldest is cut off. The part of one that counts is
+    // limited, so eight of any size can be read at once with others beside.
+    unreadBytes: 128 * 1024 ** 2,
+    unreadAnswerBytes: 12 * 1024 ** 2,
     // Running OTLP exports. One can take a few hundred milliseconds (chunked,
     // see otlp.ts) and holds up to HM_MAX_OTLP_DECODED_BYTES inflated, so
     // they never take every slot and their inflated bodies stay bounded.
     otlp: 2,
+    // Running native trace packets. One brings up to 1000 spans, so they too
+    // leave slots to heartbeats, metrics and reads.
+    traces: 4,
     queueMs: 250,
+    // Ingest waits longer for its slot. A sender that is refused pauses for
+    // seconds, so a burst is better stored a little late than sent again. The
+    // SDK gives up on an answer after 2 s.
+    ingestQueueMs: 1500,
     requestMs: 5000,
     // Console password checks (authRoutes) in the storage owner at once.
     // They take no storage slot and never queue here: the console's password
@@ -291,15 +336,14 @@ export async function createStorageRuntime(
   });
   const agent = new Agent({
     keepAlive: true,
-    // Retire idle upstream sockets before the storage owner does. Its server
-    // keeps Node's 5 s keep-alive (closing after 6 s), but without a client
-    // timeout Node ignores that hint, so a request could be written to a
-    // socket at the instant the owner closes it. That reset cannot be told
-    // apart from a lost owner channel and fails the whole runtime closed.
+    // Only this side retires idle sockets. The storage owner's server never
+    // closes one: after a stall it could close a socket this side has just
+    // written a request to. That reset cannot be told apart from a lost owner
+    // channel and fails the whole runtime closed.
     timeout: 3000,
-    // A socket for every stream, running storage request and password
-    // check, so none of them waits for a socket another kind holds.
-    maxSockets: config.maxSseClients + limits.active + limits.auth,
+    // No maxSockets: a stream, running request, password check or unread
+    // answer never waits for a socket another kind holds. Each kind has its
+    // own limit; for unread answers it is their size (unreadBytes).
     maxFreeSockets: 8,
   });
   const delay = monitorEventLoopDelay({ resolution: 20 });
@@ -313,8 +357,10 @@ export async function createStorageRuntime(
     return utilization * 100;
   };
   const work = new Map<string, Work>();
-  /** Started requests, streams aside, whose caller does not have the whole answer yet. */
+  /** Started requests, open streams aside, whose caller does not have the whole answer yet. */
   const answering = new Set<Work>();
+  /** The sizes of answers their callers are still reading, oldest first. */
+  const unread = new Map<Work, number>();
   const queues: Work[][] = [[], [], []];
   const controls = new Map<
     string,
@@ -326,8 +372,11 @@ export async function createStorageRuntime(
   >();
   let nextId = 0,
     queuedBytes = 0,
+    unreadBytes = 0,
+    uploading = 0,
     active = 0,
     otlpActive = 0,
+    tracesActive = 0,
     authActive = 0,
     nextClass = 0;
   let backendPort = 0,
@@ -348,13 +397,19 @@ export async function createStorageRuntime(
     code: string,
   ) => {
     reply.header("Cache-Control", "no-store");
-    if (!isOtlpExport(request.method, request.url))
+    if (!isExport(request))
       return reply.code(statusCode).send({ error: code });
     const failure = otlpFailure(request.headers["content-type"], statusCode, code);
     return reply.code(statusCode).headers(failure.headers).send(failure.body);
   };
+  const uploadsFull = Object.assign(Error("storage_capacity"), { statusCode: 503 });
   // Requests the front itself refuses, such as a body over its limit.
   app.setErrorHandler((error, request, reply) => {
+    if (error === uploadsFull) {
+      rejected++;
+      reply.header("Retry-After", "1");
+      return refuse(request, reply, 503, "storage_capacity");
+    }
     const statusCode = (error as { statusCode?: number }).statusCode ?? 503;
     const client = statusCode >= 400 && statusCode < 500;
     refuse(
@@ -364,13 +419,52 @@ export async function createStorageRuntime(
       statusCode === 413 ? "body_limit" : client ? "invalid_request" : "storage_unavailable",
     );
   });
-  // Fastify closes the connection after refusing an oversized body. Closing
-  // while a reverse proxy still sends that body resets its connection, and the
-  // proxy may answer its client 502, which exporters retry, instead of this
-  // 413. So read and discard the rest first, but only for five seconds and
-  // 8 MiB (twice the largest body the proxy passes on), then close.
+  /** Refuses a body past its free part, by when it got there: oldest first. */
+  const uploads = new Set<() => void>();
+  app.addHook("preParsing", (_request, reply, payload, done) => {
+    let received = 0,
+      held = 0;
+    // Fastify's body reader listens for errors exactly while it keeps a body:
+    // not for a GET request, nor once it has refused the body itself (413).
+    const kept = () => payload.listenerCount("error") > 0;
+    const release = () => {
+      payload.off("data", count);
+      uploads.delete(refuseUpload);
+      uploading -= held;
+      held = 0;
+    };
+    const refuseUpload = () => {
+      release();
+      // The reader drops what it has and answers with this error.
+      if (kept()) payload.emit("error", uploadsFull);
+    };
+    const count = (chunk: Buffer) => {
+      if (!kept()) return release();
+      received += chunk.length;
+      if (received <= limits.uploadFreeBytes) return;
+      uploading += received - limits.uploadFreeBytes - held;
+      held = received - limits.uploadFreeBytes;
+      uploads.add(refuseUpload);
+      // The oldest go first, and never this one, which just made progress: a
+      // few stalled uploads cannot keep the others out.
+      for (const refuseOldest of uploads) {
+        if (uploading <= limits.uploadBytes) break;
+        if (refuseOldest !== refuseUpload) refuseOldest();
+      }
+    };
+    payload.on("data", count);
+    payload.once("end", release);
+    // Not the request's own close: once answered, an unfinished one has none.
+    reply.raw.once("close", release);
+    done(null, payload);
+  });
+  // Fastify closes the connection after refusing a body it has not read whole.
+  // Closing while a reverse proxy still sends that body resets its connection,
+  // and the proxy may answer its client 502, which exporters retry, instead of
+  // this 413 or 503. So read and discard the rest first, but only for five
+  // seconds and 8 MiB (twice the largest body the proxy passes on), then close.
   app.addHook("onSend", async (request, reply) => {
-    if (reply.statusCode !== 413) return;
+    if (reply.statusCode !== 413 && reply.statusCode !== 503) return;
     const { raw } = request;
     if (raw.complete || raw.destroyed) return;
     reply.removeHeader("connection");
@@ -408,12 +502,28 @@ export async function createStorageRuntime(
     else if (item.state === "running") {
       active--;
       otlpActive -= Number(item.otlp);
+      tracesActive -= Number(item.traces);
     }
     item.state = "settled";
     work.delete(item.id);
     queuedBytes -= item.bytes;
     pump();
   }
+  /** Takes an answer off the unread ones: its caller has it, or never will. */
+  function forget(item: Work) {
+    unreadBytes -= unread.get(item) ?? 0;
+    unread.delete(item);
+  }
+  // Requests a caller sends without waiting (pipelining) are answered in turn.
+  // When the connection is lost, Node before 24.16 closes only the answer being
+  // sent; the ones behind it would keep what they hold for good.
+  app.server.on("connection", (socket) =>
+    socket.once("close", () => {
+      for (const { request, reply } of new Set([...work.values(), ...answering]))
+        if (request.raw.socket === socket && !reply.raw.socket && !reply.raw.destroyed)
+          reply.raw.destroy().emit("close");
+    }),
+  );
   /** Ends all work whose storage owner is gone or no longer waited for. */
   function abandon() {
     for (const item of [...work.values()]) {
@@ -487,7 +597,8 @@ export async function createStorageRuntime(
         const index = queue.findIndex(
           (queued) =>
             queued.state === "queued" &&
-            (!queued.otlp || otlpActive < limits.otlp),
+            (!queued.otlp || otlpActive < limits.otlp) &&
+            (!queued.traces || tracesActive < limits.traces),
         );
         if (index >= 0) {
           item = queue.splice(index, 1)[0];
@@ -495,20 +606,28 @@ export async function createStorageRuntime(
         }
       }
       if (!item) return;
+      start(item);
+    }
+  }
+  /** Dispatches a request, or refuses one that cannot be sent at all. */
+  function start(item: Work) {
+    try {
       dispatch(item);
+    } catch {
+      respond(item, "storage_not_started");
+      settle(item);
     }
   }
   function dispatch(item: Work) {
     item.state = "running";
-    if (!isStream(item.request)) {
-      answering.add(item);
-      item.reply.raw.once("close", () => answering.delete(item));
-    }
+    answering.add(item);
+    item.reply.raw.once("close", () => answering.delete(item));
     if (item.auth) authPeak = Math.max(authPeak, ++authActive);
     else {
       active++;
       otlpActive += Number(item.otlp);
       otlpPeak = Math.max(otlpPeak, otlpActive);
+      tracesActive += Number(item.traces);
     }
     const requestMs = item.auth ? limits.authRequestMs : limits.requestMs;
     clearTimeout(item.timer);
@@ -536,7 +655,7 @@ export async function createStorageRuntime(
     headers["x-pulserill-transport"] = secret;
     headers["x-pulserill-request"] = item.id;
     headers["x-pulserill-deadline"] = String(Date.now() + requestMs);
-    headers["x-forwarded-for"] = item.request.ip;
+    headers["x-forwarded-for"] = item.ip;
     headers["content-length"] = String(item.payload.byteLength);
     const upstream = (item.upstream = httpRequest(
       {
@@ -550,15 +669,36 @@ export async function createStorageRuntime(
       (response) => {
         item.responseStarted = true;
         clearTimeout(item.timer);
+        // The owner answers when its storage work is done, so the permit goes
+        // back now: a caller may take minutes to read a large answer.
+        settle(item);
+        const stream =
+          response.statusCode === 200 &&
+          response.headers["content-type"]?.startsWith("text/event-stream");
+        // A stream has caps of its own, and stopping does not wait for it.
+        if (stream) answering.delete(item);
+        else {
+          const bytes = Math.min(
+            Number(response.headers["content-length"] ?? 0),
+            limits.unreadAnswerBytes,
+          );
+          unread.set(item, bytes);
+          unreadBytes += bytes;
+          response.once("close", () => forget(item));
+          for (const oldest of unread.keys()) {
+            if (unreadBytes <= limits.unreadBytes || oldest === item) break;
+            forget(oldest);
+            // The whole connection: the answer may still wait behind another.
+            oldest.request.raw.socket.destroy();
+          }
+        }
         if (item.detached || item.reply.raw.destroyed) {
-          response.resume();
+          // The caller is gone. A stream would never end by itself.
+          if (stream) response.destroy();
+          else response.resume();
           return;
         }
-        if (
-          response.statusCode === 200 &&
-          response.headers["content-type"]?.startsWith("text/event-stream") &&
-          isStream(item.request)
-        ) {
+        if (stream) {
           item.reply.raw.setTimeout(0);
           response.setTimeout(0);
           // The network owner enforces a lifetime even if the storage owner is
@@ -588,13 +728,15 @@ export async function createStorageRuntime(
       },
     ));
     upstream.on("error", (error: NodeJS.ErrnoException) => {
-      if (item.state === "settled" || item.responseStarted || stopping) return;
+      if (item.responseStarted) return;
       respond(
         item,
         item.request.method === "GET" || item.request.method === "HEAD"
           ? "storage_unavailable"
           : "storage_outcome_unknown",
       );
+      // Settled: the owner is done with this request, only its answer is lost.
+      if (item.state === "settled" || stopping) return;
       // Losing the private owner channel before response headers leaves its
       // execution state unknown. Fail the entire runtime closed; never enqueue
       // replacement work or wait indefinitely for a worker exit notification.
@@ -616,6 +758,9 @@ export async function createStorageRuntime(
     reply: FastifyReply,
     auth = false,
   ) => {
+    const { ip } = request;
+    // The caller reset its connection: nobody is left to answer.
+    if (!ip || reply.raw.destroyed) return reply.hijack();
     if (failed || stopping)
       return refuse(request, reply, 503, "storage_unavailable");
     if (!backendPort) {
@@ -643,7 +788,7 @@ export async function createStorageRuntime(
         queuedBytes + bytes > limits.bytes)
     ) {
       rejected++;
-      if (isOtlpExport(request.method, request.url))
+      if (isExport(request))
         return refuse(request, reply, 503, "storage_capacity");
       return reply
         .code(503)
@@ -656,9 +801,11 @@ export async function createStorageRuntime(
       reply,
       payload,
       bytes,
+      ip,
       state: "queued",
       detached: false,
-      otlp: isOtlpExport(request.method, request.url),
+      otlp: isExport(request),
+      traces: request.routeOptions.url === "/v1/ingest/traces",
       auth,
     } as Work;
     if (auth) {
@@ -666,9 +813,12 @@ export async function createStorageRuntime(
       reply.raw.once("close", () => {
         item.detached = true;
       });
-      dispatch(item);
+      start(item);
       return reply;
     }
+    // OTLP exports are ingest: they share the ingest class with native
+    // packets instead of competing with management writes.
+    const ingest = request.url.startsWith("/v1/ingest/") || item.otlp;
     item.timer = setTimeout(() => {
       if (item.state !== "queued") return;
       rejected++;
@@ -677,20 +827,12 @@ export async function createStorageRuntime(
       // so exporters retry. Other routes keep their documented code.
       respond(item, item.otlp ? "storage_capacity" : "storage_not_started");
       settle(item);
-    }, limits.queueMs);
+    }, ingest ? limits.ingestQueueMs : limits.queueMs);
     work.set(item.id, item);
     queuedBytes += bytes;
     queuePeak = Math.max(queuePeak, work.size - authActive);
     bytePeak = Math.max(bytePeak, queuedBytes);
-    // OTLP exports are ingest: they share the ingest class with native
-    // packets instead of competing with management writes.
-    const kind =
-      request.url.startsWith("/v1/ingest/") || item.otlp
-        ? 0
-        : request.method === "GET"
-          ? 1
-          : 2;
-    queues[kind].push(item);
+    queues[ingest ? 0 : request.method === "GET" ? 1 : 2].push(item);
     retainedQueuePeak = Math.max(
       retainedQueuePeak,
       queues.reduce((sum, queue) => sum + queue.length, 0),
@@ -819,6 +961,8 @@ export async function createStorageRuntime(
         active,
         pending: work.size,
         bytes: queuedBytes,
+        uploading,
+        unread: unreadBytes,
         queuePeak,
         retainedQueuePeak,
         bytePeak,

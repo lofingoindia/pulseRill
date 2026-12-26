@@ -328,3 +328,23 @@ test(
     assert.deepEqual([await open({}), await open({})], [200, 429]);
   },
 );
+test("a HEAD request opens no stream", { timeout: 10000 }, async (t) => {
+  const h = await harness(t),
+    user = await h.login();
+  const base = await listen(h);
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const url = base + "/console/stream?app=restaurant&environment=production";
+  const headers = { cookie: user.cookie };
+  // More than one session may hold.
+  for (let i = 0; i < 5; i++) {
+    const head = await fetch(url, {
+      method: "HEAD",
+      headers,
+      signal: controller.signal,
+    });
+    assert.equal(head.status, 404);
+  }
+  const response = await fetch(url, { headers, signal: controller.signal });
+  assert.equal(response.status, 200);
+});

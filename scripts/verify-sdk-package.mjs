@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fixtureDirectory } from "../tests/owned-directory.ts";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,6 +38,42 @@ try {
       join(root, "sdk"),
     ),
   )[0];
+  // What npm needs to publish it, and nothing in the archive but this source:
+  // sdk/dist keeps the output of files that were since renamed or removed.
+  const published = JSON.parse(
+    readFileSync(join(root, "sdk/package.json"), "utf8"),
+  );
+  if (
+    published.private ||
+    published.license !== "Apache-2.0" ||
+    published.publishConfig?.access !== "public" ||
+    !published.repository?.url ||
+    published.repository.directory !== "sdk" ||
+    !published.description
+  )
+    throw Error("sdk/package.json is not ready to publish");
+  const files = packed.files.map((file) => file.path);
+  const expected = [
+    "LICENSE",
+    "README.md",
+    "package.json",
+    ...readdirSync(join(root, "sdk"))
+      .filter((name) => name.endsWith(".ts"))
+      .flatMap((name) =>
+        [".js", ".d.ts"].map((ext) => `dist/${name.slice(0, -3)}${ext}`),
+      ),
+  ];
+  const extra = files.filter((file) => !expected.includes(file)),
+    missing = expected.filter((file) => !files.includes(file));
+  if (extra.length || missing.length)
+    throw Error(
+      `SDK archive: unexpected ${extra.join(", ") || "none"}, missing ${missing.join(", ") || "none"}; remove sdk/dist and build again`,
+    );
+  for (const entry of Object.values(published.exports).flatMap((value) =>
+    typeof value === "string" ? value : Object.values(value),
+  ))
+    if (!files.includes(entry.slice(2)))
+      throw Error(`SDK archive lacks its export ${entry}`);
   writeFileSync(
     join(consumer, "package.json"),
     JSON.stringify({ private: true, type: "module" }),
@@ -103,7 +139,7 @@ const publisher = rabbitmqPublisher(client, new OwnerChannel(), queue, { confirm
 let confirmed = false;
 if (publisher.sendToQueue("orders",content,publishOptions,(error)=>{ if(error) throw error; confirmed=true; }) !== false || !confirmed) throw Error("Broken publisher signature or return");
 publisher.dispose();
-const consumer = rabbitmqConsumer(client,queue,async (message)=>message.fields.deliveryTag);
+const consumer = rabbitmqConsumer(client,queue,async (message)=>message?.fields.deliveryTag);
 if (await consumer({ fields:{ deliveryTag:7, redelivered:false }, properties:{} }) !== 7) throw Error("Broken consumer export");
 const bullIdentity = { engine:"bullmq" as const, queue:"orders" };
 const bullOwnerResult = {}, bullOwnerOptions = Object.freeze({ delay:5 });

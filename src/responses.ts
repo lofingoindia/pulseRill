@@ -73,6 +73,7 @@ const capacity = scopeSchema.extend({
     configuredHours: integer,
     oldestRetainedAt: nullable,
     effectiveHours: number,
+    failedEffectiveHours: number,
     evictedTraces: integer,
     lastEvictedAt: nullable,
     dropped: z
@@ -168,6 +169,10 @@ const service = registrationSchema
       errorRate: nullable,
       p95: nullable,
       samples: number,
+      fromTraces: z.boolean().meta({
+        description:
+          "True when requests, errors, timeouts and p95 are counted from the server spans received over OTLP and not from metrics the service sends itself. Sampling lowers these counts.",
+      }),
       backlog: nullable,
       oldestDueSeconds: nullable,
     }),
@@ -175,7 +180,10 @@ const service = registrationSchema
   .passthrough();
 const point = scopeSchema
   .extend({
-    service: z.string(),
+    service: z.string().nullable().meta({
+      description:
+        "The service measured, or null when the point sums every service: with aggregate=all and no `service` filter.",
+    }),
     instance: z.string().nullable().meta({
       description:
         "The instance measured, or null when the point sums every instance: a counter or histogram read without an `instance` filter. Gauges are never merged.",
@@ -197,6 +205,14 @@ const point = scopeSchema
     overflow: integer,
   })
   .passthrough();
+const metricTotal = z.object({
+  from: integer,
+  to: integer,
+  value: number,
+  count: integer,
+  sum: number,
+  buckets: z.array(number),
+});
 const policy = z
   .object({
     policy: policySchema,
@@ -532,6 +548,21 @@ export function responseData(path: string, method: string) {
         to: integer,
         resolution: integer,
         points: z.array(point),
+        total: metricTotal.optional().meta({
+          description:
+            "The one counter or histogram of the query summed over the whole range, whatever the resolution of the points, with the window it covers. The window starts later than asked where history does, and covers whole five-minute or hourly slots where nothing finer is retained. Absent for gauges, for aggregate=route and when nothing was recorded.",
+        }),
+        comparison: z
+          .object({ current: metricTotal, previous: metricTotal })
+          .optional()
+          .meta({
+            description:
+              "With compare=previous, the totals of two periods as long as the range in whole slots, one after the other, from the finest slots retained for both. They end with the last whole slot of the range that is fully reported. Absent when history does not reach back that far or either period recorded nothing.",
+          }),
+        routes: integer.optional().meta({
+          description:
+            "With aggregate=route, how many service/route pairs reported in the range. `points` holds the busiest `limit` of them.",
+        }),
       })
       .passthrough();
   else if (path === "/v1/events")
@@ -576,9 +607,13 @@ export function responseData(path: string, method: string) {
           event: z.string(),
           attempts: integer,
           delivered: nullable,
-          outcome: z.string().nullable(),
+          outcome: z.string().nullable().meta({
+            description:
+              "null (not tried yet), accepted, rejected or transport_failed (retried), or why it will not be sent: expired, muted, no_receiver, not_announced.",
+          }),
         }),
       ),
+      externalAlertsConfigured: z.boolean(),
     });
   else if (path.endsWith("/acknowledge"))
     schema = z.object({ acknowledged: z.boolean() });
@@ -620,6 +655,7 @@ export function responseData(path: string, method: string) {
               allocation: z.literal("equal_registered_app_ceiling"),
             }),
             cleanup: z.string(),
+            externalAlertsConfigured: z.boolean(),
           });
   else if (path === "/v1/settings/audit")
     schema = z.array(
@@ -672,11 +708,12 @@ export function responseData(path: string, method: string) {
           "Metric entries (one series each) dropped from this packet; the rest were stored. 0 for an identical replay.",
       }),
       rejectedSamples: integer.meta({
-        description: "Samples in the dropped entries.",
+        description:
+          "Samples in the dropped entries; an unknown_metric entry without a count is one.",
       }),
       rejectReasons: z.record(z.string(), integer).meta({
         description:
-          "Dropped entries by reason: label_not_registered (a custom entry's label key or value that its definition does not declare; built-in labels need no registration), custom_sample_limit (past the metric's per-UTC-minute sample quota), custom_storage_reservation (the definition's estimated daily growth at the service's active instances is over HM_MAX_CUSTOM_DAILY_MB, for example after an extra instance; it fits again once instances stop sending), custom_series_limit (a new series past the definition's maxSeries) or series_limit (a new series, built-in or custom, past the service's or app's series ceiling; the ceilings and maxSeries count series written in the last hour). Empty when nothing was dropped.",
+          "Dropped entries by reason: label_not_registered (a custom entry's label key or value that its definition does not declare; built-in labels need no registration), custom_sample_limit (past the metric's per-UTC-minute sample quota), custom_storage_reservation (the definition's estimated daily growth at the service's active instances is over HM_MAX_CUSTOM_DAILY_MB, for example after an extra instance; it fits again once instances stop sending), custom_series_limit (a new series past the definition's maxSeries), series_limit (a new series, built-in or custom, past the service's or app's series ceiling; the ceilings and maxSeries count series written in the last hour) or unknown_metric (a built-in name this collector does not know, from a newer SDK). Empty when nothing was dropped.",
       }),
       rejectedMetricNames: z.array(z.string()).meta({
         description:

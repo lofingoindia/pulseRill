@@ -29,7 +29,7 @@ npm test
 step "Packed SDK installs and runs in a separate consumer"
 node scripts/verify-sdk-package.mjs
 
-step "SDK install commands in the docs run as written"
+step "SDK install commands in the docs run as written, and the docs name this release"
 node scripts/check-docs-install.mjs
 
 step "OpenTelemetry interoperability (needs python3)"

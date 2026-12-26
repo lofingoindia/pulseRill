@@ -33,6 +33,8 @@ test(
           HM_PORT: String(port),
           HM_DATA_DIR: allocation.directory,
           HM_DISK_HEADROOM_MB: "0",
+          HM_STORAGE_SOFT_MB: "80",
+          HM_STORAGE_HARD_MB: "100",
           HM_ACTOR_KEY: "a".repeat(64),
         },
         stdio: ["ignore", "pipe", "pipe"],
@@ -66,6 +68,13 @@ test(
       assert.ok(
         !lines.some((line) => /Server listening/.test(String(line.msg))),
         stdout,
+      );
+      // A soft budget the hard one has no room for is lowered, and said once.
+      assert.deepEqual(
+        lines
+          .filter((line) => /HM_STORAGE_SOFT_MB/.test(String(line.msg)))
+          .map((line) => [line.level, line.softBytes / 1048576]),
+        [[40, 70]],
       );
       assert.ok(!/a{64}/.test(stdout + stderr), "secrets must never be logged");
       assert.equal(stderr, "");

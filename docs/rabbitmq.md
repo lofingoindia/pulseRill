@@ -2,13 +2,14 @@
 
 See [job/trace metadata contracts](jobs-and-trace-metadata.md) for negotiated producer service/span evidence and optional `timing(message)` owner-known execution facts. `timing` is synchronous: a promise returned from it is ignored and its rejection is swallowed. Redelivery does not establish an attempt number or eligibility timestamp.
 
-The optional `@pulserill/sdk/rabbitmq` entry observes existing owner-created AMQP handles. It imports no RabbitMQ driver and starts no connection, channel, consumer, queue or timer. Native qualification used RabbitMQ **4.3.6**, Erlang OTP **28.5.0.7** and amqplib **2.2.0**. Other drivers may supply the documented structural handles; that alone does not qualify their behavior.
+The optional `@pulserill/sdk/rabbitmq` entry observes existing owner-created AMQP handles. It imports no RabbitMQ driver and starts no connection, channel, consumer, queue or timer. Native qualification used RabbitMQ **4.3.6**, Erlang OTP **27.3.4.19** (the `rabbitmq:4.3.6-management` image) and amqplib **2.2.0**. Other drivers may supply the documented structural handles; that alone does not qualify their behavior.
 
 Register the publisher, consumer and broker-monitor sources through the [online admin API](online-management.md). Enable the required `queue.*` names, fixed `engine`, `queue` and optional `vhost` label values, and diagnostic span codes `queue.publish` / `queue.process`. Register broker capabilities/reasons used by the adapter. Raw queue/vhost names may contain characters excluded from telemetry labels: map them to reviewed aliases. Never use customer IDs, delivery tags, message IDs, routing payloads or job data as labels. The broker source type is `rabbitmq`; a mixed API/worker source can keep its existing immutable type and enable queue metrics.
 
 ## Owner-created publisher and consumer handles
 
 ```ts
+import type { ConsumeMessage } from "amqplib";
 import {
   rabbitmqPublisher,
   rabbitmqConsumer,
@@ -44,7 +45,9 @@ const acceptedByBuffer = publisher.sendToQueue(
 // Keep the application's existing handling of false, drain and confirms.
 
 const reportAck = rabbitmqAcknowledgements(workerMonitor, queue);
-const handler = rabbitmqConsumer(workerMonitor, queue, async (message) => {
+const handler = rabbitmqConsumer(workerMonitor, queue, async (message: ConsumeMessage | null) => {
+  // The broker cancelled the consumer (its queue was deleted): consume again or stop.
+  if (!message) return resumeConsuming();
   const result = await originalBusinessHandler(message);
   // If this is the owner's existing success policy:
   consumerChannel.ack(message);
@@ -66,7 +69,7 @@ The facade preserves Buffer identity, synchronous boolean returns, the driver's 
 
 `queue.published` means the driver's publish invocation returned. A false return is buffer backpressure; it does not mean broker rejection. `queue.confirmed` means a native confirmation callback accepted the publication; it does not prove consumer processing. amqplib 2.2.0's native `message nacked` callback increments `queue.publish_failed`. Synchronous invocation failures also increment that counter without claiming broker durability. A transport close, unknown confirmation error or expired observation increments `queue.publish_uncertain`; the owner decides whether/how to retry. No monitor retry occurs. Publish duration measures the invocation; confirm duration measures the finite observed confirmation delay. Pending observation is capped at 128; excess is counted as `queue.observation_dropped` while original owner callbacks continue.
 
-`queue.delivered`, `redelivered`, `processed`, `failed` and `processing_duration` describe wrapper executions and handler results. Handler success is separate from ACK success. `acks`, `nacks` and `requeues` are explicit owner reports. The adapter does not guess how many deliveries an `allUpTo` acknowledgment covered; supply a known `count`. `terminal` requires an explicit owner report and does not infer a configured dead-letter route from a reject. Broker `terminal_ready` is an independently observed allowlisted dead-letter queue depth.
+`queue.delivered`, `redelivered`, `processed`, `failed` and `processing_duration` describe wrapper executions and handler results. A `null` message (amqplib's signal that the broker cancelled the consumer) goes to your handler as it is and records nothing; handle it there, as without the SDK. Handler success is separate from ACK success. `acks`, `nacks` and `requeues` are explicit owner reports. The adapter does not guess how many deliveries an `allUpTo` acknowledgment covered; supply a known `count`. `terminal` requires an explicit owner report and does not infer a configured dead-letter route from a reject. Broker `terminal_ready` is an independently observed allowlisted dead-letter queue depth.
 
 ## Trace propagation (default)
 
@@ -141,7 +144,7 @@ const workerTrust = new MessageTraceTrust(workerMonitor.options, {
 // Construct consumer with { trust:workerTrust }.
 ```
 
-Configure separate 32–512 byte trace keys per reviewed service/engine/queue/vhost edge. HTTP trust never grants queue trust. Each trust object permits at most 20 peers and 20 destinations. The default lifetime is one hour; both ends may explicitly configure 60 seconds through seven days for delayed work. Message trust is opt-in and keeps its semantics: a verified message starts a **new trace** linked to the producer and follows the producer's sampled flag; each retry/redelivery is a separate attempt. With `trust` configured on the consumer, an unverified W3C context is only linked, not continued, and invalid or expired proofs start unlinked execution. Business work is never blocked. Producer/consumer spans never remain open across queue waiting time.
+Configure separate 32–512 byte trace keys per reviewed service/engine/queue/vhost edge. HTTP trust never grants queue trust. Each trust object permits at most 20 peers and 20 destinations. The default lifetime is one hour; both ends may explicitly configure 60 seconds through seven days for delayed work. Message trust is opt-in and keeps its semantics: a verified message starts a **new trace** linked to the producer and follows the producer's sampled flag; each retry/redelivery is a separate attempt. With `trust` configured on the consumer, the W3C context of a message without a valid proof (unsigned, invalid or expired) is only linked, not continued: the execution is a new trace that names no producer. Business work is never blocked. Producer/consumer spans never remain open across queue waiting time.
 
 For another language, write AMQP headers `traceparent` and `x-monitor-message-proof`. The proof is `base64url(UTF8(JSON)).base64url(HMAC-SHA256(key, "health-monitor-message-v1\n" + payloadBase64url))`, without padding. Its JSON must contain exactly `v:1`, `app`, `environment`, `service` (sender), `to` (receiver), `engine`, `queue` (reviewed alias), `vhost` (alias or empty string), `at` (Unix milliseconds), `expires` (Unix milliseconds) and `parent` (exact W3C header). Sign the transmitted base64url bytes; serialization order is not independently canonicalized. Match the exact application/environment/recipient/engine/aliases/known sender and parent. Verify the HMAC in constant time, expiry, a maximum five-second future clock lead and the receiver's configured maximum lifetime.
 

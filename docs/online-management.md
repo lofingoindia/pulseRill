@@ -114,7 +114,7 @@ Source limits use the same service revision:
 }
 ```
 
-These limits can only lower environment caps. Batches/points are counted across all of the service's credentials within the same transaction as the receipt and metrics. Disabling denies subsequent ingestion, including duplicate retries; it preserves historical data. Issuance/rotation is unavailable for disabled sources. Revocation remains available for recovery. Re-enabling restores accepted receipt idempotency.
+These limits can only lower environment caps. Batches/points are counted across all of the service's credentials within the same transaction as the receipt and metrics. Disabling denies subsequent ingestion, including duplicate retries; it preserves historical data. At the next health evaluation (within 15 seconds) the source shows as Unknown with reason `source_disabled`, and its open incident is resolved, with `source_disabled` instead of `resolved` in the incident's timeline. Issuance/rotation is unavailable for disabled sources. Revocation remains available for recovery. Re-enabling restores accepted receipt idempotency.
 
 ## Source credentials
 

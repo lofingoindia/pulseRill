@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { setTimeout as pause } from "node:timers/promises";
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { once } from "node:events";
-import { request as httpRequest, type IncomingMessage } from "node:http";
-import type { Socket } from "node:net";
+import { Agent, request as httpRequest, type IncomingMessage } from "node:http";
+import { connect, type Socket } from "node:net";
+import { Worker } from "node:worker_threads";
 import { fixture, metricBatch } from "./fixture.js";
 import { createStorageRuntime } from "../src/storage-runtime.js";
 import { Store } from "../src/store.js";
@@ -220,6 +221,7 @@ async function mounted() {
   });
   const endpoint = await runtime.app.listen({ host: "127.0.0.1", port: 0 });
   return {
+    f,
     runtime,
     endpoint,
     async call(method: string, path: string) {
@@ -284,6 +286,56 @@ test("a request past the storage queue's limit is refused at once with 503 stora
   }
 });
 
+test("the storage worker's space for new objects is small, and the rest of its heap has Node's own limit", async () => {
+  const r = await mounted();
+  try {
+    const plain = new Worker(
+      'const { parentPort, resourceLimits } = require("node:worker_threads"); parentPort.postMessage(resourceLimits);',
+      { eval: true },
+    );
+    const [usual] = await once(plain, "message");
+    const own = await (await fetch(r.endpoint + "/fixture/memory")).json();
+    assert.deepEqual(own, { ...usual, maxYoungGenerationSizeMb: 6 });
+  } finally {
+    await r.close();
+  }
+});
+
+test("a burst of ingest waits for slots that a read is refused for after a quarter of a second", async () => {
+  const r = await mounted();
+  try {
+    const held = Array.from({ length: r.runtime.limits.active }, () => r.call("GET", "/fixture/hold"));
+    while ((await r.runtime.snapshot()).execution.active < r.runtime.limits.active) await pause(5);
+    // Without a credential: 401 is the storage owner's own answer.
+    const burst = Array.from({ length: 100 }, () => r.call("POST", "/v1/ingest/metrics"));
+    assert.deepEqual(await r.call("GET", "/fixture/client"), {
+      status: 503,
+      error: "storage_not_started",
+      retryAfter: null,
+    });
+    assert.deepEqual([...new Set((await Promise.all(burst)).map((reply) => reply.status))], [401]);
+    for (const reply of await Promise.all(held)) assert.equal(reply.status, 200);
+  } finally {
+    await r.close();
+  }
+});
+
+test("native trace packets leave storage slots to other requests", async () => {
+  const r = await mounted();
+  try {
+    const busy = r.call("POST", "/fixture/busy?ms=800");
+    await pause(50);
+    const traces = Array.from({ length: r.runtime.limits.active }, () => r.call("POST", "/v1/ingest/traces"));
+    await pause(100);
+    // Started at once, although the storage thread answers after the usual wait.
+    const reads = Array.from({ length: 3 }, () => r.call("GET", "/fixture/client"));
+    for (const reply of await Promise.all([busy, ...reads])) assert.equal(reply.status, 200);
+    for (const reply of await Promise.all(traces)) assert.equal(reply.status, 401);
+  } finally {
+    await r.close();
+  }
+});
+
 test("when the storage worker dies, only a write it had started has an unknown outcome", async () => {
   const r = await mounted();
   try {
@@ -341,6 +393,85 @@ test("stopping lets a slow reader have the rest of an answer the storage owner h
     assert.equal(bytes, 8 * 1024 ** 2);
     await closing;
   } finally {
+    await r.close();
+  }
+});
+
+test("callers that read large answers slowly hold no storage slot and get them whole; past the bound only the oldest is cut off", async () => {
+  const r = await mounted();
+  const agent = new Agent({ maxSockets: Infinity });
+  /** The start of an answer; the rest arrives when it is read. */
+  const open = async (mib = 8) => {
+    const request = httpRequest(r.endpoint + "/fixture/large?mib=" + mib, { agent });
+    request.end();
+    return ((await once(request, "response")) as [IncomingMessage])[0];
+  };
+  const read = async (answer: IncomingMessage) => {
+    let bytes = 0;
+    try {
+      for await (const chunk of answer) bytes += (chunk as Buffer).length;
+      return bytes;
+    } catch (error) {
+      return (error as { code?: string }).code;
+    }
+  };
+  const answer = 8 * 1024 ** 2;
+  try {
+    const { active, unreadBytes } = r.runtime.limits;
+    // As many as there are slots, whatever their size.
+    const largest = [];
+    while (largest.length < active) largest.push(await open(24));
+    assert.ok(active * 24 * 1024 ** 2 > unreadBytes);
+    assert.equal((await fetch(r.endpoint + "/readyz")).status, 200);
+    assert.deepEqual(await Promise.all(largest.map(read)), Array(active).fill(3 * answer));
+    const answers = [];
+    while (answers.length <= active) answers.push(await open());
+    assert.equal((await r.runtime.snapshot()).execution.active, 0);
+    assert.equal((await fetch(r.endpoint + "/readyz")).status, 200);
+    // As many as the bound holds, then one more.
+    while (answers.length <= unreadBytes / answer) answers.push(await open());
+    const [oldest, ...rest] = await Promise.all(answers.map(read));
+    assert.equal(oldest, "ECONNRESET");
+    assert.deepEqual(rest, Array(unreadBytes / answer).fill(answer));
+    assert.equal((await r.runtime.snapshot()).execution.unread, 0);
+  } finally {
+    agent.destroy();
+    await r.close();
+  }
+});
+
+test("answers that wait behind another on their connection count too, and go when the connection does", async () => {
+  const r = await mounted();
+  const callers: Socket[] = [],
+    connections: Socket[] = [];
+  r.runtime.app.server.on("connection", (socket) => connections.push(socket));
+  const unread = async () => (await r.runtime.snapshot()).execution.unread;
+  const get = (path: string) =>
+    `GET ${path} HTTP/1.1\r\nHost: collector\r\nAuthorization: Bearer ${r.f.read.token}\r\n\r\n`;
+  try {
+    // Each sends for an open stream and for large answers after it, all at
+    // once, until the bound closes the connection with the oldest answer.
+    while (!connections[0]?.destroyed && callers.length < 10) {
+      const caller = connect(Number(new URL(r.endpoint).port), "127.0.0.1");
+      caller.on("error", () => {});
+      callers.push(caller);
+      caller.write(
+        get("/v1/stream?" + new URLSearchParams(r.f.scope)) + get("/fixture/large").repeat(8),
+      );
+      await once(caller, "data");
+      await pause(200);
+    }
+    assert.ok(connections[0].destroyed);
+    assert.ok(!connections.at(-1)!.destroyed);
+    for (const caller of callers) caller.destroy();
+    for (let i = 0; i < 100 && (await unread()); i++) await pause(20);
+    assert.equal(await unread(), 0);
+    // Stopping finds no answer to wait for.
+    const started = performance.now();
+    await r.runtime.close();
+    assert.ok(performance.now() - started < 4000);
+  } finally {
+    for (const caller of callers) caller.destroy();
     await r.close();
   }
 });
@@ -528,12 +659,12 @@ test("worker failure fails closed and releases ownership only with the dead work
 });
 
 test(
-  "the network owner closes idle storage-owner sockets before the owner's keep-alive deadline",
+  "only the network owner closes idle storage-owner sockets",
   { timeout: 20000 },
   async () => {
     // Reusing a socket at the instant the owner closes it resets the request,
-    // which the runtime must treat as a lost owner channel. The client side
-    // therefore has to retire idle sockets first (the owner closes them at 6 s).
+    // which the runtime must treat as a lost owner channel. The owner therefore
+    // never closes one, and the client side has to retire them.
     const f = fixture();
     f.store.close();
     const runtime = await createStorageRuntime({

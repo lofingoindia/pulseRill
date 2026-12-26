@@ -9,7 +9,7 @@ A small, self-hosted observability service: one container that collects metrics,
 | Logs | **Not supported.** There is no log ingestion |
 | OpenTelemetry metrics and logs, OTLP over gRPC | **Not supported.** Only `POST /v1/traces` is served |
 
-Around that: health and incidents per service, HTTPS alerts, MySQL, PostgreSQL, ClickHouse and Redis checks, RabbitMQ and BullMQ queues, users with MFA, and backup, update and rollback commands. It runs as one process on one host, so it does not cluster.
+Around that: health and incidents per service, alerts to Slack, Discord or an HTTPS receiver of your own, MySQL, PostgreSQL, ClickHouse and Redis checks, RabbitMQ and BullMQ queues, users with MFA, and backup, update and rollback commands. It runs as one process on one host, so it does not cluster.
 
 ## Quick start
 
@@ -32,7 +32,7 @@ mkdir ~/hello-api   # the example app
 ```sh
 cd ~/pulseRill && npm ci --ignore-scripts && npm run build:sdk && npm pack ./sdk
 cd ~/hello-api && npm init -y
-npm install ~/pulseRill/pulserill-sdk-1.0.8.tgz
+npm install ~/pulseRill/pulserill-sdk-1.1.0.tgz
 ```
 
 **4. Save this as `~/hello-api/app.mjs`:**
@@ -67,7 +67,7 @@ createServer((req, res) =>
 NODE_EXTRA_CA_CERTS=~/pulserill-local-ca.crt node --env-file=.env app.mjs
 ```
 
-Within 15 seconds **Traces** in the Console shows `GET /hello` with `hello.greet` inside it. Already using OpenTelemetry? Point its exporter at PulseRill instead of steps 3 to 5: [Python, Go, Java and Node.js](docs/otlp.md#from-an-opentelemetry-sdk).
+Within a few seconds **Traces** in the Console shows `GET /hello` with `hello.greet` inside it. Already using OpenTelemetry? Point its exporter at PulseRill instead of steps 3 to 5: [Python, Go, Java and Node.js](docs/otlp.md#from-an-opentelemetry-sdk).
 
 Next: [Express and Next.js](docs/quickstart.md), and [installing on a server](deploy/README.md) with a real domain, from a release tag. `./pulserill.sh` in `deploy/` also makes backups, updates and rolls back.
 

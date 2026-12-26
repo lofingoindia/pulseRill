@@ -8,6 +8,7 @@ import {
 } from "./fixtures.js";
 import { testPassword } from "../harness.js";
 import AxeBuilder from "@axe-core/playwright";
+import { randomUUID } from "node:crypto";
 import type { Page } from "@playwright/test";
 
 // Serious and critical axe findings only; minor/moderate are tracked elsewhere.
@@ -42,6 +43,44 @@ async function noHorizontalOverflow(page: Page) {
     ),
   ).toEqual([]);
 }
+
+test("ux: Performance lists the busiest routes, says how many there are and names requests without one", async ({
+  page,
+  monitor,
+}) => {
+  const key = register(monitor, {
+    service: "api",
+    type: "api",
+    metricNames: ["http.requests"],
+  });
+  await ingest(monitor.origin, key.token, "api", "metrics", {
+    metrics: [
+      { name: "http.requests", labels: {}, value: 500 },
+      ...Array.from({ length: 119 }, (_, index) => ({
+        name: "http.requests",
+        labels: { route: `/route-${index + 1}` },
+        value: index + 1,
+      })),
+    ],
+  });
+  await signIn(page);
+  await page.goto(
+    "/performance?app=restaurant&environment=production&metric=http.requests",
+  );
+  const table = page.getByRole("table", { name: "Route comparison" }),
+    rows = table.locator("tbody tr");
+  await expect(rows).toHaveCount(100);
+  await expect(rows.first()).toContainText("No route");
+  await expect(rows.nth(1)).toContainText("/route-119");
+  await expect(rows.last()).toContainText("/route-21");
+  const label = page.getByText("Top 100 of 120 by volume.");
+  await expect(label).toContainText("Choose a service");
+  await page.goto(
+    "/performance?app=restaurant&environment=production&metric=http.requests&service=api&route=%2Froute-7",
+  );
+  await expect(rows).toHaveCount(1);
+  await expect(label).toHaveCount(0);
+});
 
 test("ux: Overview explains a non-zero error rate when no heartbeat has arrived", async ({
   page,
@@ -395,6 +434,42 @@ test("ux: Overview and Traces have no horizontal overflow at 390 px", async ({
   ).toHaveCount(0);
   await noHorizontalOverflow(page);
   await noSeriousViolations(page, "traces-mobile");
+});
+
+test("ux: the Performance page shows event-loop stalls, with the metric's whole name at 390 px", async ({
+  page,
+  monitor,
+}) => {
+  const metric = "process.event_loop_max_ms";
+  const key = register(monitor, {
+    service: "api",
+    displayName: "Web API",
+    type: "api",
+    metricNames: ["http.requests", "process.event_loop_ms", metric],
+    labels: {},
+  });
+  await ingest(monitor.origin, key.token, "api", "metrics", {
+    metrics: [
+      { name: "process.event_loop_ms", labels: {}, value: 0.8 },
+      {
+        name: metric,
+        labels: {},
+        count: 4,
+        sum: 489,
+        buckets: [3, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0],
+      },
+    ],
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+  await page.goto("/performance?app=restaurant&environment=production");
+  await selectOption(page, "Performance metric", metric);
+  const latency = page.locator(".perf-kpis > div").last();
+  await expect(latency).toContainText("450 ms");
+  await expect(latency).toContainText("4 samples");
+  expect(
+    await latency.evaluate((cell) => cell.scrollWidth <= cell.clientWidth),
+  ).toBe(true);
 });
 
 test("ux: Overview shows each queue's backlog and age, and sampling states carry their tone", async ({
@@ -917,6 +992,196 @@ test("ux: nothing the Console draws needs an inline style or anything else its s
   await expect(page.getByRole("dialog")).toBeVisible();
 });
 
+test("ux: a rise against the previous period is red for failures and latency, not for volume", async ({
+  page,
+  monitor,
+}) => {
+  const key = register(monitor, {
+    service: "api",
+    type: "api",
+    metricNames: [
+      "http.requests",
+      "http.errors",
+      "http.duration",
+      "db.duration",
+    ],
+  });
+  const { store } = monitor,
+    credential = store.authenticate(`Bearer ${key.token}`),
+    from = Math.floor(Date.now() / 60000) * 60000 - 3600000,
+    boot = randomUUID();
+  // The start of the previous period, and a moment in the current one.
+  for (const [index, start] of [from - 900000, from + 300000].entries())
+    store.ingestMetrics(
+      {
+        version: 1,
+        app: "restaurant",
+        environment: "production",
+        service: "api",
+        instance: "one",
+        boot,
+        sequence: index + 1,
+        start,
+        end: start + 1000,
+        metrics: [
+          { name: "http.requests", labels: {}, value: 100 * (index + 1) },
+          { name: "http.errors", labels: {}, value: 10 * (index + 1) },
+          {
+            name: "http.duration",
+            labels: {},
+            count: 10,
+            sum: 500,
+            buckets: [
+              ...Array(3 + index).fill(0),
+              10,
+              ...Array(9 - index).fill(0),
+            ],
+          },
+          {
+            name: "db.duration",
+            labels: {},
+            count: 10 * index,
+            sum: 500 * index,
+            buckets: [...Array(3).fill(0), 10 * index, ...Array(9).fill(0)],
+          },
+        ],
+      },
+      credential,
+      start + 1000,
+    );
+  await signIn(page);
+  for (const [metric, colour] of [
+    ["http.requests", "flat"],
+    ["http.errors", "worse"],
+    ["http.duration", "worse"],
+  ]) {
+    await page.goto(
+      `/performance?app=restaurant&environment=production&metric=${metric}&from=${from}&to=${from + 900000}&compare=previous`,
+    );
+    const delta = page.locator(".delta");
+    await expect(delta).toHaveText(/^\+[\d.]+% vs previous$/);
+    await expect(delta).toHaveClass(`delta ${colour}`);
+  }
+  // No percentile to compare with: the card keeps its sample count.
+  await page.goto(
+    `/performance?app=restaurant&environment=production&metric=db.duration&from=${from}&to=${from + 900000}&compare=previous`,
+  );
+  await expect(page.locator(".perf-kpis small").last()).toHaveText(
+    "10 samples",
+  );
+});
+
+test("ux: a chart draws the one hourly point that holds a short past range", async ({
+  page,
+  monitor,
+}) => {
+  const key = register(monitor, {
+    service: "api",
+    type: "api",
+    metricNames: ["http.requests"],
+  });
+  const { store } = monitor,
+    hour = Math.floor(Date.now() / 3600000) * 3600000 - 86400000,
+    from = hour + 1200000,
+    to = from + 900000;
+  store.ingestMetrics(
+    {
+      version: 1,
+      app: "restaurant",
+      environment: "production",
+      service: "api",
+      instance: "one",
+      boot: randomUUID(),
+      sequence: 1,
+      start: from,
+      end: from + 1000,
+      metrics: [{ name: "http.requests", labels: {}, value: 9 }],
+    },
+    store.authenticate(`Bearer ${key.token}`),
+    from + 1000,
+  );
+  // As after eviction or their own retention.
+  store.run("DELETE FROM rollups WHERE resolution<3600000");
+  await signIn(page);
+  await page.goto(
+    `/performance?app=restaurant&environment=production&metric=http.requests&from=${from}&to=${to}`,
+  );
+  const canvas = page.locator(".metric-chart canvas").first();
+  await expect(canvas).toBeVisible();
+  // Grid and labels are grey: a saturated pixel belongs to the series.
+  await expect
+    .poll(() =>
+      canvas.evaluate((node: HTMLCanvasElement) => {
+        const { data } = node
+          .getContext("2d")!
+          .getImageData(0, 0, node.width, node.height);
+        let coloured = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          const [r, g, b, alpha] = data.subarray(i, i + 4);
+          if (alpha > 200 && Math.max(r, g, b) - Math.min(r, g, b) > 60)
+            coloured++;
+        }
+        return coloured;
+      }),
+    )
+    .toBeGreaterThan(5);
+});
+
+test("ux: every point of a chart can be inspected, also in a range that starts inside a minute", async ({
+  page,
+  monitor,
+}) => {
+  const key = register(monitor, {
+    service: "api",
+    type: "api",
+    metricNames: ["http.requests"],
+  });
+  const { store } = monitor,
+    credential = store.authenticate(`Bearer ${key.token}`),
+    first = Math.floor(Date.now() / 60000) * 60000 - 3600000,
+    boot = randomUUID();
+  for (let minute = 0; minute < 5; minute++) {
+    const start = first + minute * 60000;
+    store.ingestMetrics(
+      {
+        version: 1,
+        app: "restaurant",
+        environment: "production",
+        service: "api",
+        instance: "one",
+        boot,
+        sequence: minute + 1,
+        start,
+        end: start + 1000,
+        metrics: [{ name: "http.requests", labels: {}, value: 11 + minute }],
+      },
+      credential,
+      start + 1000,
+    );
+  }
+  await signIn(page);
+  await page.goto(
+    `/performance?app=restaurant&environment=production&metric=http.requests&from=${first + 40000}&to=${first + 300000}`,
+  );
+  const visual = page.locator(".chart-visual").first(),
+    chart = visual.locator(".metric-chart"),
+    value = visual.getByRole("tooltip").locator("strong");
+  await expect(chart).toHaveAttribute("aria-label", /\. 5 points in 60 second/);
+  await expect(chart.locator("canvas")).toBeVisible();
+  await chart.focus();
+  for (const expected of ["11", "12", "13", "14", "15"]) {
+    await expect(value).toHaveText(expected);
+    await page.keyboard.press("ArrowRight");
+  }
+  await page.keyboard.press("Home");
+  await expect(value).toHaveText("11");
+  await chart.blur();
+  await expect(value).toHaveCount(0);
+  const plot = (await chart.locator(".u-over").boundingBox())!;
+  await page.mouse.move(plot.x + 2, plot.y + plot.height / 2);
+  await expect(value).toHaveText("11");
+});
+
 test("ux: what someone inspects in a chart stays, with current values, when the data refreshes", async ({
   page,
   monitor,
@@ -992,9 +1257,12 @@ test("ux: what someone inspects in a chart stays, with current values, when the 
   later = 300000;
   await refresh();
   await expect(tooltip.locator("time")).not.toHaveText(moment!);
-  const minutes = (text: string | null) =>
-    Date.parse(text!.replace(" UTC", "Z")) / 60000;
-  expect(minutes(await shown()) - minutes(moment)).toBe(5);
+  const minutes = (text: string | null) => {
+    const [, hour, minute] = /(\d\d):(\d\d):00/.exec(text!)!;
+    return Number(hour) * 60 + Number(minute);
+  };
+  // Midnight may pass in between.
+  expect((minutes(await shown()) - minutes(moment) + 1440) % 1440).toBe(5);
   await page.mouse.move(0, 0);
   await expect(tooltip).toHaveCount(0);
 

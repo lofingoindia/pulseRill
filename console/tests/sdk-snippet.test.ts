@@ -1,7 +1,15 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import type { Server } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -9,6 +17,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Registration } from "../src/api/types.js";
 import { sdkSnippet } from "../src/lib/sdk-snippet.js";
+import { MonitorClient } from "../../sdk/index.js";
 
 // #186: the HTTP snippets must wrap the owner's handler, never replace it, and
 // use the SDK's own integrations (Express/node:http middleware, one-line
@@ -67,6 +76,14 @@ for (const framework of frameworks)
   });
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
+const environment = {
+  MONITOR_URL: "http://127.0.0.1:9/",
+  MONITOR_INGEST_TOKEN: `hm_${"a".repeat(24)}.${"b".repeat(43)}`,
+  MONITOR_APP: "shop",
+  MONITOR_ENVIRONMENT: "production",
+  MONITOR_SERVICE: "orders-api",
+  MONITOR_INSTANCE: "orders-api-1",
+};
 // Minimal stand-ins for what the snippet expects to already exist. Express
 // ships no types (@types/express is not installed), so its types are modelled
 // on @types/express's handler (Request extends IncomingMessage, NextFunction
@@ -117,7 +134,66 @@ declare function existingOwnerHandler(request: FastifyRequest, reply: FastifyRep
   },
 };
 
-test("every HTTP snippet typechecks against the SDK and the framework's types", () => {
+// What each source type's snippet expects to exist, as a stub that also runs.
+const sql = `let probes = 0;
+const existingBoundedReader = async (read: string) => {
+  // The second probe finds the database gone.
+  if (/^(SELECT 1|PING)/.test(read) && ++probes === 2) throw new Error("connection refused");
+  return [{ connected: 1 }];
+};
+const existingOperation = async () => {};
+`;
+const http = `const existingOwnerHandler = async (_request: Request) => new Response("ok");\n`;
+const queue = (engine: string, vhost?: string) => ({
+  queues: [{ engine, queue: "orders", ...(vhost ? { vhost } : {}) }],
+});
+const perType: Record<string, { source: object; prelude: string }> = {
+  api: { source: { type: "api" }, prelude: http },
+  http: { source: { type: "http" }, prelude: http },
+  process: { source: { type: "process" }, prelude: "" },
+  worker: {
+    source: { type: "worker" },
+    prelude: `const existingOwner = { execute: async () => {} };\n`,
+  },
+  job: {
+    source: { type: "worker", ...queue("generic") },
+    prelude: `const existingOwner = { execute: async (_job: object) => {} }, claimedJob = {};\n`,
+  },
+  mysql: { source: { type: "mysql" }, prelude: sql },
+  postgresql: { source: { type: "postgresql" }, prelude: sql },
+  clickhouse: { source: { type: "clickhouse" }, prelude: sql },
+  redis: {
+    source: { type: "redis" },
+    prelude: sql.replace("[{ connected: 1 }]", '"PONG"'),
+  },
+  rabbitmq: {
+    source: { type: "rabbitmq", ...queue("rabbitmq", "production") },
+    prelude: `import { EventEmitter } from "node:events";
+import type { RabbitChannel, RabbitMessage } from "@pulserill/sdk/rabbitmq";
+const existingOwnerChannel = Object.assign(new EventEmitter(), {
+  publish: () => true,
+  sendToQueue: () => true,
+}) as unknown as RabbitChannel;
+const existingOwnerHandler = async (_message: RabbitMessage | null) => {};
+`,
+  },
+  bullmq: {
+    source: { type: "bullmq", ...queue("bullmq") },
+    prelude: `import type { BullJob } from "@pulserill/sdk/bullmq";
+const existingOwnerQueue = { add: async (_name: string, _data: unknown) => ({}) };
+const existingOwnerProcessor = async (_job: BullJob) => {};
+`,
+  },
+};
+const typeSnippet = ({ source: type, prelude }: (typeof perType)[string]) =>
+  prelude +
+  sdkSnippet({ ...source, labels: {}, ...type } as unknown as Registration);
+/** The quickstart's lib/monitor.ts for Next.js, as a reader copies it. */
+const nextMonitor = /```ts\n(\/\/ lib\/monitor\.ts\n[\s\S]*?)```/.exec(
+  readFileSync(join(root, "docs/quickstart.md"), "utf8"),
+)![1];
+
+test("every snippet typechecks against the SDK and the framework's types", () => {
   const dir = mkdtempSync(join(tmpdir(), "pulserill-snippet-"));
   try {
     const files = Object.entries(preludes).map(
@@ -130,6 +206,16 @@ test("every HTTP snippet typechecks against the SDK and the framework's types", 
         return file;
       },
     );
+    for (const [name, text] of [
+      ...Object.entries(perType).map(
+        ([name, type]) => [`type-${name}`, typeSnippet(type)] as const,
+      ),
+      ["next-monitor", nextMonitor] as const,
+    ]) {
+      const file = join(dir, `${name}.mts`);
+      writeFileSync(file, text);
+      files.push(file);
+    }
     writeFileSync(
       join(dir, "tsconfig.json"),
       JSON.stringify({
@@ -145,6 +231,7 @@ test("every HTTP snippet typechecks against the SDK and the framework's types", 
           typeRoots: [join(root, "console/node_modules/@types")],
           paths: {
             "@pulserill/sdk": [join(root, "sdk/index.ts")],
+            "@pulserill/sdk/*": [join(root, "sdk/*.ts")],
             fastify: [join(root, "node_modules/fastify/fastify.d.ts")],
           },
         },
@@ -161,6 +248,171 @@ test("every HTTP snippet typechecks against the SDK and the framework's types", 
       assert.fail((error as { stdout?: string }).stdout || String(error));
     }
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** Runs `text` as a module on the SDK from source and collects its heartbeats
+ * and its 60 second timers, which the test fires itself. */
+async function heartbeats(t: TestContext, dir: string, text: string) {
+  const sent: unknown[][] = [],
+    timers: { run: () => unknown; unref: boolean }[] = [],
+    heartbeat = MonitorClient.prototype.heartbeat,
+    interval = globalThis.setInterval;
+  t.mock.method(
+    MonitorClient.prototype,
+    "heartbeat",
+    function (
+      this: MonitorClient,
+      ...report: Parameters<MonitorClient["heartbeat"]>
+    ) {
+      const dropped = this.stats().dropped;
+      heartbeat.apply(this, report);
+      assert.equal(this.stats().dropped, dropped, "the SDK accepts it");
+      sent.push(report.slice(0, 2));
+    },
+  );
+  t.mock.method(globalThis, "setInterval", ((
+    run: () => unknown,
+    ms: number,
+    ...args: unknown[]
+  ) => {
+    if (ms !== 60_000) return interval(run, ms, ...args);
+    const timer = { run, unref: false };
+    timers.push(timer);
+    return { unref: () => (timer.unref = true) };
+  }) as typeof setInterval);
+  const file = join(dir, "run.mts");
+  writeFileSync(
+    file,
+    text
+      .replace(
+        /from "@pulserill\/sdk(?:\/([a-z]+))?"/g,
+        (_match, entry = "index") =>
+          `from ${JSON.stringify(pathToFileURL(join(root, `sdk/${entry}.ts`)).href)}`,
+      )
+      .replace(
+        "instance: process.env.MONITOR_INSTANCE!,",
+        "$& transport: (async () => new Response(null, { status: 202 })) as never, timers: false, allowInsecureHttp: true,",
+      ) + (text === nextMonitor ? "" : "\nexport { monitor };\n"),
+  );
+  Object.assign(process.env, environment);
+  const { monitor } = (await import(pathToFileURL(file).href)) as {
+    monitor: MonitorClient;
+  };
+  t.after(() => monitor.shutdown());
+  return { sent, timers, file };
+}
+
+for (const [name, type] of Object.entries(perType))
+  test(`the ${name} snippet keeps reporting every 60 seconds`, async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "pulserill-snippet-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const { sent, timers } = await heartbeats(t, dir, typeSnippet(type));
+    assert.equal(timers.length, 1);
+    assert.equal(timers[0].unref, true, "it does not keep the process alive");
+    // A failed probe is reported, not thrown into the process, and the next
+    // one runs again.
+    await timers[0].run();
+    await timers[0].run();
+    const alive = ["Healthy", "process_alive"],
+      unknown = ["Unknown", "not_configured"],
+      connected = ["Healthy", "connected"];
+    assert.deepEqual(
+      sent,
+      type.prelude.includes("existingBoundedReader")
+        ? [connected, ["Down", "probe_failed"], connected]
+        : Array(3).fill(
+            ["api", "worker", "job"].includes(name) ? alive : unknown,
+          ),
+    );
+  });
+
+test("a database that never answers is reported as Down every time, and each report ends before the next", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pulserill-snippet-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { sent, timers } = await heartbeats(
+    t,
+    dir,
+    typeSnippet({
+      ...perType.mysql,
+      prelude: `let calls = 0;
+const existingBoundedReader = () => {
+  if (++calls === 1) return Promise.resolve([]);
+  return new Promise<[]>(() => {});
+};
+const existingOperation = async () => {};
+`,
+    }),
+  );
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (let run = 0; run < 2; run++) {
+    const report = timers[0].run();
+    t.mock.timers.tick(2000);
+    await report;
+  }
+  assert.deepEqual(
+    sent.map(([status]) => status),
+    ["Healthy", "Down", "Down"],
+  );
+});
+
+test("the quickstart's Next.js client keeps reporting, once per process", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pulserill-next-"));
+  const shared = globalThis as { pulserill?: MonitorClient };
+  t.after(() => {
+    delete shared.pulserill;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const { sent, timers, file } = await heartbeats(t, dir, nextMonitor);
+  // Next.js can load the module again, in another bundle.
+  await import(`${pathToFileURL(file).href}?again`);
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].unref, true);
+  timers[0].run();
+  assert.deepEqual(sent, Array(2).fill(["Healthy", "process_alive"]));
+});
+
+test("the orders example keeps reporting every 60 seconds", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pulserill-orders-")),
+    sdk = join(dir, "node_modules/@pulserill/sdk");
+  mkdirSync(sdk, { recursive: true });
+  copyFileSync(
+    join(root, "examples/orders-backend/server.mjs"),
+    join(dir, "server.mjs"),
+  );
+  // A stub SDK that prints heartbeats and makes 60 seconds pass quickly.
+  writeFileSync(
+    join(sdk, "package.json"),
+    JSON.stringify({ type: "module", exports: "./index.js" }),
+  );
+  writeFileSync(
+    join(sdk, "index.js"),
+    `const interval = globalThis.setInterval;
+globalThis.setInterval = (run, ms) => interval(run, ms === 60000 ? 5 : ms);
+export class MonitorClient {
+  heartbeat(status, reason) { console.log("heartbeat", status, reason); }
+  request(_route, handler) { return handler; }
+}
+`,
+  );
+  const child = spawn(process.execPath, ["server.mjs"], {
+    cwd: dir,
+    env: { ...process.env, ...environment, PORT: "0" },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  try {
+    let output = "";
+    // Ends when the process does, so a missing timer fails instead of hanging.
+    const patience = setTimeout(() => child.kill("SIGKILL"), 10_000);
+    for await (const chunk of child.stdout) {
+      output += chunk;
+      if (output.split("heartbeat Healthy process_alive\n").length > 3) break;
+    }
+    clearTimeout(patience);
+    assert.match(output, /(heartbeat Healthy process_alive\n[^]*){3}/);
+  } finally {
+    child.kill("SIGKILL");
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -201,14 +453,7 @@ function rawGet(port: number, text: string) {
 async function loadSnippet<T>(dir: string, framework: string, header: string) {
   // The owner also has a POST route, registered after the snippet like the GET.
   const footer = `\napp.post(${JSON.stringify("/orders/:id")}, existingOwnerHandler);\n`;
-  Object.assign(process.env, {
-    MONITOR_URL: "http://127.0.0.1:9/",
-    MONITOR_INGEST_TOKEN: `hm_${"a".repeat(24)}.${"b".repeat(43)}`,
-    MONITOR_APP: "shop",
-    MONITOR_ENVIRONMENT: "production",
-    MONITOR_SERVICE: "orders-api",
-    MONITOR_INSTANCE: "orders-api-1",
-  });
+  Object.assign(process.env, environment);
   const snippet = sdkSnippet(source, framework);
   const instance = "instance: process.env.MONITOR_INSTANCE!,";
   assert.ok(

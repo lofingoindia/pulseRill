@@ -299,8 +299,12 @@ export function rabbitmqAcknowledgements(
     }
   };
 }
-/** Preserve the handler's exact result/error and let the owner retain complete ACK/retry control. */
-export function rabbitmqConsumer<Message extends RabbitMessage, Result>(
+/**
+ * Preserve the handler's exact result/error and let the owner retain complete ACK/retry control.
+ * The broker cancelling the consumer (its queue was deleted) is a `null` message, as in amqplib:
+ * it goes to the handler as it is and records nothing.
+ */
+export function rabbitmqConsumer<Message extends RabbitMessage | null, Result>(
   client: MonitorClient,
   identity: QueueIdentity,
   handler: (message: Message) => Promise<Result>,
@@ -309,7 +313,7 @@ export function rabbitmqConsumer<Message extends RabbitMessage, Result>(
     /** Continue the producer's W3C context from message headers (default true). */
     propagate?: boolean;
     /** Genuine owner-known attempt/eligibility wait/intentional delay; redelivered is not an attempt count. */
-    timing?: (message: Message) => JobTiming | undefined;
+    timing?: (message: NonNullable<Message>) => JobTiming | undefined;
   } = {},
 ) {
   const labels = queueLabels(identity),
@@ -324,11 +328,12 @@ export function rabbitmqConsumer<Message extends RabbitMessage, Result>(
     wait = bind("queue.queue_wait"),
     delay = bind("queue.retry_delay");
   return async (message: Message): Promise<Result> => {
+    if (message === null) return handler(message);
     delivered();
-    if (message.fields.redelivered) redelivered();
     const start = performance.now();
     let ingress, timing: JobTiming | undefined;
     try {
+      if (message.fields.redelivered) redelivered();
       ingress = options.trust?.verify(identity, message.properties.headers);
       timing = jobTiming(syncAnswer(options.timing?.(message)));
       if (timing?.queueWaitMs !== undefined) wait(timing.queueWaitMs);

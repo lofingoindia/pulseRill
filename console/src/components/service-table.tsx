@@ -116,32 +116,36 @@ export function ServiceTable({
           ),
         },
         { title: "Health", render: (value) => <Status value={value.status} /> },
-        ...(availability && range
+        ...(range
           ? [
               {
                 title: "History",
-                render: (value: Service) => (
-                  <StatusStrip
-                    label={value.displayName}
-                    points={availability.filter(
-                      (point) => point.service === value.service,
-                    )}
-                    from={range.from}
-                    to={range.to}
-                  />
-                ),
+                render: (value: Service) =>
+                  availability ? (
+                    <StatusStrip
+                      label={value.displayName}
+                      points={availability.filter(
+                        (point) => point.service === value.service,
+                      )}
+                      from={range.from}
+                      to={range.to}
+                    />
+                  ) : (
+                    <span className="muted">—</span>
+                  ),
               },
             ]
           : []),
         {
-          title: "Error rate",
+          // From current health, whatever range is selected.
+          title: "Error rate (last\u00a05\u00a0min)",
           render: (value) =>
             value.signals.errorRate == null
               ? "—"
               : num(value.signals.errorRate * 100, "%"),
         },
         {
-          title: "p95 latency",
+          title: "p95 (last\u00a05\u00a0min)",
           render: (value) => num(value.signals.p95, " ms"),
         },
         ...(instances

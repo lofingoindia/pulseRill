@@ -306,7 +306,10 @@ export default function Waterfall({ trace }: { trace: TraceDetail }) {
         <div>
           <dt>Services</dt>
           <dd className="summary-services">
-            {services.length ? (
+            {/* The timeline's legend below names them all. */}
+            {services.length > 3 ? (
+              num(services.length)
+            ) : services.length ? (
               <span className="service-dots">
                 {services.map((name) => (
                   <span

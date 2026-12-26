@@ -28,7 +28,9 @@ import {
   otelView,
   parentsFirst,
   readSummary,
+  requestMetrics,
   spanBytesSql,
+  spanRequest,
   summarize,
   summaryBackfillEstimate,
   summaryBackfillNeed,
@@ -64,7 +66,12 @@ import {
   type CustomDefinition,
   type MetricKind,
 } from "../sdk/custom.js";
-import { defaultPolicy, type Configuration, type Policy } from "./config.js";
+import {
+  databaseShare,
+  defaultPolicy,
+  type Configuration,
+  type Policy,
+} from "./config.js";
 import {
   catalog,
   labelKeys,
@@ -128,6 +135,10 @@ export type Rollup = {
 };
 /** A rollup of a read; instance null: summed over every instance. */
 type MergedRollup = Omit<Rollup, "instance"> & { instance: string | null };
+/** A row of an aggregated read; service null: summed over every service. */
+type AggregateRow = Omit<Rollup, "service" | "estimated_bytes"> & {
+  service: string | null;
+};
 export type State = {
   app: string;
   environment: string;
@@ -179,7 +190,7 @@ const idleAfter = (lastSeen: number, now: number) =>
  */
 const activeSeriesMs = evictionFloorMs;
 /** How far a packet's end (a v2 trace packet's aside) may be ahead of the collector's clock. */
-const packetClockSkewMs = 5000;
+export const packetClockSkewMs = 5000;
 /**
  * Stored spans, and cut marks of traces left empty, the trace cuts of one
  * write transaction may read or delete (#222, #225), as many as a v2 packet has spans; maintenance finishes the rest of
@@ -318,6 +329,12 @@ const otlpSourceKey = (source: Scope & { service: string }) =>
  * never listed by health (see admitTraceInstance).
  */
 export const traceBoot = "traces";
+/**
+ * The instance under which `rollups` keeps the requests counted from OTLP
+ * server spans: one for the whole service, so they cost a few series however
+ * many instances send spans. No sender has it, an instance id is not empty.
+ */
+export const spanInstance = "";
 /** Stored columns of a v1 span: the v1 columns as before; v2 columns empty
  * (its OpenTelemetry view is derived on read with spanFromV1). */
 function v1Columns(span: Span) {
@@ -463,12 +480,16 @@ export class Store {
     string,
     { at: number; spans: number; traces: number }
   >();
+  /** When countRequests last warned, by service. */
+  private readonly uncountedWarnings = new Map<string, number>();
   /** Receives the rate-limited quota drop warning (the server's logger). */
   warn: (fields: object, message: string) => void = () => {};
   private maintenanceCursor = 0;
   private nextCheckpointAt = 0;
   lastCheckpoint: { at: number; busy: number; log: number; checkpointed: number } | null = null;
   private nextReclaimAt = 0;
+  /** Free pages the next maintenance pass returns to the disk under pressure. */
+  private reclaimPages = 16;
   private nextCopyCheckAt = 0;
   private readonly auditCleanupCursors = new Map<string, number>();
   lastMaintenance = {
@@ -479,6 +500,7 @@ export class Store {
     vacuumMs: 0,
     deletedRows: 0,
     pending: false,
+    pressure: false,
     exceededBudget: false,
   };
   constructor(
@@ -658,7 +680,7 @@ export class Store {
       });
       startupWork?.({ phase: "done" });
       this.db.pragma(
-        `max_page_count = ${Math.floor((config.hardBytes * 0.7) / this.pageBytes)}`,
+        `max_page_count = ${Math.floor((config.hardBytes * databaseShare) / this.pageBytes)}`,
       );
       backfillMetricStorage(this);
       if (process.platform !== "win32")
@@ -1887,11 +1909,22 @@ export class Store {
     );
     return { duplicate: false, service, sourcePolicy, result: null };
   }
-  ingestMetrics(batch: MetricsBatch, credential: Credential, now = Date.now()) {
-    if (batch.metrics.length > this.config.maxBatchMetrics)
+  /**
+   * One metrics packet, or (with `admitted`) the requests counted from the
+   * spans of an admitted trace packet: those have no receipt of their own and
+   * cost no metric points, since the quotas of spans and traces bound them.
+   */
+  ingestMetrics(
+    batch: MetricsBatch,
+    credential: Credential,
+    now = Date.now(),
+    admitted?: ReturnType<Store["receipt"]>,
+  ) {
+    if (!admitted && batch.metrics.length > this.config.maxBatchMetrics)
       throw new MonitorError(413, "batch_limit");
     return this.transaction(() => {
-      const receipt = this.receipt(batch, "metrics", batch, credential, now);
+      const receipt =
+        admitted ?? this.receipt(batch, "metrics", batch, credential, now);
       // Entries dropped one by one (see below) are reported in the ack.
       const rejected = {
         rejectedMetrics: 0,
@@ -1962,6 +1995,14 @@ export class Store {
         const custom = metric.name.startsWith("custom.")
           ? this.customDefinition(batch, metric.name)
           : undefined;
+        // A name only a newer SDK knows costs its own entry, not the packet.
+        if (
+          !metric.name.startsWith("custom.") &&
+          !Object.hasOwn(catalog, metric.name)
+        ) {
+          drop(metric.name, metric.count ?? 1, "unknown_metric");
+          continue;
+        }
         validateMetric(metric, custom);
         // Samples in the entry: a counter's delta, a histogram's count, one
         // gauge observation.
@@ -2107,7 +2148,7 @@ export class Store {
       }
       // receipt() charged every entry to the point budgets; a dropped entry
       // stores nothing, so it is refunded in the same transaction.
-      if (rejected.rejectedMetrics) {
+      if (!admitted && rejected.rejectedMetrics) {
         const bucket = Math.floor(now / 60000) * 60000;
         this.run(
           "UPDATE ingest_quota SET points=points-? WHERE app IN ('*',?) AND bucket=?",
@@ -2235,6 +2276,7 @@ export class Store {
           batch.reason,
           JSON.stringify(batch.capabilities),
         );
+        this.dropOlderHeartbeats(batch, now);
         recordSampling(this, batch, now);
         this.bump();
       }
@@ -2243,6 +2285,34 @@ export class Store {
         sequence: this.sequence(),
       };
     });
+  }
+  /**
+   * Health reads only the newest heartbeat of an instance: the last measured
+   * one, but none from before the clock was turned back. The others go, a few
+   * per heartbeat: a database from before this rule holds a week of them,
+   * which leave within a day at the default retention (or by retention, if
+   * the instance is gone).
+   */
+  private dropOlderHeartbeats(
+    { app, environment, service, instance }: Heartbeat,
+    now: number,
+  ) {
+    const newest = this.one<{ id: number }>(
+      "SELECT id FROM observations WHERE app=? AND environment=? AND service=? AND instance=? AND measured<=? ORDER BY measured DESC,id DESC LIMIT 1",
+      app,
+      environment,
+      service,
+      instance,
+      now + packetClockSkewMs,
+    )!;
+    this.run(
+      "DELETE FROM observations WHERE id IN (SELECT id FROM observations WHERE app=? AND environment=? AND service=? AND instance=? AND id<>? LIMIT 10)",
+      app,
+      environment,
+      service,
+      instance,
+      newest.id,
+    );
   }
   ingestQueues(batch: QueueBatch, credential: Credential, now = Date.now()) {
     return this.transaction(() => {
@@ -2363,6 +2433,8 @@ export class Store {
       // Spans this packet stored: a later cut in the packet that deletes one
       // takes back its quota charge.
       const inserted = new Set<string>();
+      // OTLP: the requests of the server spans this packet stored.
+      const requests: ReturnType<typeof spanRequest>[] = [];
       // OTLP: spans of this request (an earlier chunk included) that a cut
       // deleted. The request has not been answered yet, so they are reported
       // as trace_cycle_or_depth rejects instead of as stored.
@@ -2409,6 +2481,8 @@ export class Store {
         marks: number;
         /** The marks count on the stored summary row. */
         storedMarks: number;
+        /** The bytes the failed trace takes of the kept part (0: none). */
+        kept: number;
         /** trace_quota was checked for this minute. */
         charged: boolean;
         /** This packet added the trace's trace_quota row. */
@@ -2426,7 +2500,8 @@ export class Store {
       // Estimated bytes and summary rows this packet adds to the scope's
       // trace storage ledger (#213); negative when a cut deletes more.
       let storageBytes = 0,
-        storedTraces = 0;
+        storedTraces = 0,
+        keptBytes = 0;
       const traceOf = (trace: string) => {
         let state = traces.get(trace);
         if (!state) {
@@ -2437,6 +2512,7 @@ export class Store {
             summaryBytes: stored?.bytes ?? 0,
             marks: stored?.marks ?? 0,
             storedMarks: stored?.marks ?? 0,
+            kept: stored?.kept ?? 0,
             charged: false,
             quotaRow: false,
             stored: 0,
@@ -2863,11 +2939,17 @@ export class Store {
           inserted.add(span.traceId + "/" + span.spanId);
         }
         state.stored++;
-        const stored =
-          batch.version === 1
-            ? v1Columns(span as Span)
-            : v2Columns(normalizeSpanV2(span as SpanV2), (resource ??=
-                this.spanResource(batch, now)));
+        let stored: ReturnType<typeof v1Columns | typeof v2Columns>;
+        if (batch.version === 1) stored = v1Columns(span as Span);
+        else {
+          const normalized = normalizeSpanV2(span as SpanV2);
+          stored = v2Columns(
+            normalized,
+            (resource ??= this.spanResource(batch, now)),
+          );
+          if (otlp && normalized.kind === "server")
+            requests.push(spanRequest(normalized, now));
+        }
         storageBytes += this.one<{ bytes: number }>(
           `INSERT INTO spans(app,environment,service,instance,trace,id,parent,link,name,kind,start,duration,error,attributes,received,boundary,capture_reason,producer,job,otel_kind,status_code,status_message,trace_state,otel_attributes,events,links,dropped_attributes,dropped_events,dropped_links,resource) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ${spanBytesSql} AS bytes`,
           batch.app,
@@ -2993,6 +3075,17 @@ export class Store {
           storageBytes -= state.summaryBytes;
           storedTraces--;
         }
+        // A new span makes a kept failed trace recent: it is part of the
+        // ordinary history again.
+        if (state.kept && (state.changed || !summary.spans)) {
+          this.run(
+            "UPDATE trace_summaries SET kept=0 WHERE app=? AND environment=? AND trace=?",
+            batch.app,
+            batch.environment,
+            trace,
+          );
+          keptBytes -= state.kept;
+        }
         // Cut marks live and expire with their trace, so a trace left with
         // no stored span keeps none, also when its marks were at the cap
         // and the cut wrote none (#203), and no cut left to finish (#222).
@@ -3002,8 +3095,8 @@ export class Store {
             ["trace_cuts", "0"],
           ]).bytes;
       }
-      if (storageBytes || storedTraces)
-        chargeTraceStorage(this, scope, storageBytes, storedTraces);
+      if (storageBytes || storedTraces || keptBytes)
+        chargeTraceStorage(this, scope, storageBytes, storedTraces, keptBytes);
       if (storedSpans)
         this.run(
           "INSERT INTO span_quota VALUES(?,?,?,?) ON CONFLICT(app,environment,bucket) DO UPDATE SET spans=spans+excluded.spans",
@@ -3058,6 +3151,8 @@ export class Store {
       }
       if (refused.size)
         this.refuseTraces(scopeKey, refused, now + maxSpanAge, now);
+      if (requests.length && !this.countsRequests(batch, now))
+        this.countRequests(batch, requests, credential, receipt, now);
       // The request's own record changes only once nothing can roll back.
       if (otlp) {
         for (const key of inserted) otlp.request.inserted.add(key);
@@ -3097,6 +3192,66 @@ export class Store {
     );
     request.charged.add(otlpAppKey(group)).add(otlpSourceKey(group));
     return result;
+  }
+  /**
+   * Whether the service sent http.requests of its own within activeSeriesMs,
+   * as the PulseRill SDK does. Its spans are then the same requests again.
+   */
+  private countsRequests(source: Scope & { service: string }, now: number) {
+    const hour = Math.floor(now / 3600000) * 3600000;
+    return !!this.one(
+      "SELECT 1 FROM rollups WHERE app=? AND environment=? AND service=? AND metric='http.requests' AND resolution=3600000 AND bucket IN (?,?) AND instance<>? AND received BETWEEN ? AND ? LIMIT 1",
+      source.app,
+      source.environment,
+      source.service,
+      hour,
+      hour - 3600000,
+      spanInstance,
+      now - activeSeriesMs,
+      now,
+    );
+  }
+  /**
+   * Adds the requests of stored server spans to the service's HTTP metrics,
+   * within the same series ceilings as sent ones. The spans stay stored when a
+   * ceiling refuses the numbers. Health may then miss errors, so it warns, at
+   * most once an hour per service.
+   */
+  private countRequests(
+    { app, environment, service }: Scope & { service: string },
+    requests: ReturnType<typeof spanRequest>[],
+    credential: Credential,
+    receipt: ReturnType<Store["receipt"]>,
+    now: number,
+  ) {
+    for (const minute of requestMetrics(requests)) {
+      const { rejectedMetrics } = this.ingestMetrics(
+        {
+          version: 1,
+          app,
+          environment,
+          service,
+          instance: spanInstance,
+          boot: traceBoot,
+          sequence: 1,
+          ...minute,
+        },
+        credential,
+        now,
+        receipt,
+      );
+      if (!rejectedMetrics) continue;
+      const key = JSON.stringify([app, environment, service]);
+      this.withTransaction(() => {
+        if (now - (this.uncountedWarnings.get(key) ?? -Infinity) < 3600000)
+          return;
+        this.uncountedWarnings.set(key, now);
+        this.warn(
+          { code: "span_requests_uncounted", app, environment, service },
+          `requests in the spans of ${app}/${environment}/${service} are missing from its metrics and health: the service or its app is at its series ceiling`,
+        );
+      });
+    }
   }
   /**
    * Remembers the traces a quota refused whole in this packet, or refused
@@ -3267,37 +3422,17 @@ export class Store {
       ).lastInsertRowid,
     );
   }
-  metrics(query: Query) {
-    const metricKind = query.metric
-      ? Object.hasOwn(catalog, query.metric)
-        ? catalog[query.metric as MetricName]
-        : query.service
-          ? this.customDefinition(
-              { ...query, service: query.service },
-              query.metric,
-            )?.kind
-          : undefined
+  /** The kind of the one metric a query names, unless it is not known. */
+  private queriedKind(query: Query) {
+    return query.metric &&
+      (query.service || Object.hasOwn(catalog, query.metric))
+      ? this.metricKind({ ...query, service: query.service ?? "" }, query.metric)
       : undefined;
-    if (
-      query.resolution > 3600000 &&
-      !query.aggregate &&
-      !(query.downsample && metricKind)
-    )
-      throw new MonitorError(422, "long_range_requires_aggregate");
-    const where = [
-      "app=?",
-      "environment=?",
-      "resolution=?",
-      "bucket>=?",
-      "bucket<?",
-    ];
-    const params: Param[] = [
-      query.app,
-      query.environment,
-      Math.min(query.resolution, 3600000),
-      query.from,
-      query.to,
-    ];
+  }
+  /** The rollups a query selects, whatever their time and resolution. */
+  private rollupFilter(query: Query) {
+    const where = ["app=?", "environment=?"];
+    const params: Param[] = [query.app, query.environment];
     for (const key of ["service", "instance", "metric"] as const)
       if (query[key]) {
         where.push(`${key}=?`);
@@ -3312,77 +3447,92 @@ export class Store {
           params.push(query[key]!);
         }
       }
+    return { where, params };
+  }
+  /** A row merged over instances and labels, as a point of the answer. */
+  private mergedPoint(
+    query: Query,
+    row: AggregateRow,
+    boundaries: readonly number[],
+  ) {
+    const counts = JSON.parse(row.buckets) as number[];
+    const selectedLabels = Object.fromEntries(
+      labelKeys
+        .filter(
+          (key) =>
+            query[key] !== undefined && !(key === "vhost" && query[key] === ""),
+        )
+        .map((key) => [key, query[key]]),
+    );
+    return {
+      ...row,
+      instance: query.instance ?? null,
+      labels: {
+        ...selectedLabels,
+        ...(JSON.parse(row.labels) as Metric["labels"]),
+      },
+      buckets: counts,
+      p50: percentile(counts, 0.5, boundaries),
+      p95: percentile(counts, 0.95, boundaries),
+      p99: percentile(counts, 0.99, boundaries),
+      lowSample: row.count < 100,
+      overflow: counts.at(-1) ?? 0,
+    };
+  }
+  metrics(query: Query) {
+    const metricKind = this.queriedKind(query);
+    if (
+      query.resolution > 3600000 &&
+      !query.aggregate &&
+      !(query.downsample && metricKind)
+    )
+      throw new MonitorError(422, "long_range_requires_aggregate");
+    const { where, params } = this.rollupFilter(query);
+    // A chart starts with the slot that holds `from`, or a short range over
+    // hourly rows would be empty. Other reads take only the buckets that start
+    // in the range, so consecutive ranges never count one twice.
+    const stored = Math.min(query.resolution, 3600000),
+      from = query.downsample
+        ? Math.floor(query.from / stored) * stored
+        : query.from;
+    where.push("resolution=?", "bucket>=?", "bucket<?");
+    params.push(stored, from, query.to);
     if (query.aggregate) {
-      if (
-        !query.metric ||
-        (!Object.hasOwn(catalog, query.metric) &&
-          (!query.service ||
-            !this.customDefinition(
-              { ...query, service: query.service },
-              query.metric,
-            ))) ||
-        (Object.hasOwn(catalog, query.metric)
-          ? catalog[query.metric as MetricName]
-          : this.customDefinition(
-              { ...query, service: query.service! },
-              query.metric,
-            )?.kind) === "gauge"
-      )
+      if (metricKind !== "counter" && metricKind !== "histogram")
         throw new MonitorError(
           422,
           "aggregation_requires_counter_or_histogram",
         );
-      const boundaries = this.metricBuckets(
-        { ...query, service: query.service ?? "" },
-        query.metric,
-      );
-      const bucketSums = Array.from(
-        { length: boundaries.length + 1 },
-        (_, i) => `SUM(COALESCE(json_extract(buckets,'$[${i}]'),0))`,
-      ).join(",");
-      const byRoute = query.aggregate === "route";
-      const labelProjection = byRoute
-        ? "json_object('route',COALESCE(json_extract(labels,'$.route'),''))"
-        : "'{}'";
-      const bucketProjection = byRoute
-        ? String(query.from)
-        : `(bucket/${query.resolution})*${query.resolution}`;
-      const grouping = byRoute
-        ? "json_extract(labels,'$.route')"
-        : `(bucket/${query.resolution})`;
-      const selectedLabels = Object.fromEntries(
-        labelKeys
-          .filter(
-            (key) =>
-              query[key] !== undefined &&
-              !(key === "vhost" && query[key] === ""),
-          )
-          .map((key) => [key, query[key]]),
-      );
-      const rows = this.all<Rollup>(
-        `SELECT app,environment,service,'' AS instance,metric,${labelProjection} AS labels,${byRoute ? query.to - query.from : query.resolution} AS resolution,${bucketProjection} AS bucket,SUM(value) AS value,SUM(count) AS count,SUM(sum) AS sum,json_array(${bucketSums}) AS buckets,MAX(measured) AS measured,MAX(received) AS received FROM rollups WHERE ${where.join(" AND ")} GROUP BY app,environment,service,metric,${grouping} ORDER BY bucket,service LIMIT ?`,
+      const slot = `bucket/${query.resolution}`,
+        // One series of all services, unless the query names one.
+        merged = query.aggregate === "all" && !query.service,
+        series = merged ? slot : `service,${slot}`;
+      // Counted first, from the index alone: a chart tries resolutions until
+      // its points fit, and the sums below read every row.
+      const { points } = this.one<{ points: number }>(
+        `SELECT COUNT(*) AS points FROM (SELECT DISTINCT ${series} FROM rollups WHERE ${where.join(" AND ")} LIMIT ?)`,
         ...params,
         query.limit + 1,
-      );
-      if (rows.length > query.limit)
+      )!;
+      if (points > query.limit)
         throw new MonitorError(413, "query_series_too_large");
-      return rows.map((row) => {
-        const counts = JSON.parse(row.buckets) as number[];
-        return {
-          ...row,
-          instance: query.instance ?? null,
-          labels: {
-            ...selectedLabels,
-            ...(byRoute ? (JSON.parse(row.labels) as Metric["labels"]) : {}),
-          },
-          buckets: counts,
-          p50: percentile(counts, 0.5, boundaries),
-          p95: percentile(counts, 0.95, boundaries),
-          p99: percentile(counts, 0.99, boundaries),
-          lowSample: row.count < 100,
-          overflow: counts.at(-1) ?? 0,
-        };
-      });
+      const boundaries = this.metricBuckets(
+        { ...query, service: query.service ?? "" },
+        query.metric!,
+      );
+      // A counter's buckets are always zero, and adding them up is a third of the read.
+      const bucketSums = Array.from(
+        { length: boundaries.length + 1 },
+        (_, i) =>
+          metricKind === "counter"
+            ? "0"
+            : `SUM(COALESCE(json_extract(buckets,'$[${i}]'),0))`,
+      ).join(",");
+      const rows = this.all<AggregateRow>(
+        `SELECT app,environment,${merged ? "NULL AS service" : "service"},'' AS instance,metric,'{}' AS labels,${query.resolution} AS resolution,(${slot})*${query.resolution} AS bucket,SUM(value) AS value,SUM(count) AS count,SUM(sum) AS sum,json_array(${bucketSums}) AS buckets,MAX(measured) AS measured,MAX(received) AS received FROM rollups WHERE ${where.join(" AND ")} GROUP BY app,environment,metric,${series} ORDER BY bucket,service`,
+        ...params,
+      );
+      return rows.map((row) => this.mergedPoint(query, row, boundaries));
     }
     // GROUP BY reduces instance cardinality before returning bounded points.
     let select = `SELECT * FROM rollups WHERE ${where.join(" AND ")}`;
@@ -3455,6 +3605,198 @@ export class Store {
         overflow: counts.at(-1) ?? 0,
       };
     });
+  }
+  /**
+   * Where a resolution's history starts: at its oldest bucket, or at the next
+   * one when size-based eviction (#190), which can stop after any row, may
+   * have left that bucket incomplete. Infinity without rows.
+   */
+  private historyStart(scope: Scope, resolution: number) {
+    const oldest =
+      this.one<{ bucket: number }>(
+        "SELECT bucket FROM rollups WHERE app=? AND environment=? AND resolution=? ORDER BY bucket LIMIT 1",
+        scope.app,
+        scope.environment,
+        resolution,
+      )?.bucket ?? Infinity;
+    const evicted =
+      this.one<{ last_evicted: number | null }>(
+        "SELECT last_evicted FROM metric_storage_status WHERE app=? AND environment=?",
+        scope.app,
+        scope.environment,
+      )?.last_evicted ?? 0;
+    return oldest < evicted - evictionFloorMs ? oldest + resolution : oldest;
+  }
+  /**
+   * The finest resolution, `resolution` or coarser, that still reaches back
+   * to `from`, give or take one slot: a full share evicts the finest rows
+   * first. When none does, the one that reaches back furthest.
+   */
+  retainedResolution(scope: Scope, from: number, resolution: number) {
+    for (const coarser of [300000, 3600000]) {
+      if (coarser <= resolution) continue;
+      const start = this.historyStart(scope, resolution);
+      if (start <= from + resolution) break;
+      // In whole coarser slots, so a new installation stays at one minute.
+      if (
+        this.historyStart(scope, coarser) <
+        Math.floor(start / coarser) * coarser
+      )
+        resolution = coarser;
+    }
+    return resolution;
+  }
+  /**
+   * What a total of the range is summed from, so that it does not depend on
+   * the resolution of the points: hourly rows for its whole hours and finer
+   * ones at both ends. Range and window agree to the minute while minute rows
+   * are kept; `from` and `to` say what the rows really cover.
+   */
+  private rangeSums(
+    query: Query,
+    kind: MetricKind,
+    finest = this.retainedResolution(query, query.from, 60000),
+  ) {
+    const now = Date.now(),
+      from = Math.max(
+        Math.floor(query.from / finest) * finest,
+        this.historyStart(query, finest),
+      ),
+      end = Math.ceil(query.to / finest) * finest;
+    // [resolution, from, to) spans; the last one is the middle of the range.
+    // A range up to now holds all there is of the hour being filled, and its one
+    // hourly row saves reading the finer ones. Not when the clock was turned back
+    // since: that row then holds what was dated later than now, too.
+    const whole =
+      end > now &&
+      !this.one(
+        "SELECT 1 FROM rollups WHERE app=? AND environment=? AND resolution=? AND bucket>=? LIMIT 1",
+        query.app,
+        query.environment,
+        finest,
+        end,
+      );
+    const spans = [
+      [finest, from, whole ? Math.ceil(now / 3600000) * 3600000 : end],
+    ];
+    for (const coarser of [300000, 3600000]) {
+      if (coarser <= finest) continue;
+      const [resolution, start, stop] = spans.pop()!,
+        first = Math.min(
+          stop,
+          Math.ceil(
+            Math.max(start, this.historyStart(query, coarser)) / coarser,
+          ) * coarser,
+        ),
+        last = Math.max(first, Math.floor(stop / coarser) * coarser);
+      spans.push(
+        [resolution, start, first],
+        [resolution, last, stop],
+        [coarser, first, last],
+      );
+    }
+    const boundaries = this.metricBuckets(
+      { ...query, service: query.service ?? "" },
+      query.metric!,
+    );
+    const { where, params } = this.rollupFilter(query);
+    const counts = Array.from({ length: boundaries.length + 1 }, (_, i) =>
+      kind === "counter"
+        ? "0"
+        : `SUM(COALESCE(json_extract(buckets,'$[${i}]'),0))`,
+    ).join(",");
+    return {
+      from,
+      to: Math.min(end, now),
+      boundaries,
+      columns: `SUM(value) AS value,SUM(count) AS count,SUM(sum) AS sum,json_array(${counts}) AS buckets`,
+      // CROSS JOIN: one index range per span.
+      rows: `(VALUES ${spans.map(() => "(?,?,?)").join(",")}) CROSS JOIN rollups WHERE resolution=column1 AND bucket>=column2 AND bucket<column3 AND ${where.join(" AND ")}`,
+      params: [...spans.flat(), ...params],
+    };
+  }
+  /**
+   * A counter or histogram summed over the whole range and the window that
+   * covers. Undefined for other queries and when nothing was recorded.
+   */
+  metricTotal(query: Query, finest?: number) {
+    const kind = this.queriedKind(query);
+    if (kind !== "counter" && kind !== "histogram") return undefined;
+    const { from, to, columns, rows, params } = this.rangeSums(
+      query,
+      kind,
+      finest,
+    );
+    const total = this.one<{
+      value: number | null;
+      count: number;
+      sum: number;
+      buckets: string;
+    }>(`SELECT ${columns} FROM ${rows}`, ...params)!;
+    return total.value === null
+      ? undefined
+      : {
+          from,
+          to,
+          value: total.value,
+          count: total.count,
+          sum: total.sum,
+          buckets: JSON.parse(total.buckets) as number[],
+        };
+  }
+  /**
+   * The totals of two periods of equal length, one after the other, that end
+   * with the last whole slot of the range. The slot being filled would read as
+   * a fall, and so would one whose last reports, sent every 15 seconds, are
+   * still on their way. Uses the finest slot whose history reaches back to the
+   * start of both; undefined when none does, or when either recorded nothing.
+   */
+  metricComparison(query: Query) {
+    const reported = Math.min(query.to, Date.now() - 20000);
+    for (const slot of [60000, 300000, 3600000]) {
+      const length = Math.floor((query.to - query.from) / slot) * slot,
+        to = Math.floor(reported / slot) * slot,
+        from = to - length;
+      if (!length || this.historyStart(query, slot) > from - length) continue;
+      const current = this.metricTotal({ ...query, from, to }, slot),
+        previous = this.metricTotal(
+          { ...query, from: from - length, to: from },
+          slot,
+        );
+      return current && previous && { current, previous };
+    }
+    return undefined;
+  }
+  /**
+   * The same per service and route: the `limit` busiest, and how many there
+   * are.
+   */
+  routeTotals(query: Query) {
+    const kind = this.queriedKind(query);
+    if (kind !== "counter" && kind !== "histogram")
+      throw new MonitorError(422, "aggregation_requires_counter_or_histogram");
+    const { from, to, boundaries, columns, rows, params } = this.rangeSums(
+      query,
+      kind,
+    );
+    const busiest = this.all<
+      Omit<Rollup, "estimated_bytes"> & { routes: number }
+    >(
+      `SELECT app,environment,service,'' AS instance,metric,json_object('route',COALESCE(json_extract(labels,'$.route'),'')) AS labels,${columns},MAX(measured) AS measured,MAX(received) AS received,COUNT(*) OVER () AS routes FROM ${rows} GROUP BY app,environment,service,metric,json_extract(labels,'$.route') ORDER BY ${kind === "counter" ? "value" : "count"} DESC,service,labels LIMIT ?`,
+      ...params,
+      query.limit,
+    );
+    return {
+      routes: busiest[0]?.routes ?? 0,
+      points: busiest.map(({ routes, ...row }) => {
+        void routes;
+        return this.mergedPoint(
+          query,
+          { ...row, bucket: from, resolution: to - from },
+          boundaries,
+        );
+      }),
+    };
   }
   traces(scope: Scope, traceId: string) {
     const spans = this.all<SpanRow & { producerRetained: string | null }>(
@@ -3555,6 +3897,9 @@ export class Store {
     // Bound the entire write volume, rather than multiplying a per-table limit by
     // every scope. FULL commits and checkpoint I/O are included in the measurement.
     const started = performance.now();
+    // Further off than its interval: set before the clock was turned back.
+    const due = (at: number, interval: number) =>
+      now >= at || at - now > interval;
     const report = {
       totalMs: 0,
       filesystemMs: 0,
@@ -3563,14 +3908,16 @@ export class Store {
       vacuumMs: 0,
       deletedRows: 0,
       pending: false,
+      pressure: false,
       exceededBudget: false,
     };
     try {
-      if (now >= this.nextCopyCheckAt) {
+      if (due(this.nextCopyCheckAt, 3600000)) {
         this.nextCopyCheckAt = now + 3600000;
         expirePreMigrationCopy(this.config.dataDir, now);
       }
-      const pressure = this.storage().pressure !== "normal";
+      const pressure = (report.pressure =
+        this.storage().pressure !== "normal");
       report.filesystemMs = performance.now() - started;
       const scopes = this.all<Scope>(
         "SELECT DISTINCT app,environment FROM services ORDER BY app,environment",
@@ -3783,7 +4130,7 @@ export class Store {
       report.transactionMs = performance.now() - at;
       // No full VACUUM. Keep post-work small and include every stage in totalMs.
       const checkpointAt = performance.now();
-      if (now >= this.nextCheckpointAt || pressure) {
+      if (due(this.nextCheckpointAt, 1000) || pressure) {
         this.checkpoint();
         this.nextCheckpointAt = now + 1000;
       }
@@ -3791,10 +4138,27 @@ export class Store {
       const vacuumAt = performance.now();
       // Reusable pages are useful capacity. Reclaim physically only when enough
       // space is free or pressure requires it; never delete unexpired telemetry.
-      if (now >= this.nextReclaimAt || pressure) {
-        const freePages = this.db.pragma("freelist_count", { simple: true }) as number;
-        if (freePages >= 256 || (pressure && freePages > 0))
-          this.db.pragma("incremental_vacuum(16)");
+      if (due(this.nextReclaimAt, 30000) || pressure) {
+        const free = () =>
+          this.db.pragma("freelist_count", { simple: true }) as number;
+        const freePages = free();
+        // Under pressure free pages keep new spans out, so they go quickly:
+        // up to 1 MiB a pass, one pass after the other until none is left.
+        // Not while a reader holds the WAL back: moving pages would only grow
+        // it. On a slow disk every pass keeps requests waiting, so one that
+        // took a quarter of a second halves the next one's share.
+        const fast =
+          pressure &&
+          this.lastCheckpoint?.log === this.lastCheckpoint?.checkpointed;
+        this.reclaimPages =
+          fast && this.lastMaintenance.totalMs < 250
+            ? Math.min(256, this.reclaimPages * 2)
+            : Math.max(16, this.reclaimPages / 2);
+        if (freePages >= 256 || (pressure && freePages > 0)) {
+          this.db.pragma(`incremental_vacuum(${fast ? this.reclaimPages : 16})`);
+          const left = free();
+          report.pending ||= fast && left > 0 && left < freePages;
+        }
         this.nextReclaimAt = now + 30000;
       }
       report.vacuumMs = performance.now() - vacuumAt;
@@ -3970,7 +4334,13 @@ export class Store {
           ["trace_cuts", "0"],
         ]);
         rows += rest.rows;
-        chargeTraceStorage(this, scope, cut.bytes - rest.bytes, -1);
+        chargeTraceStorage(
+          this,
+          scope,
+          cut.bytes - rest.bytes,
+          -1,
+          -stored!.kept,
+        );
         continue;
       }
       this.run(
@@ -4032,27 +4402,67 @@ export class Store {
    * Returns deleted rows; at least one whole trace per call.
    */
   expireTraces(scope: Scope, before: number, allowance: number) {
-    return this.deleteTraces(scope, before, allowance, allowance).rows;
+    // The kept failed traces are the oldest.
+    const kept = this.deleteTraces(scope, before, allowance, allowance, true).rows;
+    return kept >= allowance
+      ? kept
+      : kept +
+          this.deleteTraces(scope, before, allowance - kept, allowance, false)
+            .rows;
+  }
+  /**
+   * Sets a failed trace aside from the ordinary history, with its estimated
+   * bytes at this moment, which its deletion or its next span refunds.
+   */
+  private keepTrace(scope: Scope, trace: string) {
+    const own = (table: string) =>
+      `${table}.app=trace_summaries.app AND ${table}.environment=trace_summaries.environment AND ${table}.trace=trace_summaries.trace`;
+    return this.one<{ kept: number; spans: number }>(
+      `UPDATE trace_summaries SET kept=${summaryBytesSql}+(SELECT COALESCE(SUM(${spanBytesSql}),0) FROM spans WHERE ${own("spans")})+(SELECT COALESCE(SUM(${markBytesSql}),0) FROM trace_gaps WHERE ${own("trace_gaps")}) WHERE app=? AND environment=? AND trace=? RETURNING kept,spans`,
+      scope.app,
+      scope.environment,
+      trace,
+    )!;
   }
   /**
    * Deletes the scope's oldest traces received before `before`, whole and
    * oldest first, at most `limit` of them, until `allowance` rows are deleted
    * (at least one trace), and refunds their estimated bytes to the trace
-   * storage ledger. Shared by retention and size-based eviction (#213).
+   * storage ledger. Shared by retention and size-based eviction (#213). They
+   * are the kept failed traces or, without `kept`, those of the ordinary
+   * history; with `keepFailed` the failed ones of these are kept instead of
+   * deleted, and the rows read for that count like deleted ones.
    */
-  deleteTraces(scope: Scope, before: number, allowance: number, limit: number) {
+  deleteTraces(
+    scope: Scope,
+    before: number,
+    allowance: number,
+    limit: number,
+    kept: boolean,
+    keepFailed = false,
+  ) {
     let deleted = 0,
       traces = 0,
-      bytes = 0;
-    const expired = this.all<{ trace: string }>(
-      "SELECT trace FROM trace_summaries WHERE app=? AND environment=? AND received<? ORDER BY received LIMIT ?",
+      bytes = 0,
+      keptTraces = 0,
+      keptBytes = 0;
+    const expired = this.all<{ trace: string; errors: number; kept: number }>(
+      "SELECT trace,errors,kept FROM trace_summaries WHERE app=? AND environment=? AND (kept>0)=? AND received<? ORDER BY received LIMIT ?",
       scope.app,
       scope.environment,
+      Number(kept),
       before,
       Math.max(1, Math.min(limit, allowance)),
     );
-    for (const { trace } of expired) {
+    for (const { trace, errors, kept: bytesKept } of expired) {
       if (deleted && deleted >= allowance) break;
+      if (keepFailed && errors) {
+        const set = this.keepTrace(scope, trace);
+        deleted += 1 + set.spans;
+        keptBytes += set.kept;
+        keptTraces++;
+        continue;
+      }
       const removed = deleteTraceRows(this, scope, trace, [
         ["spans", spanBytesSql],
         ["trace_gaps", markBytesSql],
@@ -4062,10 +4472,14 @@ export class Store {
       ]);
       deleted += removed.rows;
       bytes += removed.bytes;
+      keptBytes -= bytesKept;
       traces++;
     }
-    if (traces) chargeTraceStorage(this, scope, -bytes, -traces);
-    if (deleted < allowance)
+    if (traces || keptTraces)
+      chargeTraceStorage(this, scope, -bytes, -traces, keptBytes);
+    // Not after keeping traces: those batches repeat until one frees enough,
+    // and this reads every resource that is still in use.
+    if (!keptTraces && deleted < allowance)
       deleted += this.run(
         "DELETE FROM span_resources WHERE id IN (SELECT r.id FROM span_resources r WHERE r.app=? AND r.environment=? AND r.last_used<? AND NOT EXISTS(SELECT 1 FROM spans s WHERE s.resource=r.id) LIMIT ?)",
         scope.app,
@@ -4073,7 +4487,7 @@ export class Store {
         before,
         allowance - deleted,
       ).changes;
-    return { rows: deleted, traces };
+    return { rows: deleted, traces, keptTraces };
   }
   close() {
     if (!this.db.open) {

@@ -113,13 +113,15 @@ test("Services: visual inventory preserves filters, evidence, disclosures, scope
   });
   await expect(await cell(mysql, "Health")).toHaveText("No heartbeat");
   await expect(await cell(mysql, "Connection")).toHaveText("Awaiting SDK");
-  await expect(await cell(mysql, "p95 latency")).toHaveText("—");
+  await expect(await cell(mysql, "p95 (last\u00a05\u00a0min)")).toHaveText("—");
   const web = rows.filter({
     has: page.getByRole("link", { name: /web-api · api/ }),
   });
   await expect(await cell(web, "Health")).toHaveText("Healthy");
   await expect(await cell(web, "Connection")).toHaveText("Receiving");
-  await expect(await cell(web, "p95 latency")).toHaveText("47.2 ms");
+  await expect(await cell(web, "p95 (last\u00a05\u00a0min)")).toHaveText(
+    "47.2 ms",
+  );
   await expect(
     (await cell(web, "Depends on")).getByRole("link", {
       name: "mysql-primary",

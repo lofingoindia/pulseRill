@@ -1,3 +1,4 @@
+import { errorMonitor } from "node:events";
 import type { IncomingContext, MonitorClient } from "./index.js";
 import {
   MessageTraceTrust,
@@ -451,13 +452,12 @@ export function bullmqWorker(
         progress();
         if (numeric(value)) lastProgress(value);
       }),
-    error: (error) => {
-      // If the owner removed its handler, preserve unhandled-error behavior instead of suppressing it.
-      if (worker.listenerCount("error") <= 1) throw error;
-      observe(() => {
-        errors();
-        ready(0);
-      });
+    error: () => {
+      if (worker.listenerCount("error"))
+        observe(() => {
+          errors();
+          ready(0);
+        });
     },
     ready: () => observe(() => ready(1)),
     closing: () => observe(() => ready(0)),
@@ -473,20 +473,20 @@ export function bullmqWorker(
         tracked = 0;
       }),
   };
-  // Missing an owner error handler never becomes an instrumentation-owned error policy.
-  const events = (
-    Object.keys(listeners) as (keyof WorkerEvents<BullJob>)[]
-  ).filter((event) => event !== "error" || worker.listenerCount("error") > 0);
-  for (const event of events)
-    worker.on(event as never, listeners[event] as never);
+  // errorMonitor listeners run before the owner's error handlers and do not count as one:
+  // an error nobody handles stays unhandled, and one the owner handled is never thrown again.
+  const events = (Object.keys(listeners) as (keyof WorkerEvents<BullJob>)[]).map(
+    (event) => [event === "error" ? errorMonitor : event, listeners[event]] as const,
+  );
+  for (const [event, listener] of events) worker.on(event as never, listener as never);
   if (exact) active(0);
   return {
     tracked: () => tracked,
     dispose() {
       if (disposed) return;
       disposed = true;
-      for (const event of events)
-        worker.removeListener(event as never, listeners[event] as never);
+      for (const [event, listener] of events)
+        worker.removeListener(event as never, listener as never);
       entries = new WeakMap();
       tracked = 0;
     },

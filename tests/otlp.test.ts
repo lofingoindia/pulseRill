@@ -53,7 +53,9 @@ import { ProtoReader } from "../src/otlp-wire.js";
 import {
   MonitorError,
   normalizeAttributes,
+  normalizeSpanV2,
   redactUrls,
+  type SpanV2,
   type TracesBatchV2,
 } from "../src/protocol.js";
 
@@ -1140,6 +1142,55 @@ test("multi-service credentials: issue rules, metadata, rotation and v1/v2 inges
   }
 });
 
+test("many values over their limit are redacted once, like a protocol v2 span's, in bounded time", () => {
+  const length = 2100;
+  const list = (text: string) => ({ kvlistValue: { values: [{ key: "t", value: { stringValue: text } }] } });
+  const source = (value: object) => ({
+    ...otlpSpan(Date.now()),
+    status: { code: 2, message: "m".repeat(length) },
+    attributes: Array.from({ length: 128 }, (_, index) => ({ key: "k" + index, value })),
+  });
+  // Each pattern finds as many candidates as it can.
+  for (const part of ["-a b ", '"a":1,', "a=1&"]) {
+    const text = ("x://h?" + part.repeat(length)).slice(0, length);
+    for (const [name, value] of Object.entries({ text: { stringValue: text }, list: list(text) })) {
+      const start = process.cpuUsage();
+      for (let index = 0; index < 15; index++) {
+        const span = decodeOtlpSpan("json", source(value)) as SpanV2;
+        // Left whole: normalizeSpanV2 redacts and cuts it, and need not do so
+        // twice. Of a list only the items are cut before, not its JSON text.
+        const decoded = span.attributes!.k0 as string;
+        assert.ok(name === "text" ? decoded === text : decoded.length > 2048);
+        assert.equal(span.status!.message!.length, length);
+        const stored = normalizeSpanV2(span);
+        assert.ok((stored.attributes.k127 as string).length <= 2048);
+        assert.equal(stored.status.message!.length, 256);
+      }
+      const { user, system } = process.cpuUsage(start);
+      assert.ok(user + system < 5e6, `${name} ${part}: ${user + system} microseconds of CPU`);
+    }
+  }
+});
+
+test("a resource's long values are redacted and cut when it is decoded, not for every chunk of its spans", () => {
+  const long = "x://u:S3CRET@db " + "a".repeat(3000);
+  const body = otlpRequest([
+    {
+      // An identity key, so its id is taken from the redacted value too.
+      resource: { "service.name": "api", "service.instance.id": long, text: long, list: [long] },
+      spans: [otlpSpan(Date.now())],
+    },
+  ]);
+  for (const encoding of encodings) {
+    const [{ attributes }] = scanOtlpTraces(encode(body, encoding), encoding, 1).resources;
+    assert.equal(attributes["service.name"], "api");
+    for (const key of ["service.instance.id", "text", "list"]) {
+      assert.equal(String(attributes[key]).length, 2048, `${encoding} ${key}`);
+      assert.doesNotMatch(String(attributes[key]), /S3CRET/);
+    }
+  }
+});
+
 test("secrets are redacted before storage, for OTLP and protocol v2 spans alike", async () => {
   // The documented key list matches the last key segment, any case, "-" as "_".
   const { attributes } = normalizeAttributes({
@@ -1192,6 +1243,21 @@ test("secrets are redacted before storage, for OTLP and protocol v2 spans alike"
     "session.jwt": "[REDACTED]",
     "process.command_args": ["node", "app.js", "--db-password=[REDACTED]", "--port=3000"],
     "db.connection_string": "postgres://[REDACTED]@db.example:5432/orders?sslmode=require",
+  });
+  // A URL in a parameter: the same request reads the same under every key.
+  for (const [key, start] of [
+    ["url.query", ""],
+    ["url.path", "/p?"],
+    ["http.target", "/p?"],
+    ["http.url", "http://h.example/p?"],
+  ])
+    assert.deepEqual(
+      normalizeAttributes({ [key]: `${start}next=https://u:p@b.example?token=1&q=2` }).attributes,
+      { [key]: `${start}next=https://[REDACTED]@b.example?token=[REDACTED]&q=2` },
+    );
+  // A target may be a whole URL (a proxy request).
+  assert.deepEqual(normalizeAttributes({ "http.target": "http://u:p@h.example/p?token=1&q=2" }).attributes, {
+    "http.target": "http://[REDACTED]@h.example/p?token=[REDACTED]&q=2",
   });
   assert.equal(
     redactUrls("GET https://a:b@x.example/y?token=t and ftp://c@d.example/?k=v"),
@@ -1321,6 +1387,241 @@ test("#29: secrets in span and event names, attribute keys, JSON members, spaced
   } finally {
     await c.close();
   }
+});
+
+test("a secret that crosses the stored length is redacted before the cut, in every OTLP field and encoding", async () => {
+  const c = await collector();
+  // The secret starts 20 characters before the cut and may be far longer.
+  const across = (limit: number, secret: string, after = "") =>
+    "word ".repeat(limit).slice(0, limit - 20) + secret + after;
+  const password = (length: number) => `x://u:S3CRET${"s".repeat(length)}@db`;
+  const value = (length: number) => across(2048, password(length), " tail");
+  const list = (key: string, values: object[]) => ({ key, value: { kvlistValue: { values } } });
+  try {
+    for (const encoding of encodings) {
+      const now = Date.now();
+      const id = traceId();
+      const response = await c.post(
+        encode(
+          {
+            resourceSpans: [
+              {
+                resource: { attributes: attrs({ ...scopeResource, "service.name": "api", note: value(40) }) },
+                scopeSpans: [
+                  {
+                    scope: { name: value(41), version: value(42) },
+                    spans: [
+                      otlpSpan(now, {
+                        traceId: id,
+                        name: across(512, password(43)),
+                        status: { code: 2, message: across(256, password(44)) },
+                        attributes: [
+                          ...attrs({
+                            // Longer than anything kept around the cut could show.
+                            "db.query.text": value(100000),
+                            jwt: across(2048, `eyJ${"h".repeat(70000)}.S3CRET.${"g".repeat(43)}`),
+                            "http.target": across(2048, `/${password(45)}/p?token=S3CRET`),
+                            "url.query": across(2048, "&token=S3CRETS3CRETS3CRET"),
+                            many: ["short", value(46)],
+                            "process.command_args": ["--password", `S3CRET${"s".repeat(3000)}`],
+                            mixed: [1, value(47)],
+                          }),
+                          list("inside", attrs({ text: value(48) })),
+                          list("json", attrs({ note: "n".repeat(2020), password: `S3CRET${"s".repeat(3000)}` })),
+                          list("key", [{ key: value(49), value: { intValue: "1" } }]),
+                          // JSON text inside a list, whose quotes are escaped there.
+                          list("body", attrs({ text: '{"password":"S3CRET"}' })),
+                        ],
+                        events: [
+                          { timeUnixNano: nanos(now - 20), name: across(256, password(50)), attributes: attrs({ e: value(51) }) },
+                        ],
+                        links: [{ traceId: traceId(), spanId: spanId(), attributes: attrs({ l: value(52) }) }],
+                      }),
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+          encoding,
+        ),
+        encoding,
+      );
+      assert.equal(response.statusCode, 200);
+      const { data } = (await c.read(`/v1/traces/${id}`)).body;
+      const [span] = data.spans;
+      const text = JSON.stringify(data);
+      assert.equal(text.includes("S3CRET"), false, `${encoding}: ${text.match(/.{80}S3CRET.{20}/)?.[0]}`);
+      // The text before the secret is kept, and the text after it when it fits.
+      const stored = "word ".repeat(2048).slice(0, 2028) + "x://[REDACTED]@db tail";
+      assert.equal(span.otel.attributes["db.query.text"], stored.slice(0, 2048));
+      assert.equal(span.otel.attributes["otel.scope.name"], stored.slice(0, 2048));
+      assert.equal(span.name, "word ".repeat(512).slice(0, 492) + "x://[REDACTED]@db");
+      assert.equal(span.otel.attributes.body, '{"text":"{\\"password\\":\\"[REDACTED]\\"}"}');
+    }
+  } finally {
+    await c.close();
+  }
+});
+
+test("texts as long as a whole request are decoded in bounded time, whatever they contain", () => {
+  const size = 4194304;
+  for (const [name, stringValue] of Object.entries({
+    token: "eyJ" + "a".repeat(size),
+    bearer: "Bearer " + "a".repeat(size),
+    scheme: "a".repeat(size) + "://",
+    // Six characters each in JSON text.
+    controls: "\0".repeat(size),
+    // Escapes that cannot be decoded, in parameters with and without a value.
+    names: "x://h?" + "%&".repeat(size / 2),
+    parameters: "x://h?" + "%%%=x&".repeat(size / 6),
+  })) {
+    const text = { stringValue };
+    const source = {
+      ...otlpSpan(Date.now()),
+      name: stringValue,
+      attributes: [
+        { key: "text", value: text },
+        { key: "list", value: { kvlistValue: { values: [{ key: "text", value: text }] } } },
+        { key: "key", value: { kvlistValue: { values: [{ key: stringValue, value: text }] } } },
+      ],
+    };
+    const start = process.cpuUsage();
+    const span = decodeOtlpSpan("json", source);
+    const { user, system } = process.cpuUsage(start);
+    assert.ok((span?.attributes as Record<string, string>).text.length <= 2048);
+    assert.ok(user + system < 5e6, `${name}: ${user + system} microseconds of CPU`);
+  }
+  // The same in the longest list, of strings short enough to be kept whole.
+  const values = Array(1024).fill({ stringValue: "\0".repeat(2048) });
+  const list = { key: "cookie", value: { arrayValue: { values } } };
+  const span = decodeOtlpSpan("json", {
+    ...otlpSpan(Date.now()),
+    attributes: [{ key: "headers", value: { kvlistValue: { values: [list] } } }],
+  });
+  assert.deepEqual(span?.attributes, { headers: '{"cookie":"[REDACTED]"}' });
+  // And in lists near the size of a request: a Buffer in JSON, and a secret one.
+  const list4MiB = (item: string) => item.repeat(4e6 / item.length);
+  for (const [text, expected] of [
+    [`{"type":"Buffer","data":[${list4MiB("255,")}0]}`, /^\{"type":"Buffer","data":\[255,255,/],
+    [`{"token":[${list4MiB("255,")}0]}`, /^\{"token":"\[REDACTED\]"\}$/],
+    [`{"token":[${list4MiB('"",')}0]}`, /^\{"token":"\[REDACTED\]"\}$/],
+    [`{"token":[${list4MiB('"')}`, /^\{"token":"\[REDACTED\]"$/],
+  ] as const) {
+    const span = decodeOtlpSpan("json", { ...otlpSpan(Date.now()), attributes: attrs({ text }) });
+    assert.match((span?.attributes as Record<string, string>).text, expected);
+  }
+});
+
+test("OTLP JSON: a null field is an absent one; a null request or list element is malformed", async () => {
+  const c = await collector();
+  try {
+    const now = Date.now();
+    const full = (): any => ({
+      resourceSpans: [
+        {
+          resource: { attributes: attrs({ ...scopeResource, "service.name": "api" }), droppedAttributesCount: 1 },
+          scopeSpans: [
+            {
+              scope: { name: "lib", version: "1" },
+              spans: [
+                otlpSpan(now, {
+                  traceState: "k=v",
+                  parentSpanId: spanId(),
+                  attributes: [
+                    { key: "a", value: { stringValue: "x" } },
+                    { key: "list", value: { arrayValue: { values: [{ stringValue: "y" }] } } },
+                    { key: "map", value: { kvlistValue: { values: attrs({ k: 1 }) } } },
+                  ],
+                  droppedAttributesCount: 1,
+                  events: [{ timeUnixNano: nanos(now - 20), name: "e", attributes: attrs({ b: 1 }), droppedAttributesCount: 1 }],
+                  droppedEventsCount: 1,
+                  links: [{ traceId: traceId(), spanId: spanId(), traceState: "k=v", attributes: attrs({ b: 1 }), droppedAttributesCount: 1 }],
+                  droppedLinksCount: 1,
+                  status: { code: 2, message: "failed" },
+                }),
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    /** Every span of a request as decoded, with its resource and scope. */
+    const decoded = (request: unknown) =>
+      scanOtlpTraces(Buffer.from(JSON.stringify(request)), "json", 100).resources.map((resource) => ({
+        ...resource,
+        scopes: resource.scopes.map((scope) => ({
+          ...scope,
+          spans: scope.spans.map((span) => decodeOtlpSpan("json", span)),
+        })),
+      }));
+    const template = JSON.stringify(full());
+    // Each field of the request in turn, null and then left out.
+    const paths: (string | number)[][] = [];
+    const visit = (value: any, path: (string | number)[]) => {
+      for (const key of Object.keys(value)) {
+        const field = Array.isArray(value) ? Number(key) : key;
+        paths.push([...path, field]);
+        if (typeof value[key] === "object") visit(value[key], [...path, field]);
+      }
+    };
+    visit(JSON.parse(template), []);
+    assert.ok(paths.length > 60, String(paths.length));
+    for (const path of paths) {
+      const last = path.at(-1)!;
+      const change = (apply: (parent: any) => void) => {
+        const request = JSON.parse(template);
+        apply(path.slice(0, -1).reduce((value: any, key) => value[key], request));
+        return request;
+      };
+      const nulled = change((parent) => (parent[last] = null));
+      if (typeof last === "string")
+        assert.deepEqual(decoded(nulled), decoded(change((parent) => delete parent[last])), path.join("."));
+      else if (path.length <= 4) // a resource or scope group: the request itself is malformed
+        assert.throws(() => decoded(nulled), { message: "malformed OTLP JSON" }, path.join("."));
+      else
+        assert.ok(
+          decoded(nulled).some(({ valid, scopes }) => !valid || scopes.some(({ spans }) => spans[0] === null)),
+          path.join("."),
+        );
+    }
+    assert.throws(() => decoded(null), { message: "malformed OTLP JSON" });
+
+    const [span] = full().resourceSpans[0].scopeSpans[0].spans;
+    const response = await c.post(
+      JSON.stringify(
+        otlpRequest([
+          {
+            resource: { ...scopeResource, "service.name": "api" },
+            spans: [
+              { ...span, parentSpanId: null, traceState: null, status: null, attributes: null, events: null, links: null },
+            ],
+          },
+        ]),
+      ),
+      "json",
+    );
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.body, "{}");
+  } finally {
+    await c.close();
+  }
+});
+
+test("OTLP JSON: a number may be quoted, with a fraction or an exponent", () => {
+  const now = Date.now();
+  const attribute = (value: object) =>
+    (decodeOtlpSpan("json", { ...otlpSpan(now), attributes: [{ key: "n", value }] })?.attributes as { n: unknown })?.n;
+  for (const [text, number] of [["1.5", 1.5], ["-2", -2], ["1e3", 1000], ["1.25E-2", 0.0125]] as const)
+    assert.equal(attribute({ doubleValue: text }), number);
+  for (const [text, number] of [["1e3", 1000], ["1.0", 1], ["-5", -5], ["9007199254740993", "9007199254740993"]] as const)
+    assert.equal(attribute({ intValue: text }), number);
+  for (const intValue of ["1.5", "", " 1", "1e", "0x10", "1e30", "one"])
+    assert.equal(attribute({ intValue }), undefined, intValue);
+  for (const doubleValue of ["", " 1", "1.", ".5", "0x10", "one"])
+    assert.equal(attribute({ doubleValue }), undefined, doubleValue);
+  const span = decodeOtlpSpan("json", { ...otlpSpan(now), kind: "2.0", droppedEventsCount: "1e1" });
+  assert.deepEqual([span?.kind, span?.droppedEventsCount], ["server", 10]);
 });
 
 test("protocol v2 keeps fractional starts, and the trace list pages over them", async () => {

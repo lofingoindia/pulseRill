@@ -99,13 +99,13 @@ export function bullmqAdapter(
     },
   });
   return async (): Promise<BullSnapshot> => {
-    if (cached && Date.now() < nextAt) return cached;
+    if (cached && performance.now() < nextAt) return cached;
     if (busy) return cached ?? unknown(Date.now(), "probe_busy");
     busy = true;
     const observedAt = Date.now(),
       start = performance.now(),
       controller = new AbortController();
-    nextAt = observedAt + interval * 1000;
+    nextAt = start + interval * 1000;
     const snapshot: BullSnapshot = {
       status: "Healthy",
       reason: "connected",

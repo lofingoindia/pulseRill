@@ -6,6 +6,8 @@ import { createServer, request, type IncomingMessage, type Server, type ServerRe
 import { createRequire } from "node:module";
 import { once } from "node:events";
 import { connect } from "node:net";
+import { readFileSync } from "node:fs";
+import Fastify from "fastify";
 import { MonitorClient, TraceTrust, scrubPath, type ExportErrorEvent, type MonitorOptions, type NodeRequest } from "../sdk/index.js";
 
 const token = "hm_" + "1".repeat(24) + "." + "a".repeat(43);
@@ -274,6 +276,33 @@ test("request() passes a Next.js route handler's context through and takes a syn
   }
 });
 
+test("request() hands back any handler result or error unchanged and records it as a failure", async () => {
+  const { monitor, spans, metrics } = client();
+  const getter = { get: () => { throw new Error("getter"); } };
+  const unreadable = Object.defineProperty({}, "status", getter);
+  const failure = Object.defineProperties({}, { name: getter, code: getter });
+  try {
+    const handler = monitor.request("/x", async (request) => {
+      if (request.method === "DELETE") throw failure;
+      return (request.method === "PUT" ? unreadable : undefined) as never;
+    });
+    const call = (method: string) => handler(new Request("http://shop.test/x", { method }));
+    assert.equal(await call("GET"), undefined);
+    assert.equal(await call("PUT"), unreadable);
+    await assert.rejects(call("DELETE"), (error) => error === failure);
+    assert.equal(monitor.stats().dropped, 0);
+    await monitor.flush();
+    assert.deepEqual(spans.map((span) => span.status?.message), ["server_error", "server_error", "failed"]);
+    assert.deepEqual(
+      metrics.filter((metric) => metric.name === "http.requests").map((metric) => metric.labels?.outcome),
+      ["server_error", "server_error", "server_error"],
+    );
+    assert.equal(metrics.find((metric) => metric.name === "http.active")?.value, 0);
+  } finally {
+    await monitor.shutdown();
+  }
+});
+
 test("span() reads the attributes object when the span ends", async () => {
   const { monitor, spans } = client();
   try {
@@ -290,6 +319,68 @@ test("span() reads the attributes object when the span ends", async () => {
     await monitor.flush();
     assert.equal(spans[0].attributes["app.batch"], "late");
   } finally {
+    await monitor.shutdown();
+  }
+});
+
+test("an attributes object reused after its span ended exports each span's own values", async () => {
+  const { monitor, spans } = client();
+  try {
+    const attributes = { "order.id": 0 };
+    for (attributes["order.id"] = 1; attributes["order.id"] < 3; attributes["order.id"]++) {
+      await monitor.span("async", "internal", async () => {}, { attributes });
+      monitor.spanSync("sync", "internal", () => {}, attributes as never);
+    }
+    await monitor.flush();
+    assert.deepEqual(spans.map((span) => span.attributes["order.id"]), [1, 1, 2, 2]);
+  } finally {
+    await monitor.shutdown();
+  }
+});
+
+test("an AbortSignal timeout is a timeout and a refused fetch is unavailable", async () => {
+  const { monitor, spans } = client();
+  const silent = await serve(monitor.middleware(), () => {});
+  const closed = await serve(monitor.middleware(), () => {});
+  await closed.close();
+  const names = { operation: "read", dependency: "stock" };
+  try {
+    const timeout = async () => {
+      const signal = AbortSignal.timeout(5);
+      await once(signal, "abort");
+      signal.throwIfAborted();
+    };
+    await assert.rejects(monitor.span("wait", "internal", timeout), { name: "TimeoutError" });
+    await assert.rejects(monitor.fetch(silent.origin, { signal: AbortSignal.timeout(20) }, names));
+    await assert.rejects(monitor.fetch(closed.origin, {}, names));
+    // A library's TimeoutError that keeps the socket's code is still a timeout.
+    const wrapped = Object.assign(new Error(), { name: "TimeoutError", code: "ECONNRESET" });
+    await assert.rejects(monitor.span("wrapped", "internal", async () => Promise.reject(wrapped)));
+    // A synchronous span classifies its failure like any other.
+    const refused = Object.assign(new Error(), { code: "ECONNREFUSED" });
+    const fail = (error: Error) => () => {
+      throw error;
+    };
+    assert.throws(() => monitor.spanSync("sync.refused", "client", fail(refused)), refused);
+    assert.throws(() => monitor.spanSync("sync.wrapped", "client", fail(wrapped)), wrapped);
+    assert.throws(() => monitor.spanSync("sync.other", "client", fail(new TypeError())), TypeError);
+    await monitor.flush();
+    assert.deepEqual(
+      spans
+        .filter((span) => span.kind !== "server")
+        .map((span) => [span.status?.message, span.attributes["error.type"]]),
+      [
+        ["timeout", "TimeoutError"],
+        ["timeout", "TimeoutError"],
+        ["unavailable", "ECONNREFUSED"],
+        ["timeout", "ECONNRESET"],
+        ["unavailable", "ECONNREFUSED"],
+        ["timeout", "ECONNRESET"],
+        ["failed", "TypeError"],
+      ],
+    );
+  } finally {
+    await silent.close();
     await monitor.shutdown();
   }
 });
@@ -709,6 +800,43 @@ for (const [name, express] of frameworks)
         [...new Set(metrics.filter((metric) => metric.name === "http.requests").map((metric) => metric.labels?.route))].sort(),
         ["/tenants/:tenant/:tenant/:id", "/tenants/:tenant/customers/:customer", "/tenants/:tenant/orders/:id", "/tenants/:tenant/orders/:id/fail", "unmatched"],
       );
+    } finally {
+      await monitor.shutdown();
+      await server.close();
+    }
+  });
+
+for (const [name, express] of frameworks)
+  test(`${name}: a client that left before the middleware ran is recorded and leaves no request active`, async () => {
+    const { monitor, spans, metrics } = client();
+    const app = express();
+    // A session lookup that outlives the client: "close" comes before the middleware.
+    app.use(async (_req: unknown, res: ServerResponse, next: Handler) => {
+      leaving.destroy();
+      if (!res.destroyed) await once(res, "close");
+      next();
+    });
+    app.use(monitor.middleware());
+    const answered = new Promise<void>((resolve) =>
+      app.get("/orders/:id", (_req: unknown, res: ServerResponse) => {
+        res.end();
+        resolve();
+      }),
+    );
+    const server = await listen(app.listen(0, "127.0.0.1") as Server);
+    const leaving = connect(Number(new URL(server.origin).port), "127.0.0.1");
+    leaving.write("GET /orders/7 HTTP/1.1\r\nHost: shop.test\r\n\r\n");
+    try {
+      await answered;
+      await settle();
+      await monitor.flush();
+      assert.deepEqual(
+        spans.map((span) => [span.name, span.attributes["pulserill.aborted"], span.status]),
+        [["GET /orders/:id", true, undefined]],
+      );
+      const values = Object.fromEntries(metrics.map((metric) => [metric.name, metric.value]));
+      assert.equal(values["http.requests"], 1);
+      assert.equal(values["http.active"], 0);
     } finally {
       await monitor.shutdown();
       await server.close();
@@ -1431,3 +1559,35 @@ for (const [name, express] of frameworks)
       await server.close();
     }
   });
+
+test("Fastify: the documented hook names requests by the matched route and keeps child spans inside", async () => {
+  const section = readFileSync("docs/web-frameworks.md", "utf8").split("\n## Fastify\n")[1];
+  const code = section.match(/```ts\n([\s\S]*?)```/)![1];
+  const { monitor, spans, metrics } = client();
+  const app = Fastify();
+  new Function("monitor", "app", code)(monitor, app);
+  await app.register(
+    async (v1) => {
+      v1.get("/orders/:id", () => monitor.span("load order", "internal", async () => "ok"));
+      v1.get("/files/*", async () => "ok");
+    },
+    { prefix: "/v1" },
+  );
+  try {
+    const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+    for (const path of ["/v1/orders/acme-7", "/v1/files/secret.txt", "/nowhere/acme-7"])
+      await (await fetch(origin + path)).text();
+  } finally {
+    await app.close();
+    await monitor.shutdown();
+  }
+  const servers = spans.filter((span) => span.kind === "server");
+  assert.deepEqual(servers.map((span) => span.name).sort(), ["GET", "GET /v1/files/*", "GET /v1/orders/:id"]);
+  const child = spans.find((span) => span.name === "load order")!;
+  assert.equal(child.parentId, servers.find((span) => span.name === "GET /v1/orders/:id")!.spanId);
+  assert.deepEqual(
+    [...new Set(metrics.filter((metric) => metric.name === "http.requests").map((metric) => metric.labels?.route))].sort(),
+    ["/v1/files/*", "/v1/orders/:id", "unmatched"],
+  );
+  assert.doesNotMatch(JSON.stringify([spans, metrics]), /acme|secret/);
+});

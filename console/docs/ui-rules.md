@@ -29,6 +29,18 @@ Standing rules for every Console screen, desktop and mobile. Login keeps its lay
 - Never put a `title` attribute on a DOM element or a `Link`. Use `components/tooltip.tsx`, or drop the hint when the text is already visible. A tooltip opens on hover, on keyboard focus and on tap, closes on Esc, and is linked with `aria-describedby`. Pass `focusable` when the trigger isn't interactive, and `describe={false}` when the trigger is already named by the same text. On touch, a tap on a named button or link runs it and doesn't pop the tooltip.
 - `tests/native-ui.test.ts` scans `src/**/*.tsx` and fails on any of these, including date and time inputs, `<meter>` and a `<form>` without `noValidate`. An allow-list entry needs a written reason.
 
+## Charts
+
+- Draw a time series with `components/metric-chart.tsx`. A time without data is a gap, never zero, and a value between two gaps is drawn as a point.
+- Dragging over a chart with the mouse writes `from` and `to` to the URL, so it zooms every chart of the page, Back undoes it and a reload keeps it. A drag shorter than one bucket is a slip and does nothing; touch only inspects. The "Custom range" dialog is the keyboard way to the same result.
+- An error rate has no value where nothing was requested (`errorRates()` in `lib/metrics.ts`). Read both counters with `aggregate=all` when it covers several services: one line keeps fine slots, however many services there are.
+- `.chart-row` puts small charts side by side and stacks them on a phone.
+
+## Nothing moves while a page loads
+
+- A page keeps its place while its answers arrive: a placeholder is as tall as what replaces it (`.chart-panel .skeleton`), a line that gets chips later has their height from the start, and a table shows a column whose values come later with a dash. When the height of a section isn't known yet, show nothing below it.
+- The Overview lists at most ten services, those with a problem first (`problemsFirst()` in `lib/health.ts`), and says how many there are beside "All services".
+
 ## Secrets
 
 - Secret-like attribute values (authorization, cookies, passwords, tokens, API keys, secret URL parameters) are masked by default behind a per-row Reveal toggle (`isSecretKey` and `maskAttribute` in `lib/attributes.ts`), and Copy as JSON always copies the masks.

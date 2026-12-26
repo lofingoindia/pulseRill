@@ -14,7 +14,7 @@ Requirements, storage sizing, operations and troubleshooting are in [deploy/READ
 
 Use this only when containers are not an option; the Compose installation is the one that is qualified end to end.
 
-1. Install Node 24.12 or later 24.x. Build from a release checkout in its own directory (for example `/opt/pulserill-1.0.1`, with `/opt/pulserill` a symbolic link to the current release): `npm ci && npm run build && npm ci --prefix console && npm run build --prefix console`. Check the native SQLite binding loads: `node -e "new (require('better-sqlite3'))(':memory:')"`.
+1. Install Node 24.12 or later 24.x. Build from a release checkout in its own directory (for example `/opt/pulserill-<version>`, with `/opt/pulserill` a symbolic link to the current release): `npm ci && npm run build && npm ci --prefix console && npm run build --prefix console`. Check the native SQLite binding loads: `node -e "new (require('better-sqlite3'))(':memory:')"`.
 2. Create a service account and the private data directory `/var/lib/pulserill` on a local disk (never NFS/CIFS), mode 700, owned by that account. The unit below may write only there (`ReadWritePaths`).
 3. Configure through an environment file readable only by the service account: `HM_DATA_DIR=/var/lib/pulserill` (it must match `ReadWritePaths`), the storage budget (`HM_STORAGE_SOFT_MB`, `HM_STORAGE_HARD_MB`), `HM_CONSOLE_ORIGIN` (the public HTTPS origin). Binding to anything but loopback requires `HM_TLS_PROXY=1` and a TLS reverse proxy in front; set `HM_TRUSTED_PROXIES` to that proxy's address only. See [configuration](configuration.md).
 4. Create the Owner with the service stopped, from an interactive terminal, as the service account and with its environment file, so the keys are created in its data directory and owned by it:
@@ -59,5 +59,5 @@ To roll back, stop the service, point `/opt/pulserill` back at the previous rele
 
 - Only one process may own the data directory. A second collector, or an operator command while the collector runs, is refused.
 - SIGTERM stops PulseRill gracefully in at most 9 seconds, inside the 10 that `docker stop` waits by default: it refuses new requests, lets running ones finish for up to 5 seconds, ends streams, checkpoints SQLite and releases the data directory.
-- Monitor `/healthz` (liveness) and `/readyz` (storage readiness) from outside the host.
+- Monitor `/healthz` (liveness) and `/readyz` (storage accepts writes and health evaluation has run in the last 2 minutes) from outside the host.
 - Ordinary source registration and credential changes use the Console or the [audited online APIs](online-management.md); no restart is needed.

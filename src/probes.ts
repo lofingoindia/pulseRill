@@ -42,6 +42,19 @@ export function startProbes(
     stopped = false;
   const controllers = new Set<AbortController>();
   const timers: ReturnType<typeof setInterval>[] = [];
+  // Two probes run at a time; the other due ones wait here, first in first out.
+  const waiting: (() => Promise<void>)[] = [];
+  const startWaiting = () => {
+    while (active < 2) {
+      const probe = waiting.shift();
+      if (!probe) return;
+      active++;
+      void probe().finally(() => {
+        active--;
+        startWaiting();
+      });
+    }
+  };
   for (const spec of specs) {
     if (spec.intervalSeconds < store.config.minProbeSeconds)
       throw new ExpectedError("Probe interval exceeds deployment safety bound");
@@ -66,18 +79,27 @@ export function startProbes(
     const boot = randomUUID();
     let sequence = 0,
       running = false;
-    let lastStarted = 0;
-    const run = async () => {
-      if (running || stopped || active >= 2) return;
+    let lastDue = 0;
+    const due = () => {
+      if (running || stopped) return;
+      const elapsed = Date.now() - lastDue;
+      // Negative: the clock was turned back since, and the next probe would
+      // not come until the old time returned.
       if (
-        Date.now() - lastStarted <
-        Math.max(spec.intervalSeconds, store.policy(spec).policy.probeSeconds) *
-          1000
+        elapsed >= 0 &&
+        elapsed <
+          Math.max(spec.intervalSeconds, store.policy(spec).policy.probeSeconds) *
+            1000
       )
         return;
-      lastStarted = Date.now();
+      // The interval counts from the due time, not from the end of the wait: a
+      // probe that starts just after a tick would miss its next tick.
+      lastDue = Date.now();
       running = true;
-      active++;
+      waiting.push(probe);
+      startWaiting();
+    };
+    const probe = async () => {
       const controller = new AbortController();
       controllers.add(controller);
       const start = performance.now();
@@ -94,7 +116,6 @@ export function startProbes(
       } catch {
       } finally {
         running = false;
-        active--;
         controllers.delete(controller);
       }
       if (stopped) return;
@@ -135,14 +156,15 @@ export function startProbes(
       }
     };
     const timer = setInterval(() => {
-      void run();
+      due();
     }, 15000);
     timer.unref();
     timers.push(timer);
-    void run();
+    due();
   }
   return () => {
     stopped = true;
+    waiting.length = 0;
     for (const timer of timers) clearInterval(timer);
     for (const controller of controllers) controller.abort();
   };

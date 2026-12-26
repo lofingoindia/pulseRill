@@ -32,7 +32,13 @@ function randomHex(bytes: number): string {
   // W3C trace context forbids all-zero IDs, and parseTraceparent rejects them.
   return /^0+$/.test(hex) ? randomHex(bytes) : hex;
 }
-export const traceId = () => randomHex(16);
+/**
+ * Four bytes of epoch seconds, then 12 random bytes (the X-Ray id layout): ids
+ * in time order let the collector append to its trace indexes instead of
+ * writing pages all over them. Sampling reads only the random end.
+ */
+export const traceId = () =>
+  (Math.floor(Date.now() / 1000) >>> 0).toString(16).padStart(8, "0") + randomHex(12);
 export const spanId = () => randomHex(8);
 
 /** W3C trace-flags: sampled (bit 0) and Level 2 random trace id (bit 1). */

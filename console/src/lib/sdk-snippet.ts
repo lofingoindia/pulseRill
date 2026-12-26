@@ -1,6 +1,17 @@
 import type { Registration } from "../api/types.js";
+const databaseAdapters: Partial<Record<Registration["type"], string>> = {
+  mysql: "mysqlAdapter",
+  postgresql: "postgresqlAdapter",
+  clickhouse: "clickhouseAdapter",
+  redis: "redisAdapter",
+};
 export function sdkSnippet(source: Registration, framework = "Fetch") {
-  const setup = `import { MonitorClient } from "@pulserill/sdk";\n\nconst monitor = new MonitorClient({\n  endpoint: process.env.MONITOR_URL!,\n  token: process.env.MONITOR_INGEST_TOKEN!,\n  app: process.env.MONITOR_APP!,\n  environment: process.env.MONITOR_ENVIRONMENT!,\n  service: process.env.MONITOR_SERVICE!,\n  instance: process.env.MONITOR_INSTANCE!,\n  runtimeMetrics: ${source.type === "api"},\n});\n\n// Report measured status; never infer health from missing data.\nmonitor.heartbeat(${source.type === "api" || source.type === "worker" ? '"Healthy", "process_alive"' : '"Unknown", "not_configured"'});\n// Continue reporting measured heartbeat every 60 seconds.\n// On graceful shutdown: await monitor.shutdown();\n`;
+  const adapter = databaseAdapters[source.type],
+    alive = source.type === "api" || source.type === "worker";
+  const report = adapter
+    ? `// Supply your existing source-owned executor with timeout/cancellation.\n// Server statistics are optional and require reviewed database permissions.\n// A probe ends within two seconds and reports a failure as Down; it never throws.\nconst probe = ${adapter}(existingBoundedReader);\nconst report = async () => {\n  const evidence = await probe();\n  monitor.heartbeat(evidence.status, evidence.reason, evidence.capabilities);\n};\nvoid `
+    : `${alive ? "" : "// Replace Unknown with the status you measure here.\n"}const report = () => monitor.heartbeat(${alive ? '"Healthy", "process_alive"' : '"Unknown", "not_configured"'});\n`;
+  const setup = `import { MonitorClient } from "@pulserill/sdk";\n${adapter ? `import { ${adapter} } from "@pulserill/sdk/adapters";\n` : ""}\nconst monitor = new MonitorClient({\n  endpoint: process.env.MONITOR_URL!,\n  token: process.env.MONITOR_INGEST_TOKEN!,\n  app: process.env.MONITOR_APP!,\n  environment: process.env.MONITOR_ENVIRONMENT!,\n  service: process.env.MONITOR_SERVICE!,\n  instance: process.env.MONITOR_INSTANCE!,\n  runtimeMetrics: ${source.type === "api"},\n});\n\n// Report measured status; never infer health from missing data.\n${report}report();\n// Keep reporting: without a recent heartbeat the service reads Unknown.\nsetInterval(report, 60000).unref();\n// On graceful shutdown: await monitor.shutdown();\n`;
   const route = source.labels.route?.[0] ?? "/health";
   if (source.type === "api" || source.type === "http") {
     const template = JSON.stringify(route);
@@ -69,19 +80,10 @@ export const GET = monitor.request(${template}, existingOwnerHandler);`
       setup +
       `\n// Observe the existing owner execution. Keep claims/retries with its owner.\nawait monitor.operation("worker.run", "worker", async () => {\n  await existingOwner.execute();\n}, { operation: "run" });`
     );
-  if (["mysql", "postgresql", "clickhouse", "redis"].includes(source.type)) {
-    const adapter =
-      source.type === "postgresql"
-        ? "postgresqlAdapter"
-        : source.type === "clickhouse"
-          ? "clickhouseAdapter"
-          : source.type === "redis"
-            ? "redisAdapter"
-            : "mysqlAdapter";
+  if (adapter)
     return (
       setup +
-      `\nimport { ${adapter} } from "@pulserill/sdk/adapters";\n// Supply your existing source-owned executor with timeout/cancellation.\n// Server statistics are optional and require reviewed database permissions.\nconst probe = ${adapter}(existingBoundedReader);\nconst evidence = await probe();\nmonitor.heartbeat(evidence.status, evidence.reason, evidence.capabilities);\n// Client query timings are separate from server/probe evidence.\nawait monitor.operation("${source.type === "redis" ? "redis.command" : "db.query"}", "${source.type === "redis" ? "redis" : "db"}", existingOperation, { operation: "query" });`
+      `\n// Client query timings are separate from server/probe evidence.\nawait monitor.operation("${source.type === "redis" ? "redis.command" : "db.query"}", "${source.type === "redis" ? "redis" : "db"}", existingOperation, { operation: "query" });`
     );
-  }
   return setup;
 }

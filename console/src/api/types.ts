@@ -71,6 +71,8 @@ export type Service = Registration & {
     errorRate: number | null;
     p95: number | null;
     samples: number;
+    /** Requests, errors and latency are counted from its OTLP server spans. */
+    fromTraces: boolean;
     backlog: number | null;
     oldestDueSeconds: number | null;
   };
@@ -102,7 +104,8 @@ export type Overview = Scope & {
   };
 };
 export type MetricPoint = Scope & {
-  service: string;
+  /** null: summed over every service (aggregate=all). */
+  service: string | null;
   /** null: summed over every instance. */
   instance: string | null;
   metric: string;
@@ -121,11 +124,26 @@ export type MetricPoint = Scope & {
   lowSample: boolean;
   overflow: number;
 };
+/** A counter or histogram summed over the window it covers. */
+export type MetricTotal = {
+  from: number;
+  to: number;
+  value: number;
+  count: number;
+  sum: number;
+  buckets: number[];
+};
 export type Metrics = {
   from: number;
   to: number;
   resolution: number;
   points: MetricPoint[];
+  /** The whole range summed; absent when nothing was recorded. */
+  total?: MetricTotal;
+  /** compare=previous: two periods of equal length, one after the other. */
+  comparison?: { current: MetricTotal; previous: MetricTotal };
+  /** aggregate=route: how many pairs there are; `points` has the busiest. */
+  routes?: number;
   aggregation?: string;
   missing?: string;
 };
@@ -171,6 +189,7 @@ export type Incident = Scope & {
     delivered: number | null;
     outcome: string | null;
   }[];
+  externalAlertsConfigured?: boolean;
 };
 export type SourcePolicy = {
   enabled: boolean;
@@ -368,6 +387,8 @@ export type Capacity = Scope & {
     configuredHours: number;
     oldestRetainedAt: number | null;
     effectiveHours: number;
+    /** How far back failed traces are kept. Older collectors leave it out. */
+    failedEffectiveHours?: number;
     evictedTraces: number;
     lastEvictedAt: number | null;
     /** Spans and traces the collector refused (#224). Older collectors leave it out. */
@@ -419,6 +440,7 @@ export type Settings = {
     globalPointsPerMinute: number;
   };
   cleanup: string;
+  externalAlertsConfigured: boolean;
 };
 export type Diagnostics = Scope & {
   service: string;

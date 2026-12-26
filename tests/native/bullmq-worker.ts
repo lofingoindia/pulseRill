@@ -13,15 +13,13 @@ type Configuration = {
   hold?: boolean;
   delayMs?: number;
   performanceCount?: number;
-  deterministicSampling?: boolean;
+  negotiate?: boolean;
 };
 const send = (message: object) => {
   if (process.connected) process.send?.(message);
 };
 // A real independent business worker. Private credentials arrive only through inherited IPC.
 process.once("message", async (configuration: Configuration) => {
-  // This isolated test process exercises sampled paths deterministically; SDK sampling caps remain unchanged.
-  if (configuration.deterministicSampling) Math.random = () => 0;
   const raw = createClient({
     password: configuration.connection.password,
     socket: {
@@ -55,7 +53,7 @@ process.once("message", async (configuration: Configuration) => {
     rss = process.memoryUsage().rss;
   try {
     // Explicit qualification negotiation; ordinary business startup has no monitor dependency.
-    if (client && configuration.deterministicSampling) {
+    if (client && configuration.negotiate) {
       client.heartbeat("Healthy", "connected");
       await client.flush();
     }

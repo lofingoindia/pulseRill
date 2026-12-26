@@ -682,6 +682,7 @@ test("authenticated queue HTTP APIs paginate exact tuples and distinguish omitte
 test("SDK queue snapshots coalesce only the latest bounded safe fields, use background transport and preserve retry identity", async (context) => {
   let now = Date.now();
   context.mock.method(Date, "now", () => now);
+  context.mock.method(performance, "now", () => now);
   const packets: { kind: string; body: string }[] = [];
   const client = new MonitorClient({
     endpoint: "http://127.0.0.1:4187",

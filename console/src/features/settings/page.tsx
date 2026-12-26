@@ -24,6 +24,7 @@ import {
   Empty,
 } from "../../components/ui";
 import { bytes, num, date } from "../../lib/metrics";
+import { failedTraceHours } from "../../lib/traces";
 import CustomMetrics from "./custom-metrics";
 import { useTheme, type ThemePreference } from "../../app/theme";
 import "../../styles/pages/settings.css";
@@ -36,7 +37,7 @@ const fields: Record<keyof Policy, Field> = {
   staleSeconds: {
     label: "Mark stale after",
     unit: "seconds",
-    hint: "A service with no new data for this long shows as No heartbeat.",
+    hint: "A service with no heartbeat for this long shows as No heartbeat. If nothing else arrives either, an incident opens three minutes later.",
   },
   failureObservations: {
     label: "Checks before failing",
@@ -51,12 +52,12 @@ const fields: Record<keyof Policy, Field> = {
   errorRate: {
     label: "Error-rate threshold",
     unit: "percent",
-    hint: "Share of failed requests that marks a service Degraded (needs at least 100 requests).",
+    hint: "Share of failed requests that marks a service Degraded. Below 100 requests in five minutes it takes 5 failures and half of all requests.",
   },
   latencyMs: {
     label: "Latency threshold",
     unit: "ms",
-    hint: "p95 latency above this marks a service Degraded.",
+    hint: "p95 latency above this marks a service Degraded (needs at least 100 requests in five minutes).",
   },
   backlogAgeSeconds: {
     label: "Backlog age threshold",
@@ -66,7 +67,7 @@ const fields: Record<keyof Policy, Field> = {
   probeSeconds: {
     label: "Probe interval",
     unit: "seconds",
-    hint: "How often the collector probes registered endpoints.",
+    hint: "How often the collector probes registered endpoints. Above 2 minutes, raise the expected cadence of the probed services to match.",
   },
   minuteDays: {
     label: "1-minute detail",
@@ -105,9 +106,16 @@ const fields: Record<keyof Policy, Field> = {
   },
   alertsEnabled: {
     label: "External alerts",
-    hint: "Send incident notifications to the configured alert provider.",
+    hint: "Send incident notifications to the configured alert receiver.",
   },
 };
+// The switch alone sends nothing: say so while no receiver is configured.
+const noReceiver =
+  "No alert receiver is configured, so incidents appear only in this Console. To send them to Slack or Discord, set HM_ALERT_FORMAT and HM_ALERT_URL on the collector. A receiver of your own needs HM_ALERT_URL, HM_ALERT_IPS and HM_ALERT_TOKEN.";
+const hint = (key: keyof Policy, data: Settings) =>
+  key === "alertsEnabled" && !data.externalAlertsConfigured
+    ? noReceiver
+    : fields[key].hint;
 const policyGroups: {
   title: string;
   description: string;
@@ -365,10 +373,16 @@ function PolicyView({ data }: { data: Settings }) {
                   <div key={key}>
                     <dt>
                       {fields[key].label}
-                      <small>{fields[key].hint}</small>
+                      <small>{hint(key, data)}</small>
                     </dt>
                     <dd>
-                      <strong>{display(key, data.policy[key])}</strong>
+                      <strong>
+                        {key === "alertsEnabled" &&
+                        data.policy.alertsEnabled &&
+                        !data.externalAlertsConfigured
+                          ? "No receiver"
+                          : display(key, data.policy[key])}
+                      </strong>
                       {custom && (
                         <small>
                           Default {display(key, data.defaults[key])}
@@ -482,7 +496,7 @@ function PolicyDialog({
                       name={key}
                       defaultChecked={edit.policy.alertsEnabled}
                       label="Send external alerts"
-                      hint={field.hint}
+                      hint={hint(key, edit)}
                     />
                   );
                 const value = edit.policy[key] as number;
@@ -593,6 +607,7 @@ function CapacityView({ data }: { data: Settings }) {
   const traces = capacity.traces;
   const tracesShortened =
     traces.evictedTraces > 0 && traces.effectiveHours < traces.configuredHours;
+  const failedHours = failedTraceHours(traces);
   return (
     <>
       <div className="capacity-cards">
@@ -673,6 +688,8 @@ function CapacityView({ data }: { data: Settings }) {
             of {num(traces.configuredHours, " h")}
             {traces.evictedTraces > 0 &&
               ` · ${num(traces.evictedTraces)} oldest removed for space`}
+            {failedHours !== undefined &&
+              ` · failed traces go back ${num(failedHours, " h")}`}
           </small>
         </section>
         <section className="capacity-card">

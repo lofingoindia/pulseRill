@@ -49,6 +49,7 @@ import { queryWith } from "../../lib/navigation";
 import { filterLabel, filterValueLabel } from "../../lib/labels";
 import {
   durationPresets,
+  failedTraceHours,
   parseTraceId,
   serviceSlots,
   spanTime,
@@ -97,7 +98,7 @@ function TraceList({
 }: {
   dropsToastedRef: RefObject<boolean>;
 }) {
-  const { params, update, service } = useScope(),
+  const { params, update, service, query } = useScope(),
     selected = Object.fromEntries(
       [...filterKeys, "cursor"]
         .filter((key) => params.has(key))
@@ -116,6 +117,7 @@ function TraceList({
     kept && kept.evictedTraces > 0 && kept.effectiveHours < kept.configuredHours
       ? kept
       : undefined;
+  const failedHours = shortened && failedTraceHours(shortened);
   const labels =
     registry.value?.data.services.filter(
       (value) => !service || value.service === service,
@@ -181,6 +183,13 @@ function TraceList({
   const rows = traces.value?.data ?? [];
   const longest = Math.max(1, ...rows.map((value) => value.duration));
   const failedOnly = params.get("status") === "error";
+  // The range of an older incident can start before the traces still kept.
+  // Failed ones can go back further than the others.
+  const keptHours =
+      (kept && failedOnly && failedTraceHours(kept)) || kept?.effectiveHours,
+    expired =
+      keptHours !== undefined &&
+      Number(query.from) < (capacity.at ?? 0) - keptHours * 3600000;
   const detailQuery = params.toString();
   return (
     <div className="workspace-page traces-page">
@@ -246,7 +255,7 @@ function TraceList({
               )}
               {shortened && (
                 <Tooltip
-                  content={`The oldest traces were removed to stay within this application's storage share: ${num(shortened.effectiveHours, " h")} of ${num(shortened.configuredHours, " h")} are kept.`}
+                  content={`The oldest traces were removed to stay within this application's storage share: ${num(shortened.effectiveHours, " h")} of ${num(shortened.configuredHours, " h")} are kept.${failedHours === undefined ? "" : ` Failed traces go back ${num(failedHours, " h")}.`}`}
                 >
                   <Link
                     className="tag warning retention-tag"
@@ -286,7 +295,8 @@ function TraceList({
                           <strong>{value.rootName ?? "No root span"}</strong>
                           <small>
                             {value.rootService ?? "Root not stored"} ·{" "}
-                            <span className="mono">{value.id.slice(0, 8)}</span>
+                            {/* Ids start with their second; the end tells traces apart. */}
+                            <span className="mono">{value.id.slice(-8)}</span>
                           </small>
                         </Link>
                       </Tooltip>
@@ -377,9 +387,11 @@ function TraceList({
               title={
                 older
                   ? "No matches among the newest traces searched"
-                  : active.length
-                    ? "No traces match these filters"
-                    : "No traces yet"
+                  : failedOnly && active.length === 1
+                    ? "No failed traces in this time range"
+                    : active.length
+                      ? "No traces match these filters"
+                      : "No traces yet"
               }
               icon={<Route size={20} />}
               action={
@@ -401,9 +413,17 @@ function TraceList({
             >
               {older
                 ? "One search reads up to 100,000 traces. Older ones in this time range have not been searched yet."
-                : active.length
-                  ? "Try a longer time range or fewer filters."
-                  : "Traces appear when an instrumented service samples a request or job. Sampling means some operations are never recorded."}
+                : failedOnly && active.length === 1
+                  ? "A service can also be slow or stop reporting without a failed request, and sampling leaves some requests out."
+                  : active.length
+                    ? "Try a longer time range or fewer filters."
+                    : "Traces appear when an instrumented service samples a request or job. Sampling means some operations are never recorded."}
+              {active.length > 0 &&
+                expired &&
+                // The oldest failed trace may just be the first failure.
+                (failedOnly
+                  ? ` Failed traces older than ${num(keptHours, " h")} may have been deleted.`
+                  : ` Traces are kept for ${num(keptHours, " h")}, and this range starts before that.`)}
             </Empty>
           )}
         </DataState>
@@ -724,7 +744,7 @@ function TraceDetailPage({ id }: { id: string }) {
             <ArrowLeft size={14} aria-hidden="true" /> All traces
           </Link>
         }
-        title={!notFound && root ? root.name : `Trace ${id.slice(0, 12)}…`}
+        title={!notFound && root ? root.name : `Trace …${id.slice(-12)}`}
         description={<span className="mono trace-id">{id}</span>}
       />
       {notFound ? (

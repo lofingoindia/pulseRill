@@ -17,6 +17,7 @@ import {
   revertSchema16,
   revertSchema17,
   revertSchema18,
+  revertSchema19,
 } from "./schema-history.js";
 import { Store, type StartupWork } from "../src/store.js";
 import { migrations } from "../src/migrations.js";
@@ -253,7 +254,7 @@ test("the public listener reports a slow migration while it runs, then the runti
   try {
     f.store.close();
     const old = new Database(f.store.filename);
-    old.exec(revertSchema18 + revertSchema17 + revertSchema16 + revertSchema15 + revertSchema14 + revertSchema13);
+    old.exec(revertSchema19 + revertSchema18 + revertSchema17 + revertSchema16 + revertSchema15 + revertSchema14 + revertSchema13);
     old.close();
     const port = await freePort();
     const base = `http://127.0.0.1:${port}`;

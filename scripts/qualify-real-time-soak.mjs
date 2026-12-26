@@ -551,7 +551,9 @@ if (process.argv.includes("--source")) {
           durationMs: performance.now() - pinnedAt,
         });
       }
-      if (tick === 900) {
+      // The SDKs flush every 15 seconds from just before the first tick: these
+      // ticks hold a flush, so its packets are refused and have to be sent again.
+      if (tick === 903) {
         report.beforeOutage = await Promise.all(
           sources.map((s) => command(s.child, "snapshot")),
         );
@@ -561,7 +563,7 @@ if (process.argv.includes("--source")) {
         outageAt = performance.now();
         milestone("collector_unavailable");
       }
-      if (tick === 905) {
+      if (tick === 908) {
         await startCollector();
         report.outageEndedAt = Date.now();
         await connectStreams();

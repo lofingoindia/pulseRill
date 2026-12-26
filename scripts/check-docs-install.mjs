@@ -1,6 +1,7 @@
 // Runs every SDK install command written in the docs against a freshly packed
 // SDK, so a command that only works on the author's machine (or 404s on the
-// registry) fails here instead of for a reader.
+// registry) fails here instead of for a reader. Also checks that the docs name
+// this release's tag and image, which exist only for the version in package.json.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -68,6 +69,15 @@ for (const { where, tokens } of commands)
     else if (!token.endsWith("/pulserill-sdk-<version>.tgz") && !token.endsWith(`/${tarball}`))
       problems.push(`${where}: ${token} names an old SDK version; current is ${version} (or write <version>)`);
   }
+const release = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
+for (const file of [...files.filter((name) => /^(README\.md|(docs|deploy)\/.*)$/.test(name)), "deploy/.env.example"])
+  readFileSync(join(root, file), "utf8")
+    .split("\n")
+    .forEach((line, index) => {
+      for (const [named, found] of line.matchAll(/(?:--branch v|pulserill[:-])(\d+\.\d+\.\d+)/g))
+        if (found !== release)
+          problems.push(`${file}:${index + 1}: ${named} is not the current release ${release} (or write <version>)`);
+    });
 if (!commands.length) problems.push("no SDK install command found in the docs");
 for (const file of required)
   if (!commands.some(({ where }) => where.startsWith(`${file}:`)))

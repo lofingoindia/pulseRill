@@ -214,14 +214,14 @@ export default function ServicesPage() {
                   render: (value) => <Freshness service={value} />,
                 },
                 {
-                  title: "Error rate",
+                  title: "Error rate (last\u00a05\u00a0min)",
                   render: (value) =>
                     value.signals.errorRate == null
                       ? "—"
                       : num(value.signals.errorRate * 100, "%"),
                 },
                 {
-                  title: "p95 latency",
+                  title: "p95 (last\u00a05\u00a0min)",
                   render: (value) => num(value.signals.p95, " ms"),
                 },
                 {

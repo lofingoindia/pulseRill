@@ -1,6 +1,8 @@
-# OTLP/HTTP trace ingest
+# OpenTelemetry trace ingest over OTLP/HTTP
 
-`POST /v1/traces` takes trace exports from OpenTelemetry SDKs and the OpenTelemetry Collector (OTLP/HTTP `ExportTraceServiceRequest`). Spans are stored as trace protocol v2 spans: the same admission, span checks, limits, redaction and reads (`GET /v1/traces`, `GET /v1/traces/:id`) as `POST /v1/ingest/traces`.
+`POST /v1/traces` takes trace exports from OpenTelemetry SDKs and the OpenTelemetry Collector (OTLP/HTTP `ExportTraceServiceRequest`). Spans are stored as trace protocol v2 spans: the same admission, span checks, limits, redaction and reads (`GET /v1/traces`, `GET /v1/traces/:id`) as `POST /v1/ingest/traces`. There is no OTLP/gRPC, and no metrics or logs endpoint.
+
+This is the reference. For a first trace step by step, follow the [OpenTelemetry walkthrough](opentelemetry-tracing.md).
 
 ## From an OpenTelemetry SDK
 

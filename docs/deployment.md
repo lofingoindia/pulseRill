@@ -1,4 +1,4 @@
-# Deployment
+# Deployment with Docker Compose or systemd
 
 ## Docker Compose (recommended)
 

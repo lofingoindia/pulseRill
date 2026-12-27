@@ -1,4 +1,4 @@
-# Version 1 HTTP protocol with additive V2 APIs
+# HTTP API reference
 
 `POST /v1/ingest/traces` accepts trace protocol v2 (OpenTelemetry span model, `version:2`) and version 1; every other packet kind is version 1. The TypeScript SDK sends v2 only. The [job/trace metadata contract](jobs-and-trace-metadata.md) specifies the v2 reserved attributes, `traceMetadataVersion:1` acknowledgment negotiation for v1 clients, strict execution fields, `captureReason` search, producer-link evidence and retained-only detail coverage. An admin gateway can forward the same capture filter.
 

@@ -1,4 +1,4 @@
-# Worker and trace guide index
+# Worker, job and trace guides
 
 Use [generic jobs and trace metadata](jobs-and-trace-metadata.md) for existing SQL/scheduled/custom execution callbacks and authenticated trace-query contracts.
 

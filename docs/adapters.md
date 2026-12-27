@@ -1,4 +1,4 @@
-# Database and Redis adapters
+# Monitor MySQL, PostgreSQL, ClickHouse and Redis
 
 Import reusable adapters through `@pulserill/sdk/adapters`. The executable optional native acceptance harness and commands are in [testing](testing-and-performance.md). Redis ACL denial and ClickHouse exception code 497 are categorized without exporting provider messages.
 

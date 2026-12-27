@@ -1,4 +1,4 @@
-# Express, Fastify, Node HTTP and Next.js
+# Monitor Express, Fastify, Next.js and Node HTTP servers
 
 One `MonitorClient` per process, created once at startup. Each request then gets a `server` span (OpenTelemetry HTTP conventions: `http.route`, `http.request.method`, `http.response.status_code`, `url.path`, `url.scheme`) and the `http.requests`, `http.errors`, `http.duration`, `http.timeouts` and `http.active` metrics. Spans started inside the handler (`span`, `operation`, `fetch`, queue adapters) are its children.
 
@@ -117,7 +117,7 @@ export async function createOrder(form: FormData) {
 }
 ```
 
-Page renders and React Server Components are not wrapped by the SDK. Use the SDK in the route handlers, API routes and actions they call; whole-page tracing will come from Next.js's own OpenTelemetry spans once the collector accepts OTLP. Route handlers, API routes and actions run in the Node.js runtime (the default); the SDK does not run in the Edge runtime.
+Page renders and React Server Components are not wrapped by the SDK. Use the SDK in the route handlers, API routes and actions they call; for whole-page traces, use [Next.js's own OpenTelemetry spans](https://nextjs.org/docs/app/guides/open-telemetry) instead of the SDK and [export them over OTLP](otlp.md#from-an-opentelemetry-sdk). This has [not been run against a Next.js app here](otlp.md#nextjs). Route handlers, API routes and actions run in the Node.js runtime (the default); the SDK does not run in the Edge runtime.
 
 ## Incoming `traceparent`: continued by default
 

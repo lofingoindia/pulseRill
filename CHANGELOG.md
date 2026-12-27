@@ -10,6 +10,7 @@ Contains SDK version 1.1.0.
 
 ### Added
 
+- Two guides, [Node.js monitoring](docs/nodejs-monitoring.md) and an [OpenTelemetry tracing walkthrough](docs/opentelemetry-tracing.md), and an [index of all documentation](docs/README.md).
 - The Console says when no alert receiver is configured, in Settings and on the incident page, and names what became of each alert: pending, accepted, to be retried, or not sent and why. `GET /v1/settings` and `GET /v1/incidents/:id` carry `externalAlertsConfigured`, and an alert's `outcome` has the new values `expired`, `muted`, `no_receiver` and `not_announced`. See [the runbook](docs/incident-runbook.md).
 - A tested [Fastify section](docs/web-frameworks.md#fastify): one `onRequest` hook names requests by the route Fastify matched.
 - `GET /v1/metrics` returns `total` for one counter or histogram: the whole range summed on the server, whatever the resolution of the points, with the window it covers. `compare=previous` adds `comparison`, the totals of two periods of the same length, one right after the other. `aggregate=route` adds `routes`, how many service/route pairs there are. See [the API reference](docs/api-reference.md#queries-and-pagination).

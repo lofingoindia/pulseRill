@@ -1,6 +1,10 @@
-# PulseRill
+# PulseRill: self-hosted observability for Node.js and OpenTelemetry traces
 
-A small, self-hosted observability service: one container that collects metrics, events and traces from your services, keeps them in SQLite, and shows them in a web Console. There is no separate database, queue or agent to run.
+PulseRill is a small, open-source monitoring server that you run yourself. One container collects metrics, events and distributed traces from your services, keeps them in SQLite, and shows them in a web Console with health, incidents and alerts. There is no separate database, queue or agent to run.
+
+[Quick start](#quick-start) · [Node.js monitoring](docs/nodejs-monitoring.md) · [OpenTelemetry tracing](docs/opentelemetry-tracing.md) · [Self-hosting](deploy/README.md) · [All documentation](docs/README.md)
+
+## What it collects
 
 | Signal | What works |
 | --- | --- |
@@ -11,6 +15,18 @@ A small, self-hosted observability service: one container that collects metrics,
 
 Around that: health and incidents per service, alerts to Slack, Discord or an HTTPS receiver of your own, MySQL, PostgreSQL, ClickHouse and Redis checks, RabbitMQ and BullMQ queues, users with MFA, and backup, update and rollback commands. It runs as one process on one host, so it does not cluster.
 
+## Use cases
+
+| You want to | Start with |
+| --- | --- |
+| Run your own observability server for a few services on one Linux host, with the data on your disk | [Self-hosting with Docker Compose](deploy/README.md) |
+| Monitor a Node.js API: requests, errors and latency by route, event loop, memory, database calls | [Node.js monitoring](docs/nodejs-monitoring.md) |
+| Store and search OpenTelemetry traces from Node.js, Python, Java or Go, with no PulseRill code in the app | [OpenTelemetry tracing](docs/opentelemetry-tracing.md) |
+| Follow one request across services and queues | [Distributed tracing](docs/distributed-tracing.md) |
+| Hear in Slack or Discord that a service is failing or, if it sends heartbeats, has gone silent | [Health, incidents and alerts](docs/incident-runbook.md) |
+
+Look elsewhere if you need log search, OpenTelemetry metrics, or a cluster that survives the loss of a host.
+
 ## Quick start
 
 From nothing to a first trace on your own machine. You need Linux on amd64 with Docker Engine 25 or later and Compose, `git`, Node 24 with npm, an authenticator app, and ports 80 and 443 free.
@@ -18,12 +34,14 @@ From nothing to a first trace on your own machine. You need Linux on amd64 with 
 **1. Start PulseRill.** The first run builds the image, which takes a few minutes, then asks for a user name and password for the Owner:
 
 ```sh
-git clone --branch v1.0.0 https://github.com/lofingoindia/pulseRill.git ~/pulseRill   # the latest release tag
+git clone https://github.com/lofingoindia/pulseRill.git ~/pulseRill
 cd ~/pulseRill/deploy
 ./pulserill.sh install localhost
 docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt ~/pulserill-local-ca.crt   # lets Node trust https://localhost
 mkdir ~/hello-api   # the example app
 ```
+
+No release is tagged yet, so this installs the current `main` branch. Once [Releases](https://github.com/lofingoindia/pulseRill/releases) lists a version, check it out before installing: `git checkout v<version>`.
 
 **2. Get an ingest key.** Open `https://localhost` (the browser warns about the local certificate), sign in and set up MFA. Choose **Applications → Create application** and name it `Shop` (any audit reason of 10 or more characters will do). Choose **Services → Add service**, name it `hello-api`, continue to **Create service**, then **Generate ingest key**. Save the *Source environment* block, shown only once, as `~/hello-api/.env`.
 
@@ -67,31 +85,36 @@ createServer((req, res) =>
 NODE_EXTRA_CA_CERTS=~/pulserill-local-ca.crt node --env-file=.env app.mjs
 ```
 
-Within a few seconds **Traces** in the Console shows `GET /hello` with `hello.greet` inside it. Already using OpenTelemetry? Point its exporter at PulseRill instead of steps 3 to 5: [Python, Go, Java and Node.js](docs/otlp.md#from-an-opentelemetry-sdk).
+Within a few seconds **Traces** in the Console shows `GET /hello` with `hello.greet` inside it. Already using OpenTelemetry? Point its exporter at PulseRill instead of steps 3 to 5: [Node.js walkthrough](docs/opentelemetry-tracing.md), [Python, Go and Java](docs/otlp.md#from-an-opentelemetry-sdk).
 
-Next: [Express and Next.js](docs/quickstart.md), and [installing on a server](deploy/README.md) with a real domain, from a release tag. `./pulserill.sh` in `deploy/` also makes backups, updates and rolls back.
+Next: [Express and Next.js](docs/quickstart.md), and [installing on a server](deploy/README.md) with a real domain. `./pulserill.sh` in `deploy/` also makes backups, updates and rolls back.
 
 ## Guides
 
-| Guide                                                                                              | Purpose                                                             |
-| -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| [Quickstart](docs/quickstart.md)                                                                   | Install, sign in and see a first trace in about 10 minutes          |
-| [Server install and operations](deploy/README.md)                                                  | Docker Compose, sizing, backup, update, rollback, restore           |
-| [Architecture](docs/architecture.md)                                                               | Design, boundaries and tradeoffs                                    |
-| [API reference](docs/api-reference.md), [OpenAPI](docs/openapi.json)                               | Authentication, exact requests, queries, errors, pagination and SSE |
-| [TypeScript SDK](docs/typescript-sdk.md), [HTTP integration](docs/http-integration.md)             | Reusable source integrations                                        |
-| [Web frameworks](docs/web-frameworks.md), [custom metrics](docs/custom-metrics.md)                 | Express, Next.js, Fastify and `node:http`; your own metrics         |
-| [OTLP ingest](docs/otlp.md), [distributed tracing](docs/distributed-tracing.md)                    | OpenTelemetry SDKs and Collector; traces across both SDKs           |
-| [Adapters](docs/adapters.md)                                                                       | MySQL, PostgreSQL, ClickHouse, Redis capabilities and executors     |
-| [RabbitMQ](docs/rabbitmq.md), [BullMQ](docs/bullmq.md), [jobs](docs/jobs-and-trace-metadata.md)    | Queue and job instrumentation                                       |
-| [Workers and tracing](docs/workers-and-tracing.md)                                                 | Existing queues, cadence, W3C propagation and sample semantics      |
-| [Configuration](docs/configuration.md)                                                             | Environment bounds and audited settings                             |
-| [Security](docs/security.md)                                                                       | Tokens, scopes, privacy, actor assertions and network controls      |
-| [Storage and retention](docs/storage-retention.md)                                                 | Durability, budgets, cleanup, backup and recovery                   |
-| [Capacity API](docs/storage-capacity.md)                                                           | Fair metric admission, retained accounting and coverage estimates   |
-| [Upgrade and recovery](docs/upgrade-and-recovery.md)                                               | Schema migrations, start-up time, restore                           |
-| [Operations](docs/incident-runbook.md)                                                             | Health, alerts, outages and incident response                       |
-| [Testing](docs/testing-and-performance.md)                                                         | Test suites, qualification runs and reproduction                    |
+The [documentation index](docs/README.md) lists every guide. The most used ones:
+
+**Set up**
+
+- [Quickstart](docs/quickstart.md): install, sign in and see a first trace from Express or Next.js in about 10 minutes
+- [Self-hosting with Docker Compose](deploy/README.md): requirements, sizing, HTTPS, backup, update, rollback and restore
+- [Configuration](docs/configuration.md) and [security](docs/security.md): environment variables, tokens, scopes, privacy and network controls
+
+**Send data**
+
+- [Node.js monitoring](docs/nodejs-monitoring.md): requests, runtime metrics, database calls and heartbeats with the SDK
+- [Express, Fastify, Next.js and `node:http`](docs/web-frameworks.md), and the [Node.js and TypeScript SDK](docs/typescript-sdk.md) in full
+- [OpenTelemetry tracing walkthrough](docs/opentelemetry-tracing.md) for Node.js, and the [OTLP reference](docs/otlp.md) with Python, Java, Go and the Collector
+- [HTTP integration](docs/http-integration.md) from any other language
+- [MySQL, PostgreSQL, ClickHouse and Redis](docs/adapters.md) checks
+- [RabbitMQ](docs/rabbitmq.md), [BullMQ](docs/bullmq.md) and [scheduled jobs](docs/jobs-and-trace-metadata.md)
+
+**Operate**
+
+- [Health, incidents and alerts](docs/incident-runbook.md): what each status means, and Slack, Discord or webhook alerts
+- [Storage and retention](docs/storage-retention.md), and [upgrade and recovery](docs/upgrade-and-recovery.md)
+- [Architecture](docs/architecture.md) and the [HTTP API reference](docs/api-reference.md) ([OpenAPI](docs/openapi.json))
+
+Runnable examples: an [orders API](examples/orders-backend/README.md), and two apps with [RabbitMQ and BullMQ](examples/messaging/README.md).
 
 To run it without Docker, see [deployment](docs/deployment.md) and [the Console README](console/README.md).
 

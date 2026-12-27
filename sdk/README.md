@@ -22,11 +22,12 @@ setInterval(report, 60000).unref();
 It needs a running PulseRill collector, which creates the token. Upgrade the collector before the SDK: an older collector may refuse what a newer SDK sends.
 
 - [Quickstart](https://github.com/lofingoindia/pulseRill/blob/main/docs/quickstart.md): from nothing to a first trace
-- [TypeScript SDK](https://github.com/lofingoindia/pulseRill/blob/main/docs/typescript-sdk.md): client options, metrics, spans, `fetch`, export behaviour
+- [Node.js monitoring](https://github.com/lofingoindia/pulseRill/blob/main/docs/nodejs-monitoring.md): requests, runtime metrics, database calls and heartbeats in one small service
+- [Node.js and TypeScript SDK](https://github.com/lofingoindia/pulseRill/blob/main/docs/typescript-sdk.md): client options, metrics, spans, `fetch`, export behaviour
 - [Web frameworks](https://github.com/lofingoindia/pulseRill/blob/main/docs/web-frameworks.md): Express, Fastify, Node `http`, Next.js
 - [Distributed tracing](https://github.com/lofingoindia/pulseRill/blob/main/docs/distributed-tracing.md): sampling, W3C context, span names and attributes, resource identity
 - [RabbitMQ](https://github.com/lofingoindia/pulseRill/blob/main/docs/rabbitmq.md), [BullMQ](https://github.com/lofingoindia/pulseRill/blob/main/docs/bullmq.md) and [jobs](https://github.com/lofingoindia/pulseRill/blob/main/docs/jobs-and-trace-metadata.md)
-- [Database and Redis adapters](https://github.com/lofingoindia/pulseRill/blob/main/docs/adapters.md)
+- [MySQL, PostgreSQL, ClickHouse and Redis checks](https://github.com/lofingoindia/pulseRill/blob/main/docs/adapters.md)
 
 ## License
 

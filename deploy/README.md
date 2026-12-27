@@ -17,11 +17,11 @@ Firewall: allow inbound 22 (SSH), 80 and 443 only. For example with ufw: `ufw al
 ## Install
 
 ```sh
-git clone --branch v1.0.0 https://github.com/lofingoindia/pulseRill.git && cd pulseRill/deploy   # the latest release tag
+git clone https://github.com/lofingoindia/pulseRill.git && cd pulseRill/deploy
 ./pulserill.sh install monitor.example.com
 ```
 
-Install from a release tag, not from the main branch: `install` uses the image of the checkout's version.
+No release is tagged yet, so this installs the current `main` branch. Once [Releases](https://github.com/lofingoindia/pulseRill/releases) lists a version, check it out before installing (`git checkout v<version>`): `install` uses the image of the checkout's version.
 
 `install` writes `.env` (mode 600) for the domain, gets the release image (already loaded, pulled, or built from this checkout with `scripts/build-image.sh`), asks for the Owner's user name and password (never echoed or stored in plain text), starts PulseRill and Caddy and waits until they are healthy. With the image present it takes under 10 seconds plus the time you spend typing; building the image from source adds a few minutes. Running it again on an installed system only makes sure it is running.
 
@@ -44,7 +44,7 @@ This is for trying it only: it serves plain HTTP, so it is published on the loop
 
 ## Connect a backend
 
-Register the application in the Console (Sources → onboarding) and create an ingest credential for it, or offline with the operator commands below. Install the SDK in the backend: in this checkout run `npm ci --ignore-scripts && npm run build:sdk && npm pack ./sdk`, then in the backend `npm install /path/to/pulserill-sdk-<version>.tgz` (see [the SDK guide](../docs/typescript-sdk.md#install)) and point it at `https://<PULSERILL_DOMAIN>` with the ingest token. The [quickstart](../docs/quickstart.md) walks through this for an Express or Next.js app. Monitoring never becomes a dependency of the backend: if PulseRill is unreachable or rejects data, the SDK drops telemetry within fixed bounds and the backend's requests are unaffected.
+Register the application in the Console (**Services → Add service**) and create an ingest credential for it, or offline with the operator commands below. Install the SDK in the backend: in this checkout run `npm ci --ignore-scripts && npm run build:sdk && npm pack ./sdk`, then in the backend `npm install /path/to/pulserill-sdk-<version>.tgz` (see [the SDK guide](../docs/typescript-sdk.md#install)) and point it at `https://<PULSERILL_DOMAIN>` with the ingest token. The [quickstart](../docs/quickstart.md) walks through this for an Express or Next.js app, and [Node.js monitoring](../docs/nodejs-monitoring.md) covers what to record. A backend that already uses OpenTelemetry needs no SDK: see [OpenTelemetry tracing](../docs/opentelemetry-tracing.md). Monitoring never becomes a dependency of the backend: if PulseRill is unreachable or rejects data, the SDK drops telemetry within fixed bounds and the backend's requests are unaffected.
 
 ## Alerts
 
@@ -124,6 +124,8 @@ Schedule backups with cron, for example daily at 03:17: `17 3 * * * cd /path/to/
 git fetch --tags && git checkout v<new version> && ../scripts/build-image.sh   # or docker load an image archive
 ./pulserill.sh update pulserill:<new version>
 ```
+
+This needs a release tag, and none is published yet. Pulling a newer `main` is not an update: its image has the same name until the version changes, so the installed one stays in use. Do not rebuild it with `build-image.sh` either: that replaces the image under the same name, and the next start runs the new code without a backup.
 
 Always update through `./pulserill.sh update`: changing `PULSERILL_IMAGE` by hand skips the pre-update backup. PulseRill then only keeps [its own copy of the database](../docs/upgrade-and-recovery.md#the-copy-made-before-an-upgrade) in the data volume if the schema changes, which needs as much free disk as the database; `update` does not make that second copy. The next `docker compose up -d` after an update recreates the container once, because that start's setting is no longer there. The pre-update backup is made by the release being replaced, and the backup command never migrates the database, so it is the exact pre-upgrade state. A newer release may migrate the schema on start; on a database of several GB this can take minutes, and `update` waits while the collector reports it in progress (see [start-up time](../docs/upgrade-and-recovery.md#start-up-time-on-a-large-database)). Older releases refuse a newer schema (`Database schema is newer than this collector`) and never modify it.
 

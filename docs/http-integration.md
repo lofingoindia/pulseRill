@@ -1,4 +1,6 @@
-# Integration from any language
+# HTTP integration: send metrics and traces from any language
+
+For traces alone, an [OpenTelemetry SDK](otlp.md#from-an-opentelemetry-sdk) is less work than this protocol.
 
 `POST /v1/ingest/traces` accepts trace protocol v2 (the OpenTelemetry span model: kinds `internal`, `server`, `client`, `producer`, `consumer`, status, attributes, links, tracestate and a batch `resource`), up to 1000 spans per packet; the TypeScript SDK sends only v2. Version-1 trace packets remain accepted, with the optional `captureReason`, `producer` and `job` fields described in [job/trace metadata HTTP contracts](jobs-and-trace-metadata.md). See [OpenAPI](openapi.json) for both schemas.
 

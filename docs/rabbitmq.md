@@ -1,4 +1,4 @@
-# RabbitMQ integration and signed message traces
+# RabbitMQ monitoring and message tracing
 
 See [job/trace metadata contracts](jobs-and-trace-metadata.md) for negotiated producer service/span evidence and optional `timing(message)` owner-known execution facts. `timing` is synchronous: a promise returned from it is ignored and its rejection is swallowed. Redelivery does not establish an attempt number or eligibility timestamp.
 

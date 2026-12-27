@@ -1,6 +1,6 @@
-# TypeScript SDK
+# Node.js and TypeScript SDK
 
-New to PulseRill? The [quickstart](quickstart.md) takes an Express or Next.js app to its first trace.
+New to PulseRill? The [quickstart](quickstart.md) takes an Express or Next.js app to its first trace, and [Node.js monitoring](nodejs-monitoring.md) shows a complete small service. This page is the full reference.
 
 ## Install
 
@@ -122,6 +122,6 @@ Call `await monitor.shutdown()` from the application's existing shutdown lifecyc
 
 After awaiting shutdown, inspect `stats().shutdown`. `state: "incomplete"` identifies pending packets or drops during shutdown; `pendingPackets`, `unconfirmedPackets`, `droppedDuringShutdown`, `deadlineReached`, and `transportBusy` describe the outcome. Unconfirmed packets are a subset of pending packets whose transport attempt has no completed acknowledgment; they may already have reached the collector, so they must not be described as definitely lost. A transport that ignores cancellation is abandoned at its timeout. Export pauses while four abandoned calls are outstanding, until one settles or the oldest has waited 60 seconds; a call given up on that way is no longer counted in `abandonedTransports`, so more calls than that can be outstanding in the transport. `stats().transportBusy` is true while the current export attempt waits on its call, and `stats().transportBlocked` is true while export is paused either way; the shutdown report's `transportBusy` is also true while any call counted in `abandonedTransports` is outstanding, so a drained shutdown can report it. A late result cannot retroactively mark its packet delivered. `state: "drained"` describes the final drain, not lossless lifetime delivery; cumulative `stats().dropped` still reports earlier buffer/validation drops. These additive diagnostics preserve the shutdown return type and protocol compatibility in SDK 1.0.1.
 
-# Online source credential handoff
+## Online source credential handoff
 
 After an authorized rotation, load the one-time key through your existing secret manager and call `client.updateCredential(newToken)`. This validates the token format, clears retry cooldown and uses the new key on future attempts without restarting the source or discarding pending packet identities. It does not interrupt an already outstanding transport operation. Verify successful ingestion before revoking the previous key within its finite overlap. Never send source secrets to a public frontend. See [online management](online-management.md).

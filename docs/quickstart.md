@@ -1,18 +1,18 @@
-# Quickstart: your first trace in 10 minutes
+# Quickstart: self-host PulseRill and see your first trace in 10 minutes
 
-This takes a Linux host from nothing to a trace of an Express (or Next.js) request, with a child span, in the PulseRill Console. Copy each block as it is. It uses the native Node.js SDK; to send OpenTelemetry data instead, see [OTLP ingest](otlp.md#from-an-opentelemetry-sdk).
+This takes a Linux host from nothing to a trace of an Express (or Next.js) request, with a child span, in the PulseRill Console. Copy each block as it is. It uses the native Node.js SDK; to send OpenTelemetry traces instead, follow the [OpenTelemetry walkthrough](opentelemetry-tracing.md) after step 1.
 
 You need Linux on amd64 with Docker Engine 25 or later and its Compose plugin, `git`, Node 24 (24.12 or later) and npm, and ports 80 and 443 free. Your application itself may run on Node 22.3 or later. The full list is in [deploy/README.md](../deploy/README.md#requirements).
 
 ## 1. Install the server
 
 ```sh
-git clone --branch v1.0.0 https://github.com/lofingoindia/pulseRill.git   # the latest release tag
+git clone https://github.com/lofingoindia/pulseRill.git
 cd pulseRill/deploy
 ./pulserill.sh install localhost
 ```
 
-Install from a release tag, not from the main branch: `install` uses the image of the checkout's version. It asks for the Owner's user name and a password of 12 or more characters, starts PulseRill behind Caddy and waits until both are healthy. If the release image is not on the host yet, it first builds it from this checkout, which takes a few minutes. `localhost` runs everything on this machine; on a server, give a DNS name that points at it instead, and Caddy gets a real certificate on ports 80 and 443.
+No release is tagged yet, so this installs the current `main` branch. Once [Releases](https://github.com/lofingoindia/pulseRill/releases) lists a version, check it out before installing (`git checkout v<version>`): `install` uses the image of the checkout's version. It asks for the Owner's user name and a password of 12 or more characters, starts PulseRill behind Caddy and waits until both are healthy. If the release image is not on the host yet, it first builds it from this checkout, which takes a few minutes. `localhost` runs everything on this machine; on a server, give a DNS name that points at it instead, and Caddy gets a real certificate on ports 80 and 443.
 
 With `localhost`, Caddy signs the certificate with its own local certificate authority, so the browser warns about it and Node does not trust it. Copy that authority's certificate out for Node (still in `deploy/`):
 

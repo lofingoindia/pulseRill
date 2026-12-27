@@ -1,4 +1,4 @@
-# BullMQ integration
+# BullMQ monitoring and tracing
 
 The optional `@pulserill/sdk/bullmq` entry is implemented against **BullMQ 6.3.12** and **Node Redis 6.3.0**. Its unit tests and **31 actual native checks** pass with **Redis 8.0.5**, including independent worker processes, worker crashes/stall recovery, Redis restart, retries/delays, flows, bulk jobs, v6 Job Schedulers and verified trace links. Sustained mixed-workload performance and Linux production qualification remain separate release gates.
 

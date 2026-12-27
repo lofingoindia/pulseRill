@@ -1,4 +1,4 @@
-# Safe API error codes
+# API error codes
 
 Additional V2 diagnostics and queue boundaries:
 

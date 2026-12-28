@@ -1,3 +1,4 @@
+import { claimOperations } from "./trace-operations.js";
 import { Worker } from "node:worker_threads";
 import { clients } from "./trace-cluster.js";
 import { guardDisk, diskSpace } from "./trace-disk.js";
@@ -75,6 +76,13 @@ export async function traceRuntime(store: Store) {
   };
   worker.on("error",unexpectedExit).on("exit",unexpectedExit);
   worker.on("message", (m) => {
+    if (m.operations) {
+      let names: string[] | undefined;
+      try { names = claimOperations(store,m.operations); }
+      catch { store.warn({},"operation_registry_unavailable"); }
+      worker.postMessage({claim:m.claim,names});
+      return;
+    }
     if (m.overflow) return store.demand.observe(m.overflow,Date.now());
     const p = pending.get(m.id);
     if (!p) return;

@@ -131,3 +131,25 @@ test("an overloaded sampling interval survives control restart without changing 
     } finally { restored.close(); }
   } finally { f.destroy(); }
 });
+
+test("only authenticated gateways can register bounded operation hashes for registered services", async t => {
+  const f = fixture(), app = Fastify();
+  t.after(async () => { await app.close(); f.destroy(); });
+  registerGatewayControl(app, f.store, secret);
+  const send = (hashes:string[], service="api", key=secret) => app.inject({
+    method:"POST", url:"/internal/gateway/operations", headers:{authorization:"Bearer "+key},
+    payload:{...f.scope,service,hashes},
+  });
+  const hashes = Array.from({length:1000},(_,i)=>i.toString(16).padStart(64,"0"));
+  assert.equal((await send(hashes,"api",f.ingest.token)).statusCode,401);
+  assert.equal((await send(["raw operation"])).statusCode,400);
+  assert.deepEqual((await send(hashes,"unknown")).json().names,[]);
+  assert.deepEqual((await send(hashes)).json().names,hashes);
+  assert.deepEqual((await send(["f".repeat(64)])).json().names,hashes);
+  f.store.close();
+  const reopened = new Store(f.config);
+  try {
+    const row = reopened.one<{ names:string }>("SELECT names FROM gateway_operations");
+    assert.deepEqual(JSON.parse(row!.names),hashes);
+  } finally { reopened.close(); }
+});

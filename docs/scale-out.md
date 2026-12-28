@@ -43,7 +43,7 @@ dc up -d
 
 ## Growth and recovery
 
-Each gateway keeps the first 1,000 operation names it sees per service in memory and groups further names as `(other)` for request aggregates. A restart resets that set. Multiple gateways can retain different names, so the combined cardinality may exceed 1,000. Raw span names are unaffected.
+Gateways share a limit of 1,000 distinct operation names per service. The control plane registers only their hashes in SQLite. A gateway asks for the registry on a cache miss and uses a 250 ms timeout. Unknown operations during a control outage or beyond the limit roll up under `(other)`. Raw span names remain unchanged.
 
 Keep stable node and shard names. Stage 2 uses a 410,000-entry deduplication window. Stage 3 assumes a central Collector tier batching 8,192 spans per request, with at least 105,000 entries per shard. Size the window for twice the peak request rate times 600 seconds. Increase it for smaller batches or requests touching more partitions. Never lower it during a transition.
 

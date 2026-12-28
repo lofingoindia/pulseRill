@@ -1,3 +1,4 @@
+import type { Operations } from "./trace-operations.js";
 import { topology } from "./trace-cluster.js";
 import Fastify, { LogController, type FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -44,11 +45,11 @@ export function gatewayControl(env = process.env) {
         url.search || url.hash) throw Error();
     base = url.origin + "/internal/gateway/";
   } catch { throw new ExpectedError("HM_CONTROL_URL must be an HTTPS origin without credentials"); }
-  return async (body?: GatewayCounters) => {
-    const response = await fetch(base + (body ? "counters" : "settings"), {
-      method: body ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(4000),
-      headers: body ? { authorization, "content-type": "application/json" } : { authorization },
-      body: body ? JSON.stringify(body) : undefined,
+  return async (body?: GatewayCounters, operations?: Operations) => {
+    const response = await fetch(base + (operations ? "operations" : body ? "counters" : "settings"), {
+      method: operations || body ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(operations ? 250 : 4000),
+      headers: operations || body ? { authorization, "content-type": "application/json" } : { authorization },
+      body: JSON.stringify(operations ?? body),
     });
     if (!response.ok || body) {
       await response.body?.cancel();
@@ -141,7 +142,10 @@ class Counters {
 export async function createGatewayServer(
   config: Configuration,
   control = gatewayControl(),
-  gateway = createTraceGateway(config),
+  gateway = createTraceGateway(config, async request => {
+    const response = await control(undefined, request);
+    return z.object({ names: z.array(z.string().regex(/^[0-9a-f]{64}$/)).max(1000) }).parse(response).names;
+  }),
 ) {
   const app = Fastify({
     logger: frontLogger,

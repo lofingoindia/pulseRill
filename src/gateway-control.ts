@@ -1,3 +1,4 @@
+import { claimOperations } from "./trace-operations.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -43,6 +44,15 @@ export function registerGatewayControl(app: FastifyInstance, store: Store, secre
       return reply.code(401).send({ error: "unauthorized" });
   };
   app.get("/internal/gateway/settings", { onRequest }, async () => gatewaySettings(store));
+  const operations = z.object({
+    app: code, environment: code, service: code,
+    hashes: z.array(z.string().regex(/^[0-9a-f]{64}$/)).min(1).max(1000),
+  }).strict();
+  app.post("/internal/gateway/operations", { onRequest, bodyLimit: 70000 }, async (request, reply) => {
+    const input = operations.safeParse(request.body);
+    if (!input.success) return reply.code(400).send({ error: "invalid_operations" });
+    return { names: claimOperations(store, input.data) };
+  });
   app.post("/internal/gateway/counters", { onRequest, bodyLimit: Math.min(store.config.bodyBytes, 65536) },
     async (request, reply) => {
       const parsed = counters.safeParse(request.body);

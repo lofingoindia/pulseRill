@@ -5,8 +5,25 @@ import type { GatewaySettings } from "./trace-settings.js";
 import { MonitorError } from "./protocol.js";
 
 const port = parentPort!;
-const gateway = createTraceGateway(workerData);
-port.on("message", async (message: { settings:GatewaySettings } | { id:number; input:TraceInput }) => {
+let next = 0;
+const claims = new Map<number, (names?: string[]) => void>();
+const gateway = createTraceGateway(workerData, operations =>
+  new Promise<string[]>((resolve, reject) => {
+    const claim = ++next;
+    const timer = setTimeout(() => {
+      claims.delete(claim);
+      reject(Error("operation_registry_timeout"));
+    }, 250);
+    claims.set(claim, names => {
+      clearTimeout(timer);
+      claims.delete(claim);
+      if (names) resolve(names);
+      else reject(Error("operation_registry_unavailable"));
+    });
+    port.postMessage({claim,operations});
+  }));
+port.on("message", async (message: { claim:number; names?:string[] } | { settings:GatewaySettings } | { id:number; input:TraceInput }) => {
+  if ("claim" in message) return claims.get(message.claim)?.(message.names);
   if ("settings" in message) {
     port.postMessage({overflow:gateway.takeOverflow()});
     return gateway.refresh(message.settings);

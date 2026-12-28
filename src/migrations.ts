@@ -248,6 +248,10 @@ CREATE INDEX trace_summaries_expiry ON trace_summaries(app,environment,kept>0,re
     version: 20,
     sql: `
 DELETE FROM metadata WHERE key='trace_summary_backfill';
+CREATE TABLE IF NOT EXISTS gateway_operations (
+  app TEXT NOT NULL, environment TEXT NOT NULL, service TEXT NOT NULL, names TEXT NOT NULL,
+  PRIMARY KEY(app,environment,service)
+);
 CREATE TABLE IF NOT EXISTS gateway_sampling (bucket INTEGER PRIMARY KEY, ratios TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS history_pending (
   version INTEGER PRIMARY KEY AUTOINCREMENT, packet TEXT NOT NULL UNIQUE,

@@ -1,3 +1,4 @@
+import type { OperationNames } from "./trace-operations.js";
 import type { Configuration } from "./config.js";
 import { ClickHouseError } from "./clickhouse.js";
 import type { Credential, OtlpTraces } from "./store.js";
@@ -49,7 +50,6 @@ function checkResource(batch: OtlpTraces | TracesBatchV2) {
 export class TraceGateway {
   private sources = new Map<string, GatewaySettings["sources"][number]>();
   private settings!: GatewaySettings;
-  private names = new Map<string, Set<string>>();
   private quota = new TraceQuota();
   private config: Configuration;
   private write: TraceWriter;
@@ -62,7 +62,7 @@ export class TraceGateway {
   }
   private bytes = 0;
   private readonly version: string;
-  constructor(config: Configuration, write: TraceWriter, version = "1") {
+  constructor(config: Configuration, write: TraceWriter, version = "1", private operations?: OperationNames) {
     this.version = version;
     this.config = config;
     this.write = write;
@@ -70,7 +70,7 @@ export class TraceGateway {
   refresh(settings: GatewaySettings) {
     this.settings = settings;
     this.sources = new Map(settings.sources.map(s=>[sourceKey(s.service),s]));
-    for (const key of this.names.keys()) if (!this.sources.has(key)) this.names.delete(key);
+    this.operations?.prune(new Set(this.sources.keys()));
   }
   private authorize(batch:Source, credential:Credential) {
     if (credential.spec.role !== "ingest" || !credential.spec.scopes.some(s =>
@@ -132,9 +132,6 @@ export class TraceGateway {
       if ("resource" in batch) checkResource(batch);
       const resource = "resource" in batch ? batch.resource : undefined;
       const prepared = prepareResource(resource);
-      const key = sourceKey(batch);
-      let names = this.names.get(key);
-      if (!names) this.names.set(key,names=new Set());
       for (const item of batch.spans) {
         const end = item.start+item.durationMs;
         if (!resource) checkV1(source.service,item as Span,now,service=>this.sources.has(sourceKey({...scope,service})));
@@ -142,10 +139,6 @@ export class TraceGateway {
         else if (end < now-(decoded ? config.otlpMaxSpanAgeSeconds*1000 : 300000)) {reject(batch,"too_old"); continue;}
         const days = source.days;
         const row = traceRow(batch,item,resource,now,days,!!decoded,prepared);
-        if (row.request_outcome) {
-          if (names.size < 1000) names.add(row.operation);
-          else if (!names.has(row.operation)) row.operation = "(other)";
-        }
         bytes += traceRowBytes(row);
         if (bytes > 32*1024*1024) throw new MonitorError(413,"body_limit");
         candidates.push(row);
@@ -207,7 +200,10 @@ export class TraceGateway {
     this.active++;
     this.bytes += bytes;
     try {
-      if (rows.length) await this.write(rows,token);
+      if (rows.length) {
+        await this.operations?.apply(rows);
+        await this.write(rows,token);
+      }
       return result;
     } catch(error) {
       this.quota.release(result.app,input.now,rows.length);

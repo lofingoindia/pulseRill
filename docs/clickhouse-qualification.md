@@ -1,0 +1,70 @@
+# ClickHouse qualification
+
+All commands on this page require a separate disposable Linux lab. No run is certified by this document. Every SQL statement and variant beyond the original single-node reference SQL remains unexecuted until verified against the target release. This includes the extended schema, the materialized views with additional settings, cluster queries, all recovery and TTL commands, history queries and S3 operations.
+
+Use the repository's locked dependencies, Node 24 and ClickHouse 26.8 on UTC hosts. Build from the candidate commit with `npm run build:sdk && npm run build`. Run one job at a time. Each npm qualification job uses `scripts/run-qualification.sh` and saves a JSON report under `.local/qualification/`. Use a separate evidence directory for each run. Check exit status, completed flags, counts, timings and orphan count.
+
+## Storage, durability and health
+
+For the benchmark and standalone database jobs, set `HM_CLICKHOUSE_URL` to the private QA HTTP endpoint over HTTPS. Export `HM_CLICKHOUSE_{READ,WRITE,MIGRATE}_{USER,PASSWORD}` through a secret environment file. Leave shard and cold-tier overrides unset. Use a dedicated benchmark account allowed to create and drop temporary databases. For a real-data run supply up to 32 MiB of sanitized JSONEachRow span objects in the gateway format. The benchmark substitutes generated identities and times.
+
+```sh
+HM_CLICKHOUSE_DATABASE=default HM_BENCH_SPANS=415000000 npm run bench:traces
+HM_CLICKHOUSE_DATABASE=default HM_BENCH_SPANS=415000000 HM_BENCH_ROWS=/private/sanitized.jsonl PULSERILL_QA_EVIDENCE=.local/qualification/real npm run bench:traces
+PULSERILL_QA_DISPOSABLE=1 PULSERILL_QA_CLICKHOUSE_BIN=/usr/bin/clickhouse npm run qualify:clickhouse
+```
+
+Compare storage per span, write throughput, indexed and unindexed search, list, detail, chart, health and drop times with the reference hardware. The crash test owns local processes and credentials. It tests lost responses, repeated requests, process SIGKILL, the three table totals, incident stability during an outage and acknowledgement p99 below one second. A process kill does not simulate a power cut. Physical power loss and cold OS cache measurements require separate hardware procedures.
+
+Prepare three new empty databases named as below. For the cold test configure the [dedicated S3 policy](cold-tier.md) with an empty prefix before starting the database. The retention test applies TTL and real partition deletion with injected disk pressure. The fleet test writes SDK history for 1,000 services and 5,000 instances and verifies it after restart.
+
+```sh
+PULSERILL_QA_DISPOSABLE=1 HM_CLICKHOUSE_DATABASE=qa_retention npm run qualify:clickhouse-retention
+PULSERILL_QA_DISPOSABLE=1 HM_CLICKHOUSE_DATABASE=qa_services npm run qualify:clickhouse-services
+PULSERILL_QA_DISPOSABLE=1 HM_CLICKHOUSE_DATABASE=qa_cold npm run qualify:clickhouse-cold
+```
+
+## Upgrade and restore
+
+On a separate Docker host prepare local images for the previous release and the candidate. Keep commit `5b03317` available to Git. Use an isolated S3 prefix with a role granted to ClickHouse. Omitting the S3 prefix skips the full and incremental S3 backup and fresh-volume restore tests.
+
+```sh
+PULSERILL_QA_DISPOSABLE=1 PULSERILL_QA_OLD_IMAGE=pulserill:previous PULSERILL_QA_NEW_IMAGE=pulserill:candidate PULSERILL_QA_S3_PREFIX=https://my-bucket.s3.us-east-1.amazonaws.com/qa npm run qualify:clickhouse-upgrade
+```
+
+## Concurrent HTTP reads, ingest and failover
+
+Use a fresh deployment and database for each run. Register service `api` in app `qa-scale`, environment `qualification`. Export these variables privately on the load generator.
+
+| Variable | Value |
+| --- | --- |
+| PULSERILL_QA_GATEWAYS | One origin for single mode or at least three comma-separated gateway origins for cluster mode |
+| PULSERILL_QA_CONTROL | Control plane origin for reads |
+| PULSERILL_QA_INGEST_TOKEN, PULSERILL_QA_READ_TOKEN | Different scoped credentials |
+| PULSERILL_QA_CH_URL, PULSERILL_QA_CH_DATABASE | Verifier origin and empty QA database with a lowercase `qa_` prefix, or `pulserill` in the dedicated cluster lab |
+| PULSERILL_QA_CH_USER, PULSERILL_QA_CH_PASSWORD | Read-only account with permission to run the verification scans |
+
+Use HTTPS origins without paths, embedded credentials or trailing slashes. Loopback HTTP is supported. Configure the single server with `HM_MAX_SPANS_PER_SECOND=100000` and enough headroom for the billion-span run. The single run sends 42 million spans per hour for about 24 hours. It checks list and detail p95 below one second under ingest, acknowledgement p99 and indexed attribute search.
+
+```sh
+PULSERILL_QA_DISPOSABLE=1 PULSERILL_QA_SCALE_MODE=single npm run qualify:clickhouse-scale
+```
+
+For the cluster gate, follow the [fault lab instructions](scale-out.md#disposable-fault-lab) first. They require eight replica hosts, three Keeper hosts and three gateways. Use pinned SSH host keys and an isolated control host. The runner deliberately stops services and changes the writer layout. Verify at least 175,000 spans/s for one hour, retry after replica change, recovery of a stopped gateway and replica, online shard expansion and all three table totals. Monitor Keeper memory, disk, merge pressure and recovery lag independently throughout.
+
+```sh
+chmod +x deploy/scale/lab-fault.sh
+PULSERILL_QA_DISPOSABLE=1 PULSERILL_QA_SCALE_MODE=cluster PULSERILL_QA_DEDICATED_LAB=1 PULSERILL_QA_FAULT_HOOK="$PWD/deploy/scale/lab-fault.sh" PULSERILL_QA_EVIDENCE=.local/qualification/cluster npm run qualify:clickhouse-scale
+```
+
+## Contract, integrations and tail sampling
+
+The contract check uses an in-memory fixture. The browser and interop commands need the repository's integration prerequisites and Docker. Check attribute search, the direction and partial coverage of the service map, and the [Collector policy](tail-sampling.md) against known trace IDs.
+
+```sh
+npm run export:contract && git diff --exit-code -- docs/openapi.json
+bash scripts/with-test-clickhouse.sh npm run test:interop
+bash scripts/with-test-clickhouse.sh npm --prefix console run test:e2e
+otelcol-contrib validate --config=deploy/tail-sampling.yaml
+otelcol-contrib --config=deploy/tail-sampling.yaml
+```

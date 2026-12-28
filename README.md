@@ -13,7 +13,7 @@ PulseRill is an open-source monitoring server for metrics, events and distribute
 | Logs | **Not supported.** There is no log ingestion |
 | OpenTelemetry metrics and logs, OTLP over gRPC | **Not supported.** Only `POST /v1/traces` is served |
 
-Around that: health and incidents per service, alerts to Slack, Discord or an HTTPS receiver of your own, MySQL, PostgreSQL, ClickHouse and Redis checks, RabbitMQ and BullMQ queues, users with MFA, and backup, update and rollback commands. It runs as one process on one host, so it does not cluster.
+PulseRill tracks service health and incidents, sends alerts to Slack, Discord or an HTTPS receiver and checks databases and queues. Run the control plane and gateway together or [deploy separate ingest gateways and ClickHouse shards](docs/scale-out.md). One control plane owns Console sessions, MFA, configuration and alerts.
 
 ## Use cases
 
@@ -25,7 +25,7 @@ Around that: health and incidents per service, alerts to Slack, Discord or an HT
 | Follow one request across services and queues | [Distributed tracing](docs/distributed-tracing.md) |
 | Hear in Slack or Discord that a service is failing or, if it sends heartbeats, has gone silent | [Health, incidents and alerts](docs/incident-runbook.md) |
 
-Look elsewhere if you need log search, OpenTelemetry metrics, or a cluster that survives the loss of a host.
+Gateway and database replicas can keep trace ingestion available during a host failure. The Console and alert evaluator require the control host or a restored backup.
 
 ## Quick start
 

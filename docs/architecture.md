@@ -7,7 +7,10 @@ The collector owns its private HTTP server and local SQLite database. Sources pu
 ```mermaid
 flowchart LR
   Sources[Applications / workers] -->|Bounded async HTTP batches| Collector[Fastify collector]
-  Collector --> ClickHouse[(ClickHouse telemetry)]
+  Sources -->|SDK traces and OTLP| Ingest[Embedded or standalone gateways]
+  Collector -->|Settings and verifiers| Ingest
+  Ingest -->|Confirmed inserts| ClickHouse[(ClickHouse telemetry)]
+  Collector -->|History writes and scoped reads| ClickHouse
   Probes[Operator provisioned read-only probes] --> Collector
   Collector --> SQLite[(Local SQLite WAL)]
   Collector -->|Coalesced SSE changes| Gateway[Authenticated dashboard gateway]
@@ -21,11 +24,11 @@ Fastify 5.12.5 provides schema validation, serialization, hooks, Pino, graceful 
 
 SQLite fits indexed bounded operational history with one writer. JSONL needs indexes, rewrite/retention machinery and transactional incident/audit handling. DuckDB is optimized for analytical workloads, not this small mixed operational writer. Dedicated metric servers add deployment costs that this capacity envelope does not justify. SQLite WAL must remain on local storage, owned by one collector, never a shared network mount.
 
-better-sqlite3 13.0.3 supports Node >=22, prepared statements, transactions and incremental online backup. Node 24.21 built-in SQLite has backup support and avoids a native install, but its API remains Stability 1.2 (release candidate); better-sqlite3's mature API is selected. The native artifact must be verified by npm ci and a smoke test in the target deployment (`scripts/release-check.sh` loads it inside the image). FULL synchronous durability is selected for all commits to keep incident and audit guarantees straightforward; benchmark before increasing capacity. A storage worker is added only if measured collector stalls justify it.
+better-sqlite3 13.0.3 supports Node >=22, prepared statements, transactions and incremental online backup. Node 24.21 built-in SQLite has backup support and avoids a native install, but its API remains Stability 1.2 (release candidate); better-sqlite3's mature API is selected. The native artifact must be verified by npm ci and a smoke test in the target deployment (`scripts/release-check.sh` loads it inside the image). FULL synchronous durability is selected for all commits to keep incident and audit guarantees straightforward; benchmark before increasing capacity. A storage worker owns SQLite and an independent ingest worker handles trace writes in the default role.
 
 [Configuration](configuration.md) sets limits. The [trace gateway](clickhouse.md) has independent admission and storage. SQLite maintenance and budgets apply to the local directory only.
 
-Histograms merge bucket counts and sums; percentiles are estimates from bucket distributions, never averages of percentiles. Missing intervals remain absent. Source counters are interval deltas, so restarts cannot roll back a global monotonic counter. Each endpoint's batch identity includes application, environment, service, instance, boot, sequence and kind. Receipt and source time are separate. Retries are idempotent and mismatched replays are rejected. A bounded late-arrival window updates all retained resolutions in the same transaction.
+Histograms merge bucket counts and sums; percentiles are estimates from bucket distributions, never averages of percentiles. Missing intervals remain absent. Source counters are interval deltas, so restarts cannot roll back a global monotonic counter. Each non-trace SDK endpoint's batch identity includes application, environment, service, instance, boot, sequence and kind. Receipt and source time are separate. SQLite receipts reject mismatched non-trace replays. Trace retries use the [ClickHouse deduplication window](clickhouse.md). A bounded late-arrival window updates all retained resolutions in the same transaction.
 
 W3C Trace Context is validated and, by default, continued with the parent's sampled flag; routes marked `publicEndpoint` link it and start a new root instead (see [trace trust](trace-trust.md)). Detailed attributes are allowlisted and identifiers/labels are bounded. Sampling and drops are visible; incomplete traces remain incomplete. Queue observations describe existing queue capabilities and never claim or execute source jobs.
 

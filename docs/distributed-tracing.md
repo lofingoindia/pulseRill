@@ -77,9 +77,9 @@ An OpenTelemetry service without the PulseRill SDK uses the same keys, so its sp
 
 ## Limits
 
-`maxSpansPerTrace` (default 1000, 1..10000) caps spans recorded per trace id in each process, including separate requests that continue the same incoming traceparent; the collector can lower it through the `X-Monitor-Span-Limit` response header (`HM_MAX_SPANS`, default 2000, counted across all services). Extra spans are counted in `stats().traceBudgetDropped` while the trace stays sampled. A span holds its slot while its children run, so recorded spans are never orphaned. The SDK records at most 16 nested spans in each process; the collector limits a trace's whole root-to-leaf chain across services to `HM_MAX_TRACE_DEPTH` (see [configuration](configuration.md)). The collector also limits traces per app per minute, payload and attributes, and rejects cycles and inconsistent duplicate span ids.
+The SDK records at most maxSpansPerTrace (default 1,000) per trace per process. [ClickHouse](clickhouse.md) stores admitted spans and checks depth, duplicates and display limits on read.
 
-Sampling cannot promise complete ancestry: quotas, shutdown, out-of-order arrival and drops can omit spans. The waterfall labels missing retained parents and uses measured start/duration. A trace without missing parents can still lack uncollected children.
+Missing parents and truncation make a detail partial. List partial indicates a missing root.
 
 ## Joining an OpenTelemetry trace
 

@@ -7,6 +7,7 @@ The collector owns its private HTTP server and local SQLite database. Sources pu
 ```mermaid
 flowchart LR
   Sources[Applications / workers] -->|Bounded async HTTP batches| Collector[Fastify collector]
+  Collector --> ClickHouse[(ClickHouse telemetry)]
   Probes[Operator provisioned read-only probes] --> Collector
   Collector --> SQLite[(Local SQLite WAL)]
   Collector -->|Coalesced SSE changes| Gateway[Authenticated dashboard gateway]
@@ -22,7 +23,7 @@ SQLite fits indexed bounded operational history with one writer. JSONL needs ind
 
 better-sqlite3 13.0.3 supports Node >=22, prepared statements, transactions and incremental online backup. Node 24.21 built-in SQLite has backup support and avoids a native install, but its API remains Stability 1.2 (release candidate); better-sqlite3's mature API is selected. The native artifact must be verified by npm ci and a smoke test in the target deployment (`scripts/release-check.sh` loads it inside the image). FULL synchronous durability is selected for all commits to keep incident and audit guarantees straightforward; benchmark before increasing capacity. A storage worker is added only if measured collector stalls justify it.
 
-Initial enforced limits: 10 applications, 100 total services, 8 active instance/boot pairs per service, 200 series per service, 2,000 per app, 200 metrics and 256 KiB per request (1 MiB for trace packets), 120 requests/minute/credential, 6,000 new traces/minute/app, 2,000 spans/trace (the SDK itself keeps at most `maxSpansPerTrace`, default 1,000, per trace id in each process), a root-to-leaf chain of 128 spans (`HM_MAX_TRACE_DEPTH`), 50 SSE clients, 1,000 query points and 180-day queries. These are engineering bounds; they are not measured production capacity. Metric retention targets: minute 7d, five-minute 30d, hour 180d; traces 48h; events 14d; resolved incidents 180d; protected audit at least 365d. Soft/hard directory budgets default to 512/768 MiB.
+[Configuration](configuration.md) sets limits. The [trace gateway](clickhouse.md) has independent admission and storage. SQLite maintenance and budgets apply to the local directory only.
 
 Histograms merge bucket counts and sums; percentiles are estimates from bucket distributions, never averages of percentiles. Missing intervals remain absent. Source counters are interval deltas, so restarts cannot roll back a global monotonic counter. Each endpoint's batch identity includes application, environment, service, instance, boot, sequence and kind. Receipt and source time are separate. Retries are idempotent and mismatched replays are rejected. A bounded late-arrival window updates all retained resolutions in the same transaction.
 

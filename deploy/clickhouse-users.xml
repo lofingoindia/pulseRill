@@ -22,9 +22,11 @@
       <password_sha256_hex from_env="HM_CLICKHOUSE_MIGRATE_SHA256"/>
       <networks><ip>::/0</ip></networks>
       <grants>
-        <query>GRANT SELECT, INSERT, CREATE TABLE, CREATE VIEW, ALTER, DROP TABLE, DROP VIEW, BACKUP ON pulserill.*</query>
+        <query>GRANT SELECT, INSERT, CREATE DATABASE, CREATE TABLE, CREATE VIEW, ALTER, DROP TABLE, DROP VIEW, BACKUP ON pulserill.*</query>
         <query>GRANT SELECT ON system.disks</query>
         <query>GRANT SELECT ON system.parts</query>
+        <query>GRANT SELECT ON system.tables</query>
+        <query>GRANT SELECT ON system.backups</query>
         <query>GRANT S3 ON *.*</query>
       </grants>
     </pulserill_migrate>

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- ClickHouse 26.8 is required for traces. Use the new installer and allow at least 4 GB RAM. Old SQLite traces stay in the rollback copy and are not imported. The default is seven days.
+- SDK 1.1.1 preserves trace packets on timeout. Lists and details check completeness on read. Trace admission uses a per-app span rate.
+
 All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).

@@ -11,7 +11,7 @@
 #                                      ("upgrade" is the same command)
 #   ./pulserill.sh rollback            undo the last update: restore its backup
 #                                      with the previous image (new volume)
-#   ./pulserill.sh restore BACKUP [IMAGE]
+#   ./pulserill.sh restore BACKUP [IMAGE] [--clickhouse]
 #                                      restore a backup into a NEW volume and run
 #                                      it (default: the current image)
 #
@@ -34,13 +34,16 @@ read_env() { # read_env FILE
   local key
   { echo "services:"
     for key in PULSERILL_IMAGE PULSERILL_DATA_VOLUME PULSERILL_DOMAIN PULSERILL_STORAGE_STARTUP_TIMEOUT_S \
-      PULSERILL_ROLLBACK_IMAGE PULSERILL_ROLLBACK_BACKUP; do
+      PULSERILL_ROLLBACK_IMAGE PULSERILL_ROLLBACK_BACKUP COMPOSE_FILE PULSERILL_CLICKHOUSE_VOLUME; do
       printf '  %s: {image: "%s=${%s-}"}\n' "$key" "$key" "$key"
     done
-  } | docker compose --project-name pulserill-settings --env-file "$1" -f - config --images
+    echo '  managed: {image: "MANAGED=${HM_CLICKHOUSE_URL:+yes}"}'
+    echo '  snapshot: {image: "SNAPSHOT=${PULSERILL_CLICKHOUSE_BACKUP_S3:+yes}"}'
+  } | docker compose --project-name pulserill-settings --env-file "$1" -f - config --images 2>/dev/null
 }
 settings_text=""
-load_env() { settings_text="$(read_env .env)" || die "Docker Compose cannot read .env (see above)"; }
+config_file=.env
+load_env() { settings_text="$(read_env .env)" || die "Docker Compose cannot read .env"; }
 env_value() { sed -n "s/^$1=//p" <<<"$settings_text"; }
 # .env.previous: the configuration before the last change by this script. A
 # restore that does not become healthy puts it back.
@@ -57,14 +60,14 @@ set_env() {
          if (k in val) { if (!(k in done)) print k "=" val[k]; done[k] = 1; next }
          print }
        END { for (i = 1; i <= n; i++) if (!(key[i] in done)) { print key[i] "=" val[key[i]]; done[key[i]] = 1 } }' \
-    .env "$@" > "$tmp" || { rm -f "$tmp"; die "could not rewrite .env"; }
+    "$config_file" "$@" > "$tmp" || { rm -f "$tmp"; die "could not rewrite .env"; }
   new="$(read_env "$tmp")" || { rm -f "$tmp"; die "could not rewrite .env"; }
   while [ $# -gt 0 ]; do
     # Compose answers COMPOSE_PROJECT_NAME with the name of the project it runs as.
     [ "$1" = COMPOSE_PROJECT_NAME ] || grep -qxF -- "$1=$2" <<<"$new" || { rm -f "$tmp"; die "cannot write $1=$2 to .env in a form Compose reads back"; }
     shift 2
   done
-  mv "$tmp" .env
+  mv "$tmp" "$config_file" || exit 1
   settings_text="$new"
 }
 image() { env_value PULSERILL_IMAGE; }
@@ -154,18 +157,81 @@ backup_with() { # backup_with IMAGE -> prints the backup path on the host
 # or jq on the host: KEY is "backup" or, for a copy, "unverified".
 node_free_basename() { sed -n 's|.*"'"$1"'":"/backups/\([^"]*\)".*|\1|p' <<<"$2"; } # node_free_basename KEY LINE
 
+# Stage secrets and overrides with the image switch. Existing compose files
+# remain byte-for-byte unchanged, including an implicit user override.
+configure_clickhouse() (
+  config_file="$(mktemp "$PWD/.env.XXXXXX")" || exit 1
+  trap 'rm -f "$config_file"' EXIT
+  cat .env > "$config_file" || exit 1
+  files="$(env_value COMPOSE_FILE)"
+  if [ -z "$files" ]; then
+    files=compose.yaml
+    for override in compose.override.yaml compose.override.yml docker-compose.override.yaml docker-compose.override.yml; do
+      if [ -f "$override" ]; then files+=":$override"; break; fi
+    done
+  fi
+  override=clickhouse.yaml
+  if [ -n "$(env_value MANAGED)" ]; then
+    override=clickhouse-managed.yaml
+  else
+    [ -f clickhouse-config.xml ] && [ -f clickhouse-users.xml ] || die "missing ClickHouse configuration files"
+    if ! grep -Eq '^[[:space:]]*(export[[:space:]]+)?HM_CLICKHOUSE_(READ|WRITE|MIGRATE)_(PASSWORD|SHA256)[[:space:]]*[=:]' .env; then
+      printf '\n' >> "$config_file" || exit 1
+      for role in READ WRITE MIGRATE; do
+        password="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')" || exit 1
+        [[ "$password" =~ ^[a-f0-9]{64}$ ]] || exit 1
+        digest="$(printf %s "$password" | sha256sum | cut -d' ' -f1)" || exit 1
+        printf 'HM_CLICKHOUSE_%s_PASSWORD=%s\nHM_CLICKHOUSE_%s_SHA256=%s\n' \
+          "$role" "$password" "$role" "$digest" >> "$config_file" || exit 1
+      done
+    fi
+  fi
+  [ -f "$override" ] || die "missing $override"
+  IFS=: read -ra list <<<"$files"
+  files=""
+  for file in "${list[@]}"; do
+    case "$file" in clickhouse.yaml|clickhouse-managed.yaml) continue ;; esac
+    files+="${files:+:}$file"
+  done
+  set_env COMPOSE_FILE "$files:$override" "$@" || exit 1
+  docker compose --env-file "$config_file" config --quiet >/dev/null 2>&1 || die "invalid Compose or ClickHouse configuration"
+  mv "$config_file" .env || exit 1
+)
+
+# Use the image's HTTP client and the migration account. Never pass a
+# credential to Docker on the command line or print a query exception.
+clickhouse_snapshot() {
+  compose run --rm --no-deps -T pulserill node --input-type=module - "$1" "$2" < clickhouse-backup.mjs
+}
+snapshot_if_enabled() {
+  [ -n "$(env_value SNAPSHOT)" ] || return 0
+  clickhouse_snapshot backup "$1" || return 1
+  log "ClickHouse S3 backup: $1"
+}
+restore_clickhouse() {
+  [ -n "$with_clickhouse" ] || return 0
+  if [ -z "$(env_value MANAGED)" ]; then
+    local fresh="$target-clickhouse"
+    if docker volume inspect "$fresh" >/dev/null 2>&1; then return 1; fi
+    (set_env PULSERILL_CLICKHOUSE_VOLUME "$fresh") || return 1
+    compose up -d --wait --wait-timeout 180 clickhouse || return 1
+  fi
+  clickhouse_snapshot restore "$(basename "$src")"
+}
+
 cmd="${1:-}"
 # Compose prefers a variable exported in the shell over .env, so a leftover one
 # would make it run something other than what this script reads and writes in
-# .env. Only .env counts; a first install copies three of them into it.
+# .env. Only .env counts; a first install copies selected settings into it.
 declare -A shell=()
-for key in $(compgen -e PULSERILL_) HM_PRE_MIGRATION_SNAPSHOT COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PATH_SEPARATOR COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_DISABLE_ENV_FILE; do
-  case "$key" in PULSERILL_LOCKED|PULSERILL_NO_RESTART) continue ;; esac # set by this script for nested calls
+for key in $(compgen -e PULSERILL_) $(compgen -e HM_CLICKHOUSE_) HM_PRE_MIGRATION_SNAPSHOT COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PATH_SEPARATOR COMPOSE_PROFILES COMPOSE_ENV_FILES COMPOSE_DISABLE_ENV_FILE; do
+  case "$key" in PULSERILL_LOCKED|PULSERILL_NO_RESTART|PULSERILL_REVERT) continue ;; esac # set by this script for nested calls
   [ -z "${!key:-}" ] || shell[$key]="${!key}"
   unset "$key"
 done
 [ "$cmd" = install ] || [ -z "$cmd" ] || require_env
 if [ -f .env ] && [ -n "$cmd" ]; then
+  chmod 600 .env
   load_env
   for key in "${!shell[@]}"; do
     [ "${shell[$key]}" = "$(env_value "$key")" ] || log "ignoring $key from the shell; only .env counts"
@@ -204,12 +270,19 @@ case "$cmd" in
       (umask 077; cp .env.example .env)
       # A failed install must not leave the example as this host's settings.
       (set_env "${settings[@]}") || { rm -f .env; exit 1; }
+      if [ -n "${shell[HM_CLICKHOUSE_URL]:-}" ]; then
+        endpoint="${shell[HM_CLICKHOUSE_URL]}"
+        [[ "$endpoint" = https://* && "$endpoint" != *"'"* && ! "$endpoint" =~ [[:space:]] ]] || { rm -f .env; die "use an HTTPS URL with percent-encoded credentials"; }
+        printf "\nHM_CLICKHOUSE_URL='%s'\n" "$endpoint" >> .env || { rm -f .env; exit 1; }
+      fi
       load_env
       log "wrote .env for $domain"
     elif [ -n "$domain" ] && [ "$domain" != "$(env_value PULSERILL_DOMAIN)" ]; then
       die ".env already exists for $(env_value PULSERILL_DOMAIN); edit it or remove it to install for $domain"
     fi
     ensure_image "$(image)"
+    configure_clickhouse
+    load_env
     if bootstrapped; then
       log "the Owner already exists on volume $(volume); starting"
     else
@@ -219,7 +292,7 @@ case "$cmd" in
         || die "Owner bootstrap failed; nothing was started"
     fi
     log "starting PulseRill (image $(image), volume $(volume))"
-    wait_healthy 180 || { compose logs --tail 40 >&2 || true; die "PulseRill did not become healthy"; }
+    wait_healthy 180 || die "PulseRill did not become healthy"
     log "ready: https://$(env_value PULSERILL_DOMAIN) - sign in as the Owner and enroll MFA"
     [ "$(env_value PULSERILL_DOMAIN)" != localhost ] || log "localhost uses Caddy's local certificate authority, so the browser warns about the certificate"
     ;;
@@ -266,6 +339,7 @@ case "$cmd" in
         || die "the copy could not be verified and is NOT a backup: $BACKUPS/$copy. PulseRill was started again. If the check found damage, the live database probably has it too: keep your earlier backups"
     fi
     log "done: $BACKUPS/$(node_free_basename backup "$out")"
+    snapshot_if_enabled "$(node_free_basename backup "$out")" || die "ClickHouse backup failed. The verified SQLite backup remains available"
     [ -n "$healthy" ] || die "PulseRill is not healthy; see 'docker compose logs pulserill'"
     ;;
   update|upgrade)
@@ -277,20 +351,26 @@ case "$cmd" in
     # A new update replaces what ./pulserill.sh rollback would undo. Cleared
     # before stopping, so an interrupted update never leaves a rollback to an
     # older backup; restored if this update stops before switching.
-    prev_img="$(env_value PULSERILL_ROLLBACK_IMAGE)" prev_bk="$(env_value PULSERILL_ROLLBACK_BACKUP)"
-    unchanged() { set_env PULSERILL_ROLLBACK_IMAGE "$prev_img" PULSERILL_ROLLBACK_BACKUP "$prev_bk"; compose up -d; die "$1; nothing was changed"; }
+    remember_env
+    unchanged() { revert_env; compose up -d; die "$1. Original settings restored"; }
     set_env PULSERILL_ROLLBACK_IMAGE "" PULSERILL_ROLLBACK_BACKUP ""
-    compose stop pulserill
+    compose stop pulserill || unchanged "could not stop PulseRill"
     # The backup is taken by the release being replaced. Neither release's
     # backup migrates the database, so this is the exact pre-upgrade state.
     path="$(backup_with "$old")" || unchanged "pre-update backup failed"
     # The new release must be able to read and restore this backup.
     operator "$new" "$(volume)" verify "/backups/$(basename "$path")" >/dev/null \
       || unchanged "the new image cannot verify the backup"
-    remember_env
+    case ":$(env_value COMPOSE_FILE):" in
+      *:clickhouse.yaml:*|*:clickhouse-managed.yaml:*)
+        snapshot_if_enabled "$(basename "$path")" || unchanged "ClickHouse backup failed" ;;
+    esac
+    cp -p .env.previous .env.rollback || unchanged "could not save rollback settings"
     # One rewrite switches the image and records the rollback, so
     # ./pulserill.sh rollback also recovers an update interrupted after this.
-    set_env PULSERILL_ROLLBACK_IMAGE "$old" PULSERILL_ROLLBACK_BACKUP "$path" PULSERILL_IMAGE "$new"
+    configure_clickhouse PULSERILL_ROLLBACK_IMAGE "$old" PULSERILL_ROLLBACK_BACKUP "$path" PULSERILL_IMAGE "$new" \
+      || unchanged "could not prepare ClickHouse"
+    load_env
     # The backup above replaces the copy a schema upgrade would keep in the data
     # volume. Set for this start only, never in .env: any later start, also of
     # another image, makes the copy again.
@@ -298,13 +378,12 @@ case "$cmd" in
       log "updated to $new; pre-update backup: $path (undo with ./pulserill.sh rollback)"
       exit 0
     fi
-    log "the new release did not become healthy; recent logs:"
-    compose logs --tail 40 pulserill >&2 || true
+    log "the new release did not become healthy"
     log "rolling back: restoring $path with $old into a new volume"
     compose stop pulserill
     # If the restore fails, leave PulseRill stopped rather than restart the
     # release that just failed.
-    PULSERILL_NO_RESTART=1 "$SELF" restore "$path" "$old" \
+    PULSERILL_REVERT=1 PULSERILL_NO_RESTART=1 "$SELF" restore "$path" "$old" \
       || die "automatic rollback failed; PulseRill is stopped and .env still names $new. Retry with ./pulserill.sh rollback"
     die "update to $new failed and was rolled back to $old (backup $path)"
     ;;
@@ -318,12 +397,19 @@ case "$cmd" in
     # failed automatic rollback) if this rollback fails too.
     healthy_now || export PULSERILL_NO_RESTART=1
     log "rolling back to $img with the pre-update backup $(basename "$bk") (taken $(date -r "$bk" '+%Y-%m-%d %H:%M %Z')); data received since then stays only in volume $(volume), which is kept"
-    "$SELF" restore "$bk" "$img" || die "rollback failed (see above); retry with ./pulserill.sh rollback"
+    PULSERILL_REVERT=1 "$SELF" restore "$bk" "$img" || die "rollback failed (see above); retry with ./pulserill.sh rollback"
     log "rolled back to $img"
     ;;
   restore)
-    src="$restore_src"; img="${3:-$(image)}"
-    [ -n "$src" ] || die "usage: ./pulserill.sh restore BACKUP_DIR [IMAGE]"
+    src="$restore_src"; with_clickhouse=""
+    [ -n "$src" ] || die "usage: ./pulserill.sh restore BACKUP_DIR [IMAGE] [--clickhouse]"
+    shift 2
+    img="$(image)"
+    if [ "$#" -gt 0 ] && [ "$1" != --clickhouse ]; then img="$1"; shift; fi
+    if [ "$#" -eq 1 ] && [ "$1" = --clickhouse ]; then
+      [ -n "$(env_value SNAPSHOT)" ] || die "set PULSERILL_CLICKHOUSE_BACKUP_S3 first"
+      with_clickhouse=1
+    elif [ "$#" -gt 0 ]; then die "unexpected restore arguments"; fi
     case "$src" in "$BACKUPS"/*) ;; *) die "the backup must be inside $BACKUPS" ;; esac
     ensure_image "$img"
     prepare_backups "$img" # also makes a backup copied in by another user usable
@@ -345,12 +431,20 @@ case "$cmd" in
       die "restore failed; new volume $target left for inspection"
     fi
     remember_env
+    if [ -n "${PULSERILL_REVERT:-}" ] && [ -f .env.rollback ]; then
+      # A pre-ClickHouse release must be able to boot even if ClickHouse never started.
+      if [[ ":$(env_value COMPOSE_FILE):" = *:clickhouse.yaml:* ]] && ! grep -q 'clickhouse\.yaml' .env.rollback; then
+        compose rm -sf clickhouse || true # preserve the named volume
+      fi
+      config_file=.env.reverting
+      cp -p .env.rollback "$config_file"
+    fi
     # A restore is a new starting point: nothing is left for rollback to undo.
     set_env PULSERILL_DATA_VOLUME "$target" PULSERILL_IMAGE "$img" PULSERILL_ROLLBACK_IMAGE "" PULSERILL_ROLLBACK_BACKUP ""
-    if ! wait_healthy 180; then
+    if [ "$config_file" != .env ]; then mv "$config_file" .env; config_file=.env; fi
+    if ! restore_clickhouse || ! wait_healthy 180; then
       revert_env # back to the configuration before this restore, first
-      log "the restored installation did not become healthy; recent logs:"
-      compose logs --tail 40 pulserill >&2 || true
+      log "the restore failed or the restored installation did not become healthy"
       compose stop pulserill
       [ -z "${PULSERILL_NO_RESTART:-}" ] || die "restored volume $target did not become healthy; .env is back as it was and PulseRill is stopped ($target kept for inspection)"
       wait_healthy 180 || die "restored volume $target did not become healthy; .env is back to volume $(volume), but that did not become healthy either"

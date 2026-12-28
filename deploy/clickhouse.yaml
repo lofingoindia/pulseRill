@@ -8,6 +8,8 @@ services:
       clickhouse:
         condition: service_healthy
     environment:
+      PULSERILL_CLICKHOUSE_BACKUP_S3: ${PULSERILL_CLICKHOUSE_BACKUP_S3:-}
+      PULSERILL_CLICKHOUSE_BACKUP_BASE: ${PULSERILL_CLICKHOUSE_BACKUP_BASE:-}
       HM_CLICKHOUSE_URL: http://clickhouse:8123
       HM_CLICKHOUSE_DATABASE: pulserill
       HM_CLICKHOUSE_READ_USER: pulserill_read
@@ -50,3 +52,4 @@ networks:
 
 volumes:
   clickhouse-data:
+    name: ${PULSERILL_CLICKHOUSE_VOLUME:-${COMPOSE_PROJECT_NAME}_clickhouse-data}

@@ -2787,7 +2787,7 @@
                       "spans"
                     ],
                     "additionalProperties": false,
-                    "description": "Trace protocol v2 (OpenTelemetry span model). start, event time: epoch ms; durationMs: ms, at most 3600000. A packet has one version; v1 spans are not accepted in a v2 packet. Spans are checked one by one: a span that ends more than 5 minutes ago or more than HM_TRACE_CLOCK_SKEW_MS ahead, repeats a stored span id, exceeds the per-trace span limit, or makes a parent cycle or a chain deeper than HM_MAX_TRACE_DEPTH is dropped and counted in rejectedSpans/rejectReasons; the other spans are stored. Trace quotas are judged per trace: a new trace id past HM_MAX_TRACES_PER_MINUTE (trace_quota) or arriving while the app and environment's HM_MAX_SPANS_PER_SECOND x 10 window is full (span_quota) is dropped whole, and its later spans (later packets, later minutes) are dropped too for 5 minutes after its last refused one (a restart forgets them, and each app and environment remembers a bounded number); a trace with stored spans is not charged again and keeps its later spans up to twice the span window, past which its spans are dropped one by one. These drops are answered 200, never 429, so a packet is not replayed for them. Spans are checked parents first within a packet. Depth counts from the highest stored ancestor, so a trace keeps its first HM_MAX_TRACE_DEPTH levels in any arrival order: a span dropped for a cycle or depth stays dropped for the trace's lifetime with every span below it, and spans stored earlier below it, or past the limit once a late ancestor arrives, are deleted (counted in diagnostics, not in this ack)."
+                    "description": "Trace protocol v2 (OpenTelemetry span model). Times in epoch ms, maximum duration 3600000 ms. Up to 1000 spans per packet. Span end must fall within 5 minutes and HM_TRACE_CLOCK_SKEW_MS. A span quota uses the trace ID for sampling. Rejected spans are reported by reason. Depth, cycles, repeated span IDs and HM_MAX_SPANS are handled when reading detail."
                   }
                 ]
               }
@@ -2894,7 +2894,7 @@
                             "minimum": -9007199254740991,
                             "maximum": 9007199254740991
                           },
-                          "description": "Dropped v2 spans by reason: clock_skew, too_old, span_conflict, trace_span_limit, trace_cycle_or_depth, trace_quota, span_quota. Empty when nothing was dropped."
+                          "description": "Dropped spans by reason (clock_skew, too_old or span_quota). Empty when nothing was dropped."
                         }
                       },
                       "required": [
@@ -17776,7 +17776,7 @@
                           },
                           "partial": {
                             "type": "boolean",
-                            "description": "A retained span's parent is missing, or the collector cut spans from the trace for a parent cycle or HM_MAX_TRACE_DEPTH. Same as the detail's partial."
+                            "description": "No root span was seen. Detail also reports missing parents, cycles and truncation."
                           }
                         },
                         "required": [
@@ -17989,7 +17989,7 @@
       "post": {
         "operationId": "post_v1_traces",
         "summary": "OTLP/HTTP trace export",
-        "description": "OpenTelemetry OTLP/HTTP ExportTraceServiceRequest (opentelemetry-proto collector/trace/v1). Content-Type application/x-protobuf or application/json (OTLP JSON: lowerCamelCase keys, hex ids, integer enums); Content-Encoding gzip or identity. The response uses the request's Content-Type: 200 ExportTraceServiceResponse (empty on full success, partial_success with rejected_spans and error_message otherwise); every failure is a google.rpc.Status. Spans that cannot be stored (a malformed span, a resource the credential does not cover, a quota) are rejected one by one in partial_success; a trace past HM_MAX_TRACES_PER_MINUTE or a full HM_MAX_SPANS_PER_SECOND window is refused whole (trace_quota, span_quota), with its later spans, and never answered with a retryable status. When nothing could be stored and a retry can succeed (an ingest quota, storage), the request is refused with 429 or 503 and Retry-After.",
+        "description": "OpenTelemetry OTLP/HTTP ExportTraceServiceRequest (opentelemetry-proto collector/trace/v1). Content-Type application/x-protobuf or application/json (OTLP JSON: lowerCamelCase keys, hex ids, integer enums); Content-Encoding gzip or identity. The response uses the request's Content-Type: 200 ExportTraceServiceResponse (empty on full success, partial_success with rejected_spans and error_message otherwise); every failure is a google.rpc.Status. Spans that cannot be stored (a malformed span, a resource the credential does not cover, a quota) are rejected one by one in partial_success; span quotas are applied per trace. An unavailable or overloaded store returns 503 and Retry-After.",
         "security": [
           {
             "bearerAuth": []
@@ -19606,8 +19606,9 @@
                             },
                             "traceHours": {
                               "type": "integer",
-                              "minimum": 1,
-                              "maximum": 9007199254740991
+                              "minimum": 24,
+                              "maximum": 2160,
+                              "multipleOf": 24
                             },
                             "eventDays": {
                               "type": "integer",
@@ -19719,8 +19720,9 @@
                             },
                             "traceHours": {
                               "type": "integer",
-                              "minimum": 1,
-                              "maximum": 9007199254740991
+                              "minimum": 24,
+                              "maximum": 2160,
+                              "multipleOf": 24
                             },
                             "eventDays": {
                               "type": "integer",
@@ -20003,61 +20005,23 @@
                             "traces": {
                               "type": "object",
                               "properties": {
-                                "bytesPerApp": {
+                                "configuredDays": {
                                   "type": "integer",
                                   "minimum": -9007199254740991,
                                   "maximum": 9007199254740991
                                 },
-                                "allocation": {
+                                "spansPerSecond": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "disk": {
                                   "type": "string",
-                                  "const": "registered_apps"
-                                },
-                                "registeredApps": {
-                                  "type": "integer",
-                                  "minimum": -9007199254740991,
-                                  "maximum": 9007199254740991
-                                },
-                                "committedBytes": {
-                                  "type": "integer",
-                                  "minimum": -9007199254740991,
-                                  "maximum": 9007199254740991
-                                },
-                                "retainedBytes": {
-                                  "type": "integer",
-                                  "minimum": -9007199254740991,
-                                  "maximum": 9007199254740991
-                                },
-                                "retainedTraces": {
-                                  "type": "integer",
-                                  "minimum": -9007199254740991,
-                                  "maximum": 9007199254740991
-                                },
-                                "configuredHours": {
-                                  "type": "integer",
-                                  "minimum": -9007199254740991,
-                                  "maximum": 9007199254740991
-                                },
-                                "oldestRetainedAt": {
-                                  "type": [
-                                    "null",
-                                    "number"
-                                  ]
-                                },
-                                "effectiveHours": {
-                                  "type": "number"
-                                },
-                                "failedEffectiveHours": {
-                                  "type": "number"
-                                },
-                                "evictedTraces": {
-                                  "type": "integer",
-                                  "minimum": -9007199254740991,
-                                  "maximum": 9007199254740991
-                                },
-                                "lastEvictedAt": {
-                                  "type": [
-                                    "null",
-                                    "number"
+                                  "enum": [
+                                    "normal",
+                                    "low_disk",
+                                    "disk_full",
+                                    "unavailable"
                                   ]
                                 },
                                 "dropped": {
@@ -20071,13 +20035,13 @@
                                       "type": "integer",
                                       "minimum": -9007199254740991,
                                       "maximum": 9007199254740991,
-                                      "description": "Spans of this app and environment the collector dropped in the window, all services and reasons (trace quotas, span checks, depth cuts)."
+                                      "description": "Spans of this app and environment the collector dropped in the window, all services and reasons (span quotas and validation)."
                                     },
                                     "traces": {
                                       "type": "integer",
                                       "minimum": -9007199254740991,
                                       "maximum": 9007199254740991,
-                                      "description": "Whole traces refused in the window by HM_MAX_TRACES_PER_MINUTE or a full HM_MAX_SPANS_PER_SECOND window; their spans are counted in spans."
+                                      "description": "Whole traces refused in the window by the per-app span budget HTTP clients share; their spans are counted in spans."
                                     },
                                     "reasons": {
                                       "type": "object",
@@ -20101,7 +20065,7 @@
                                         ],
                                         "additionalProperties": false
                                       },
-                                      "description": "The window's drops by reason (trace_quota, span_quota, too_old, ...); traces is 0 for a reason that drops single spans."
+                                      "description": "The window's drops by reason (span_quota, too_old, ...); traces is 0 for a reason that drops single spans."
                                     },
                                     "hourly": {
                                       "type": "array",
@@ -20146,18 +20110,9 @@
                                 }
                               },
                               "required": [
-                                "bytesPerApp",
-                                "allocation",
-                                "registeredApps",
-                                "committedBytes",
-                                "retainedBytes",
-                                "retainedTraces",
-                                "configuredHours",
-                                "oldestRetainedAt",
-                                "effectiveHours",
-                                "failedEffectiveHours",
-                                "evictedTraces",
-                                "lastEvictedAt",
+                                "configuredDays",
+                                "spansPerSecond",
+                                "disk",
                                 "dropped"
                               ],
                               "additionalProperties": false
@@ -20645,8 +20600,9 @@
                       },
                       "traceHours": {
                         "type": "integer",
-                        "minimum": 1,
-                        "maximum": 9007199254740991
+                        "minimum": 24,
+                        "maximum": 2160,
+                        "multipleOf": 24
                       },
                       "eventDays": {
                         "type": "integer",
@@ -20766,8 +20722,9 @@
                             },
                             "traceHours": {
                               "type": "integer",
-                              "minimum": 1,
-                              "maximum": 9007199254740991
+                              "minimum": 24,
+                              "maximum": 2160,
+                              "multipleOf": 24
                             },
                             "eventDays": {
                               "type": "integer",
@@ -21258,61 +21215,23 @@
                         "traces": {
                           "type": "object",
                           "properties": {
-                            "bytesPerApp": {
+                            "configuredDays": {
                               "type": "integer",
                               "minimum": -9007199254740991,
                               "maximum": 9007199254740991
                             },
-                            "allocation": {
+                            "spansPerSecond": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "disk": {
                               "type": "string",
-                              "const": "registered_apps"
-                            },
-                            "registeredApps": {
-                              "type": "integer",
-                              "minimum": -9007199254740991,
-                              "maximum": 9007199254740991
-                            },
-                            "committedBytes": {
-                              "type": "integer",
-                              "minimum": -9007199254740991,
-                              "maximum": 9007199254740991
-                            },
-                            "retainedBytes": {
-                              "type": "integer",
-                              "minimum": -9007199254740991,
-                              "maximum": 9007199254740991
-                            },
-                            "retainedTraces": {
-                              "type": "integer",
-                              "minimum": -9007199254740991,
-                              "maximum": 9007199254740991
-                            },
-                            "configuredHours": {
-                              "type": "integer",
-                              "minimum": -9007199254740991,
-                              "maximum": 9007199254740991
-                            },
-                            "oldestRetainedAt": {
-                              "type": [
-                                "null",
-                                "number"
-                              ]
-                            },
-                            "effectiveHours": {
-                              "type": "number"
-                            },
-                            "failedEffectiveHours": {
-                              "type": "number"
-                            },
-                            "evictedTraces": {
-                              "type": "integer",
-                              "minimum": -9007199254740991,
-                              "maximum": 9007199254740991
-                            },
-                            "lastEvictedAt": {
-                              "type": [
-                                "null",
-                                "number"
+                              "enum": [
+                                "normal",
+                                "low_disk",
+                                "disk_full",
+                                "unavailable"
                               ]
                             },
                             "dropped": {
@@ -21326,13 +21245,13 @@
                                   "type": "integer",
                                   "minimum": -9007199254740991,
                                   "maximum": 9007199254740991,
-                                  "description": "Spans of this app and environment the collector dropped in the window, all services and reasons (trace quotas, span checks, depth cuts)."
+                                  "description": "Spans of this app and environment the collector dropped in the window, all services and reasons (span quotas and validation)."
                                 },
                                 "traces": {
                                   "type": "integer",
                                   "minimum": -9007199254740991,
                                   "maximum": 9007199254740991,
-                                  "description": "Whole traces refused in the window by HM_MAX_TRACES_PER_MINUTE or a full HM_MAX_SPANS_PER_SECOND window; their spans are counted in spans."
+                                  "description": "Whole traces refused in the window by the per-app span budget HTTP clients share; their spans are counted in spans."
                                 },
                                 "reasons": {
                                   "type": "object",
@@ -21356,7 +21275,7 @@
                                     ],
                                     "additionalProperties": false
                                   },
-                                  "description": "The window's drops by reason (trace_quota, span_quota, too_old, ...); traces is 0 for a reason that drops single spans."
+                                  "description": "The window's drops by reason (span_quota, too_old, ...); traces is 0 for a reason that drops single spans."
                                 },
                                 "hourly": {
                                   "type": "array",
@@ -21401,18 +21320,9 @@
                             }
                           },
                           "required": [
-                            "bytesPerApp",
-                            "allocation",
-                            "registeredApps",
-                            "committedBytes",
-                            "retainedBytes",
-                            "retainedTraces",
-                            "configuredHours",
-                            "oldestRetainedAt",
-                            "effectiveHours",
-                            "failedEffectiveHours",
-                            "evictedTraces",
-                            "lastEvictedAt",
+                            "configuredDays",
+                            "spansPerSecond",
+                            "disk",
                             "dropped"
                           ],
                           "additionalProperties": false
@@ -24918,8 +24828,9 @@
                                       },
                                       "traceHours": {
                                         "type": "integer",
-                                        "minimum": 1,
-                                        "maximum": 9007199254740991
+                                        "minimum": 24,
+                                        "maximum": 2160,
+                                        "multipleOf": 24
                                       },
                                       "eventDays": {
                                         "type": "integer",
@@ -26159,8 +26070,9 @@
                                   },
                                   "traceHours": {
                                     "type": "integer",
-                                    "minimum": 1,
-                                    "maximum": 9007199254740991
+                                    "minimum": 24,
+                                    "maximum": 2160,
+                                    "multipleOf": 24
                                   },
                                   "eventDays": {
                                     "type": "integer",

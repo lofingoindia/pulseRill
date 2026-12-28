@@ -1,6 +1,6 @@
 # PulseRill: self-hosted observability for Node.js and OpenTelemetry traces
 
-PulseRill is a small, open-source monitoring server that you run yourself. One container collects metrics, events and distributed traces from your services, keeps them in SQLite, and shows them in a web Console with health, incidents and alerts. There is no separate database, queue or agent to run.
+PulseRill is an open-source monitoring server for metrics, events and distributed traces. Its Console shows health, incidents and alerts. The installer starts PulseRill, ClickHouse and Caddy. SQLite holds control state. Read the [storage and sizing guide](docs/clickhouse.md) before upgrading.
 
 [Quick start](#quick-start) · [Node.js monitoring](docs/nodejs-monitoring.md) · [OpenTelemetry tracing](docs/opentelemetry-tracing.md) · [Self-hosting](deploy/README.md) · [All documentation](docs/README.md)
 
@@ -29,7 +29,7 @@ Look elsewhere if you need log search, OpenTelemetry metrics, or a cluster that 
 
 ## Quick start
 
-From nothing to a first trace on your own machine. You need Linux on amd64 with Docker Engine 25 or later and Compose, `git`, Node 24 with npm, an authenticator app, and ports 80 and 443 free.
+Use Linux amd64 with at least 4 GB RAM, Docker Engine 25 or later with Compose, Git, Node 24 with npm, an authenticator app, and ports 80 and 443 free.
 
 **1. Start PulseRill.** The first run builds the image, which takes a few minutes, then asks for a user name and password for the Owner:
 
@@ -50,7 +50,7 @@ No release is tagged yet, so this installs the current `main` branch. Once [Rele
 ```sh
 cd ~/pulseRill && npm ci --ignore-scripts && npm run build:sdk && npm pack ./sdk
 cd ~/hello-api && npm init -y
-npm install ~/pulseRill/pulserill-sdk-1.1.0.tgz
+npm install ~/pulseRill/pulserill-sdk-1.1.1.tgz
 ```
 
 **4. Save this as `~/hello-api/app.mjs`:**

@@ -238,7 +238,7 @@ test("a trace packet may be gzip-compressed: same receipt, bounded inflation, no
       plain = Buffer.from(JSON.stringify(packet)),
       gzip = gzipSync(plain);
     assert.deepEqual(await send(gzip, "gzip"), [200, false]);
-    assert.equal(f.store.one<{ n: number }>("SELECT COUNT(*) AS n FROM spans")!.n, packet.spans.length);
+    assert.equal(f.store.memoryTraces!.rows.length, packet.spans.length);
     // The same packet again, compressed or not, is a replay.
     assert.deepEqual(await send(gzipSync(plain, { level: 1 }), "GZIP"), [200, true]);
     assert.deepEqual(await send(plain), [200, true]);
@@ -480,7 +480,7 @@ test("#167: the per-source credential cap counts every credential that can send 
   }
 });
 
-test("#166: instance admission and HM_MAX_INSTANCES apply to OTLP resources", async () => {
+test("#166: OTLP resources do not use health instance slots", async () => {
   const f = fixture(env({ HM_MAX_INSTANCES: "2" }));
   const monitor = await createMonitor({ config: f.config, store: f.store, timers: false, logger: false });
   try {
@@ -501,19 +501,11 @@ test("#166: instance admission and HM_MAX_INSTANCES apply to OTLP resources", as
     };
     assert.equal((await send("pod-1")).statusCode, 200);
     assert.equal((await send("pod-2", "json")).statusCode, 200);
-    // A third instance: nothing of the request is stored and a retry can
-    // succeed once an instance ages out, so the request is refused as 429.
-    const third = await send("pod-3", "json");
-    assert.equal(third.statusCode, 429, third.body);
-    assert.match(third.json().message, /^instance_identity_limit: 1 of 1 spans rejected: instance_identity_limit 1 \(restaurant\/test\/api\)$/);
-    assert.ok(Number(third.headers["retry-after"]) >= 1);
-    assert.deepEqual(
-      f.store.all("SELECT instance,boot FROM instances ORDER BY instance"),
-      [
-        { instance: "pod-1", boot: "traces" },
-        { instance: "pod-2", boot: "traces" },
-      ],
-    );
+    const third = await send("pod-3","json");
+    assert.equal(third.statusCode,200,third.body);
+    assert.equal(third.json().partialSuccess,undefined);
+    assert.deepEqual(f.store.memoryTraces!.rows.map(row=>row.instance),["pod-1","pod-2","pod-3"]);
+    assert.deepEqual(f.store.all("SELECT instance,boot FROM instances"),[]);
     // Known instances keep sending.
     assert.equal((await send("pod-1")).statusCode, 200);
   } finally {
@@ -541,7 +533,7 @@ test("#160: a v2 packet's resource may repeat its identity but never contradict 
     assert.equal(send({ "service.namespace": "other" }), "resource_identity_mismatch");
     assert.equal(send({ "deployment.environment.name": "production" }), "resource_identity_mismatch");
     assert.equal(send({ "service.instance.id": "node-2" }), "resource_identity_mismatch");
-    assert.equal(f.store.one<{ count: number }>("SELECT COUNT(*) AS count FROM spans")!.count, 1);
+    assert.equal(f.store.memoryTraces!.rows.length, 1);
   } finally {
     f.destroy();
   }
@@ -571,11 +563,9 @@ test("#160/#168: OTLP identity comes from the resource; a stored resource never 
     );
     // An SDK default name with a source credential means that credential's service.
     assert.equal(await post(f.ingest.token, { "service.name": "unknown_service:node", "host.name": "web-1" }), "stored");
-    const resources = f.store
-      .all<{ service: string; instance: string; attributes: string }>(
-        "SELECT s.service,s.instance,r.attributes FROM spans s JOIN span_resources r ON r.id=s.resource ORDER BY s.service",
-      )
-      .map((row) => ({ ...row, attributes: JSON.parse(row.attributes) }));
+    const resources = f.store.memoryTraces!.rows.map(({service,instance,resource})=>({
+      service,instance,attributes:{...resource}
+    })).sort((a,b)=>a.service.localeCompare(b.service));
     assert.deepEqual(resources, [
       { service: "api", instance: "web-1", attributes: { "service.name": "api", "host.name": "web-1" } },
       {
@@ -619,8 +609,13 @@ test("per-trace caps hold across the services a services credential sends for", 
         "json",
       ),
     });
-    assert.equal(response.json().partialSuccess.errorMessage, "1 of 4 spans rejected: trace_span_limit 1");
-    assert.equal(f.store.one<{ count: number }>("SELECT COUNT(*) AS count FROM spans")!.count, 3);
+    assert.equal(response.statusCode,200);
+    assert.equal(response.json().partialSuccess,undefined);
+    assert.equal(f.store.memoryTraces!.rows.length,4);
+    const detail = await monitor.app.inject({url:"/v1/traces/"+trace+"?"+new URLSearchParams(f.scope),
+      headers:{authorization:"Bearer "+f.read.token}});
+    assert.equal(detail.json().data.spans.length,3);
+    assert.equal(detail.json().data.partial,true);
   } finally {
     await monitor.close();
     f.destroy();
@@ -687,8 +682,8 @@ test("a services credential cannot use up a source's instance budget: trace iden
       payload: heartbeat(f, "pod-real-3", Date.now()),
     });
     assert.equal(third.statusCode, 200, third.body);
-    // Trace instance cardinality stays bounded (#166): 8 admitted, 4 refused.
-    assert.match(flood.json().partialSuccess.errorMessage, /^4 of 12 spans rejected: instance_identity_limit 4/);
+    assert.equal(flood.json().partialSuccess,undefined);
+    assert.equal(f.store.memoryTraces!.rows.length,12);
   } finally {
     await monitor.close();
     f.destroy();
@@ -744,7 +739,8 @@ test("an OTLP flood of 12 instance ids from a services credential changes neithe
       otlpExport(star, Array.from({ length: 12 }, (_, i) => ({ instance: `evil-${i}` }))),
     );
     assert.equal(flood.statusCode, 200, flood.body);
-    assert.match(flood.json().partialSuccess.errorMessage, /^4 of 12 spans rejected: instance_identity_limit 4/);
+    assert.equal(flood.json().partialSuccess,undefined);
+    assert.equal(f.store.memoryTraces!.rows.length,12);
     const later = Date.now();
     // The definition is still estimated at the one real instance and its
     // entries are still stored; health lists only the real instance.
@@ -862,7 +858,8 @@ test("the trim to 8 boots spares the traces row and does not count the boot that
       f.store
         .all<{ boot: string }>("SELECT boot FROM instances WHERE instance='node' ORDER BY rowid")
         .map((row) => row.boot);
-    // The oldest row is the instance's trace activity.
+    // An upgraded database can still contain an old trace identity.
+    f.store.run("INSERT INTO instances VALUES(?,?,?,?,?,?)",f.scope.app,f.scope.environment,"api","node","traces",t0);
     f.store.ingestTraces({ ...v2Packet(f, "api", t0), instance: "node" }, f.credential, t0);
     boots.forEach((boot, i) => beat(boot, t0 + 1 + i));
     assert.deepEqual(rows(), ["traces", ...boots]);
@@ -890,14 +887,14 @@ test("distinct instance ids within the active window stay bounded, also when idl
       // A flood: 3 admitted, the rest refused.
       const flood = Array.from({ length: 20 }, (_, i) => send(`flood-${send.name}-${i}`, t0 + i));
       assert.deepEqual(flood.slice(0, 3), ["ok", "ok", "ok"]);
-      assert.deepEqual(new Set(flood.slice(3)), new Set(["instance_identity_limit"]));
+      assert.deepEqual(new Set(flood.slice(3)), new Set([send === beat ? "instance_identity_limit" : "ok"]));
     }
     // Six minutes later the flood is idle: three new ids fit, and the idle
     // ones cannot come back on top of them.
     const t1 = t0 + 360000;
     for (const send of [beat, trace]) {
       for (let i = 0; i < 3; i++) assert.equal(send(`next-${send.name}-${i}`, t1 + i), "ok");
-      for (let i = 0; i < 3; i++) assert.equal(send(`flood-${send.name}-${i}`, t1 + 10), "instance_identity_limit");
+      for (let i = 0; i < 3; i++) assert.equal(send(`flood-${send.name}-${i}`, t1 + 10), send === beat ? "instance_identity_limit" : "ok");
     }
     // A restart of an active identity takes no other slot.
     assert.equal(beat("next-beat-0", t1 + 20), "ok");
@@ -915,9 +912,8 @@ test("distinct instance ids within the active window stay bounded, also when idl
     const expected = Math.ceil((oldest + 300000 - now) / 1000);
     assert.ok(Math.abs(Number(refused.headers["retry-after"]) - expected) <= 1, `${refused.headers["retry-after"]} vs ${expected}`);
     const otlp = await postOtlp(monitor, f.ingest.token, otlpExport(f.ingest.token, [{ instance: "late" }]));
-    assert.equal(otlp.statusCode, 429, otlp.body);
-    assert.match(otlp.json().message, /^instance_identity_limit/);
-    assert.ok(Math.abs(Number(otlp.headers["retry-after"]) - expected) <= 1, `${otlp.headers["retry-after"]} vs ${expected}`);
+    assert.equal(otlp.statusCode,200,otlp.body);
+    assert.equal(otlp.json().partialSuccess,undefined);
   } finally {
     await monitor.close();
     f.destroy();

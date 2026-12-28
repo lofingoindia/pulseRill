@@ -11,8 +11,8 @@ export function gatewaySettings(store: Store, at = Date.now()) {
   }
   return {
     at, keys, sequence:store.sequence(),
-    blocked:false,
-    ratios:{} as Record<string,number>,
+    blocked:store.clickhouseStatus==="disk_full",
+    ratios:store.demand.ratios(store.config.maxSpansPerSecond,at),
     sources:store.services().map(service => ({
       service,
       enabled:store.sourcePolicy(service).policy.enabled,

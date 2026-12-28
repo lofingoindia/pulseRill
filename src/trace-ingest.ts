@@ -2,7 +2,7 @@ import type { Configuration } from "./config.js";
 import { ClickHouseError } from "./clickhouse.js";
 import type { Credential, OtlpTraces } from "./store.js";
 import type { GatewaySettings } from "./trace-settings.js";
-import { TraceQuota, traceToken } from "./trace-policy.js";
+import { TraceQuota, traceToken, keepTrace } from "./trace-policy.js";
 import { decodeExport } from "./otlp.js";
 import { OtlpDecodeError, type OtlpEncoding } from "./otlp-wire.js";
 import { defaultDiagnostics, mayIngest, MonitorError, type Registration, type Scope,
@@ -54,6 +54,12 @@ export class TraceGateway {
   private config: Configuration;
   private write: TraceWriter;
   private active = 0;
+  private overflow = new Map<string,number>();
+  takeOverflow() {
+    const counts = [...this.overflow].map(([app,rejectedSpans])=>({app,rejectedSpans,stored:0}));
+    this.overflow.clear();
+    return counts;
+  }
   private bytes = 0;
   constructor(config: Configuration, write: TraceWriter) {
     this.config = config;
@@ -142,13 +148,20 @@ export class TraceGateway {
       }
     }
     const limit = Math.floor(config.maxSpansPerSecond*10/config.gatewayCount);
-    const kept = this.quota.admit(scope.app,now,limit,counts,
-      Object.hasOwn(settings.ratios,scope.app) ? settings.ratios[scope.app] : 1);
+    const ratio = Object.hasOwn(settings.ratios,scope.app) ? settings.ratios[scope.app] : 1;
+    const kept = config.gatewayCount === 1
+      ? this.quota.admit(scope.app,now,limit,counts,ratio)
+      : new Set([...counts.keys()].filter(id=>keepTrace(id,ratio)));
     const rows = candidates.filter(row=>{
       if (kept.has(row.t)) return true;
       reject(row,"span_quota",1,Number(counts.delete(row.t)));
       return false;
     });
+    if (config.gatewayCount > 1 && !this.quota.reserve(scope.app,now,limit,rows.length)) {
+      this.overflow.set(scope.app,(this.overflow.get(scope.app)??0)+candidates.length);
+      if (rows.length > limit) throw new MonitorError(413,"span_window");
+      throw new MonitorError(429,"gateway_busy",undefined,10-Math.floor(now/1000)%10);
+    }
     const reasons = new Map<string,number>();
     for (const drop of drops.values()) reasons.set(drop.reason,(reasons.get(drop.reason)??0)+drop.spans);
     const rejectedSpans = decoded?.outcome.rejected ?? [...reasons.values()].reduce((a,b)=>a+b,0);
@@ -174,7 +187,11 @@ export class TraceGateway {
     if (this.settings.blocked) throw unavailable();
     const result = this.commit(input);
     this.receipts.delete(key);
-    this.receipts.set(key,{token,until:now+600000,result});
+    // Keep only the small replay response. Per-source counters can be much
+    // larger and are delivered just once, after the original insert succeeds.
+    const replay = result.then(r=>({...r,drops:[],stored:0}));
+    replay.catch(()=>{});
+    this.receipts.set(key,{token,until:now+600000,result:replay});
     if (this.receipts.size > 100000) this.receipts.delete(this.receipts.keys().next().value!);
     try { return await result; }
     catch (error) { this.receipts.delete(key); throw error; }

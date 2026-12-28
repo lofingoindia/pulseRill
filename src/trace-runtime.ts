@@ -40,10 +40,11 @@ export async function traceRuntime(store: Store) {
   };
   worker.on("error",fail).on("exit",fail);
   worker.on("message", (m) => {
+    if (m.overflow) return store.demand.observe(m.overflow,Date.now());
     const p = pending.get(m.id);
     if (!p) return;
     pending.delete(m.id);
-    if (m.error) p.reject(new MonitorError(m.error.status,m.error.code,undefined,m.error.status===503 ? 1 : undefined));
+    if (m.error) p.reject(new MonitorError(m.error.status,m.error.code,undefined,m.error.retryAfter ?? (m.error.status===503 ? 1 : undefined)));
     else {
       if (!m.result.duplicate) counters.push(m.result);
       p.resolve(m.result);

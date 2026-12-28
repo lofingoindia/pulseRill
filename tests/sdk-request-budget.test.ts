@@ -101,7 +101,7 @@ test("at the collector's request limit, span pressure stays under it and every s
     assert.equal(client.stats().pending, 0);
     assert.equal(client.stats().dropped, 0);
     assert.equal(
-      f.store.one<{ count: number }>("SELECT COUNT(*) AS count FROM spans")!.count,
+      f.store.memoryTraces!.rows.length,
       7000,
     );
   } finally {
@@ -324,7 +324,7 @@ test("with 1 KB spans at the collector's request limit, every span is stored", a
     assert.equal(client.stats().pending, 0);
     assert.equal(client.stats().dropped, 0);
     assert.equal(
-      f.store.one<{ count: number }>("SELECT COUNT(*) AS count FROM spans")!.count,
+      f.store.memoryTraces!.rows.length,
       6000,
     );
   } finally {
@@ -440,7 +440,7 @@ test("a trace packet a collector or proxy refuses as too large (413) is sent aga
     assert.deepEqual(events, []);
     assert.equal(client.stats().dropped, 0);
     assert.equal(
-      f.store.one<{ count: number }>("SELECT COUNT(*) AS count FROM spans")!.count,
+      f.store.memoryTraces!.rows.length,
       5000,
     );
     // One refusal, then only packets the collector takes.

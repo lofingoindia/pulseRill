@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { GatewayKeys, traceToken, TraceQuota, type GatewayKey } from "../src/trace-policy.js";
+import { keepTrace, TraceDemand, GatewayKeys, traceToken, TraceQuota, type GatewayKey } from "../src/trace-policy.js";
 import type { TracesPacket } from "../src/protocol.js";
 
 test("the token binds content, scope, every SDK identity field and layout", () => {
@@ -35,8 +35,28 @@ test("gateway expires settings and immediately applies revocations on refresh", 
 
 test("gateways sample the same trace ids regardless of arrival order", () => {
   const traces = Array.from({length:100},(_,i)=>[i.toString(16).padStart(32,"0"),3] as const);
-  const first = new TraceQuota().admit("a",1,1000,new Map(traces),0.35);
-  const second = new TraceQuota().admit("a",5,1000,new Map(traces.reverse()),0.35);
-  assert(first.size > 0 && first.size < traces.length);
+  const first = new TraceQuota().admit("a",1,60,new Map(traces),0.35);
+  const second = new TraceQuota().admit("a",5,60,new Map(traces.reverse()),0.35);
+  assert.equal(first.size,20);
   assert.deepEqual(first,second);
+});
+
+test("all gateway counters feed one bounded sampling ratio",()=>{
+  const demand = new TraceDemand();
+  demand.observe([{app:"a",stored:400,rejectedSpans:600}],10100);
+  demand.observe([{app:"a",stored:500,rejectedSpans:500}],10300);
+  demand.observe([{app:"a",stored:0,rejectedSpans:500,duplicate:true}],10400);
+  assert.equal(demand.ratios(100,20000).a,0.5);
+  assert.equal(demand.ratios(100,30000).a,undefined);
+});
+
+test("local saturation requests a retry without changing shared sampling",()=>{
+  const a = new TraceQuota(), b = new TraceQuota();
+  assert(a.reserve("app",1000,60,60));
+  const id = "1".repeat(32);
+  assert(keepTrace(id,1));
+  assert(!a.reserve("app",1001,60,1));
+  assert(b.reserve("app",1001,60,1));
+  assert(a.reserve("app",10001,60,1));
+  assert(keepTrace(id,1));
 });

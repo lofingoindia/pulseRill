@@ -812,7 +812,7 @@ test("a 1500-span trace sent in large v2 packets through the storage runtime is 
       });
       assert.equal(response.status, 200, await response.text());
       assert.equal(response.headers.get("x-monitor-span-limit"), "2000");
-      assert.equal(response.headers.get("x-monitor-trace-limit"), "6000");
+      assert.equal(response.headers.get("x-monitor-trace-limit"), "120000");
     }
     const detail = await fetch(
       `${endpoint}/v1/traces/${traceId}?${new URLSearchParams(f.scope)}`,

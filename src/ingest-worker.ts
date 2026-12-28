@@ -8,12 +8,15 @@ const port = parentPort!;
 const writer = clickHouse("write");
 const gateway = new TraceGateway(workerData, (rows, token) => writer.insert("spans",rows,token));
 port.on("message", async (message: { settings:GatewaySettings } | { id:number; input:TraceInput }) => {
-  if ("settings" in message) return gateway.refresh(message.settings);
+  if ("settings" in message) {
+    port.postMessage({overflow:gateway.takeOverflow()});
+    return gateway.refresh(message.settings);
+  }
   const {id,input} = message;
   try {
     port.postMessage({id,result:await gateway.send(input)});
   } catch (error) {
     const safe = error instanceof MonitorError ? error : new MonitorError(503,"clickhouse_unavailable");
-    port.postMessage({id,error:{status:safe.statusCode,code:safe.code}});
+    port.postMessage({id,error:{status:safe.statusCode,code:safe.code,retryAfter:safe.retryAfter}});
   }
 });

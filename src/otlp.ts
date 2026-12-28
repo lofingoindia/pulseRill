@@ -316,6 +316,7 @@ export async function registerOtlp(
         statusCode,
         code,
         detail,
+        error instanceof MonitorError ? error.retryAfter : undefined,
       );
       reply.code(failure.statusCode).headers(failure.headers).send(failure.body);
     });

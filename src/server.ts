@@ -1,3 +1,5 @@
+import { readMetrics } from "./trace-metrics.js";
+import { refreshTraceHealth } from "./trace-health.js";
 import { traceRuntime } from "./trace-runtime.js";
 import Fastify, {
   LogController,
@@ -445,13 +447,10 @@ export async function createMonitor(
   });
   app.setErrorHandler((error, _request, reply) => {
     const safe = error instanceof MonitorError ? error : null;
-    // Per-minute budgets reopen at the next minute; say when, as OTLP does,
-    // so a client retries then instead of guessing. Only a v1 trace packet is
-    // still refused with trace_quota; v2 and OTLP drop refused traces and
-    // answer 200 (#181).
+    // Rate limits reopen at the next minute.
     if (
       safe &&
-      ["rate_limit", "ingest_quota", "source_ingest_quota", "trace_quota"].includes(safe.code)
+      ["rate_limit", "ingest_quota", "source_ingest_quota"].includes(safe.code)
     )
       reply.header("Retry-After", String(otlpRetryAfter(safe.code)));
     if (safe?.retryAfter) reply.header("Retry-After", String(safe.retryAfter));
@@ -477,7 +476,7 @@ export async function createMonitor(
   });
   app.addHook("onSend", async (request, reply, payload) => {
     if (request.url.startsWith("/v1/ingest/") && [200, 413, 429].includes(reply.statusCode)) {
-      reply.header("X-Monitor-Trace-Limit", String(config.maxTracesPerMinute));
+      reply.header("X-Monitor-Trace-Limit", String(config.maxSpansPerSecond * 60));
       reply.header("X-Monitor-Span-Limit", String(config.maxSpans));
       // An SDK sends a metric newer than 1.0 only to a collector that says so.
       reply.header("X-Monitor-Unknown-Metrics", "dropped");
@@ -940,7 +939,7 @@ export async function createMonitor(
       return result(serviceView(service));
     },
   );
-  route("GET", "/v1/metrics", "read", { querystring: queryJson }, (request) => {
+  route("GET", "/v1/metrics", "read", { querystring: queryJson }, async (request) => {
     const q = query(request);
     q.limit = Number(
       (request.query as InputQuery).limit ?? config.maxQueryPoints,
@@ -951,28 +950,7 @@ export async function createMonitor(
       q.compare ? 2 * q.from - q.to : q.from,
       q.resolution,
     );
-    const timeline = () => {
-      while (true) {
-        try {
-          return store.metrics(q);
-        } catch (error) {
-          if (!(
-            error instanceof MonitorError &&
-            error.code === "query_series_too_large" &&
-            coarsen(q)
-          ))
-            throw error;
-        }
-      }
-    };
-    const answer =
-      q.aggregate === "route"
-        ? store.routeTotals(q)
-        : {
-            points: timeline(),
-            total: store.metricTotal(q),
-            ...(q.compare ? { comparison: store.metricComparison(q) } : {}),
-          };
+    const answer = await readMetrics(store,q,()=>coarsen(q));
     return result({
       resolution: q.resolution,
       from: q.from,
@@ -1641,6 +1619,21 @@ export async function createMonitor(
         }
       }
     };
+    let evaluating = false;
+    const evaluate = async () => {
+      if (evaluating) return;
+      evaluating = true;
+      try {
+        await refreshTraceHealth(store);
+        if (stopped) return;
+        sampleRuntime();
+        evaluateHealth(store);
+        lastEvaluated = performance.now();
+        publish("heartbeat");
+      } catch {
+        if (!stopped) app.log.warn({code:"health_evaluation_failed"});
+      } finally { evaluating = false; }
+    };
     timers.push(
       setInterval(
         () =>
@@ -1653,16 +1646,7 @@ export async function createMonitor(
       ),
     );
     timers.push(
-      setInterval(
-        () =>
-          guarded(() => {
-            sampleRuntime();
-            evaluateHealth(store);
-            lastEvaluated = performance.now();
-            publish("heartbeat");
-          }),
-        15000,
-      ),
+      setInterval(()=>void evaluate(),15000),
     );
     // Counted in ticks: after the clock is turned back, a deadline on it would
     // not come until the old time returned.

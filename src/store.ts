@@ -1,3 +1,4 @@
+import { TraceDemand } from "./trace-policy.js";
 import { MemoryTraces } from "./memory-traces.js";
 import type { TraceResult } from "./trace-ingest.js";
 import Database from "better-sqlite3";
@@ -447,8 +448,11 @@ export function storageUse(config: Configuration) {
 }
 export class Store {
   readonly memoryTraces?: MemoryTraces;
+  readonly demand = new TraceDemand();
+  clickhouseStatus: "normal"|"unavailable"|"low_disk"|"disk_full" = "normal";
   recordTraces(results: TraceResult[], now = Date.now()) {
     this.transaction(() => {
+      this.withTransaction(()=>this.demand.observe(results,now));
       for (const id of new Set(results.map(r=>r.credential)))
         this.run("UPDATE credentials SET last_used=? WHERE id=?", now, id);
       for (const result of results) for (const d of result.drops) {
@@ -3447,7 +3451,7 @@ export class Store {
   }
   /** The rollups a query selects, whatever their time and resolution. */
   private rollupFilter(query: Query) {
-    const where = ["app=?", "environment=?"];
+    const where = ["app=?", "environment=?", "instance<>''"];
     const params: Param[] = [query.app, query.environment];
     for (const key of ["service", "instance", "metric"] as const)
       if (query[key]) {

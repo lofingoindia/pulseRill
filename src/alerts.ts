@@ -193,7 +193,7 @@ function incidentMessage(alert: Pending, url?: string): Message {
 function storageMessage(pressure: string): Message {
   const words: Record<string, string> = {
     normal: "PulseRill can store data again.",
-    soft: "PulseRill is above its soft storage budget and refuses new traces.",
+    soft: "PulseRill is above its soft storage budget.",
     hard: "PulseRill has no storage left, by its hard budget or on the disk, and refuses all new data.",
   };
   return {
@@ -206,6 +206,23 @@ function storageMessage(pressure: string): Message {
       words[pressure] ??
         `PulseRill cannot write to its database (${escape(pressure)}).`,
     ],
+  };
+}
+
+function clickHouseMessage(state: Store["clickhouseStatus"]): Message {
+  const words = {
+    normal: "ClickHouse is available and has enough free space again.",
+    unavailable: "ClickHouse unavailable. PulseRill has paused incident transitions.",
+    low_disk: "ClickHouse has less than 25% free disk space.",
+    disk_full: "ClickHouse has less than 15% free disk space. Trace ingest is paused.",
+  };
+  return {
+    body: {
+      event: "clickhouse_storage",
+      status: state === "normal" ? "recovered" : state === "low_disk" ? "warning" : "unavailable",
+      reason: state,
+    },
+    lines: () => [words[state]],
   };
 }
 
@@ -319,10 +336,22 @@ export function startAlerts(store: Store) {
   };
   let pressureState = "normal",
     lastPressureAlert = 0;
+  let clickHouseState: Store["clickhouseStatus"] = "normal",
+    lastClickHouseAlert = 0;
   const run = async () => {
     if (running || stopped) return;
     running = true;
     try {
+      // A ClickHouse outage is one installation alert, never one incident
+      // per service. Retry failed deliveries and remind every 15 minutes.
+      const state = store.clickhouseStatus;
+      if (!paused() && (state !== "normal" || clickHouseState !== "normal") &&
+          Date.now() - lastClickHouseAlert >= 60000 &&
+          (state !== clickHouseState || Date.now() - lastClickHouseAlert >= 900000)) {
+        lastClickHouseAlert = Date.now();
+        if (await send(clickHouseMessage(state)) === "accepted") clickHouseState = state;
+        if (stopped) return;
+      }
       const storage = store.storage(),
         pressure = storage.failure ?? storage.pressure;
       // This path stays available even when SQLite cannot commit a durable service alert.

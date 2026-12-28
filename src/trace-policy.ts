@@ -31,8 +31,11 @@ export class GatewayKeys {
   }
 }
 
+function score(trace:string) {
+  return createHash("sha256").update(trace).digest().readUInt32BE() / 2 ** 32;
+}
 export function keepTrace(trace: string, fraction: number) {
-  return fraction >= 1 || createHash("sha256").update(trace).digest().readUInt32BE() < fraction * 2 ** 32;
+  return fraction >= 1 || score(trace) < fraction;
 }
 
 export class TraceQuota {
@@ -40,6 +43,16 @@ export class TraceQuota {
   release(app:string, now:number, count:number) {
     const window = this.windows.get(app);
     if (window?.at === Math.floor(now/10000)) window.count = Math.max(0,window.count-count);
+  }
+  // Only the shared fraction decides whether a trace is sampled. A saturated
+  // peer must ask for a retry instead of changing another peer's decision.
+  reserve(app:string,now:number,limit:number,size:number) {
+    const at = Math.floor(now/10000);
+    const current = this.windows.get(app);
+    const count = current?.at === at ? current.count : 0;
+    if (count+size > limit) return false;
+    this.windows.set(app,{at,count:count+size});
+    return true;
   }
   admit(app: string, now: number, limit: number, traces: Map<string, number>, ratio: number) {
     const at = Math.floor(now / 10000);
@@ -49,12 +62,38 @@ export class TraceQuota {
       this.windows.set(app, window);
     }
     const kept = new Set<string>();
-    for (const [id, size] of traces) {
-      if (keepTrace(id, ratio) && window.count + size <= limit) {
+    const ranked = [...traces].map(([id,size])=>({id,size,rank:score(id)}));
+    if (ranked.reduce((n,r)=>n+r.size,0)+window.count > limit)
+      ranked.sort((a,b)=>a.rank-b.rank || a.id.localeCompare(b.id));
+    for (const {id,size,rank} of ranked) {
+      if (rank < ratio && window.count + size <= limit) {
         window.count += size;
         kept.add(id);
       }
     }
     return kept;
+  }
+}
+
+// Aggregate ten-second reports from all gateways. Publish a single, stable
+// fraction for their next window, with a local burst ceiling on each gateway.
+export class TraceDemand {
+  private windows = new Map<string, {bucket:number; total:number}>();
+  observe(results:{app:string;stored:number;rejectedSpans:number;duplicate?:boolean}[],now:number) {
+    const bucket = Math.floor(now/10000);
+    for (const result of results) {
+      if (result.duplicate) continue;
+      const last = this.windows.get(result.app);
+      const total = last?.bucket === bucket ? last.total : 0;
+      this.windows.set(result.app,{bucket,total:total+result.stored+result.rejectedSpans});
+    }
+  }
+  ratios(limit:number,now:number):Record<string,number> {
+    const ratios:Record<string,number> = Object.create(null);
+    for (const [app,w] of this.windows) {
+      if (w.bucket < Math.floor(now/10000)-1) this.windows.delete(app);
+      else if (w.total > limit*10) ratios[app] = limit*10/w.total;
+    }
+    return ratios;
   }
 }

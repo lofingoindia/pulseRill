@@ -97,8 +97,12 @@ async function createHarness(
   });
   // The demo and browser fixtures also run outside node:test. Keep their
   // telemetry isolated from any ClickHouse installation on the host.
-  const traces = new MemoryTraces(config);
-  const openStore = () => Object.assign(new Store(config), { memoryTraces: traces });
+  let traces: MemoryTraces | undefined;
+  const openStore = () => {
+    const current = new Store(config);
+    traces = new MemoryTraces(config, current, traces);
+    return Object.assign(current, { memoryTraces: traces });
+  };
   let store = openStore();
   opened(store);
   migrateConsole(store);

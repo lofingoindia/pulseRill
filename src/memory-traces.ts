@@ -6,10 +6,12 @@ import type { TraceRow } from "./trace-row.js";
 
 // Used by node:test fixtures. Never used as a fallback after a failed insert.
 export class MemoryTraces {
-  readonly rows: TraceRow[] = [];
-  readonly tokens = new Set<string>();
+  readonly rows: TraceRow[];
+  readonly tokens: Set<string>;
   readonly gateway: TraceGateway;
-  constructor(config:Configuration, store:Store) {
+  constructor(config:Configuration, store:Store, previous?:MemoryTraces) {
+    this.rows = previous?.rows ?? [];
+    this.tokens = previous?.tokens ?? new Set<string>();
     this.gateway = new TraceGateway(config, (rows,token)=>this.insert(rows,token),
       async input => checkAdmission(store,input));
   }

@@ -204,9 +204,7 @@ CREATE INDEX series_active ON series(app,environment,service,last_seen);
     version: 15,
     sql: `
 CREATE TABLE trace_storage (app TEXT NOT NULL, environment TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0, traces INTEGER NOT NULL DEFAULT 0, evicted_traces INTEGER NOT NULL DEFAULT 0, last_evicted INTEGER, PRIMARY KEY(app,environment));
-DELETE FROM trace_gaps WHERE NOT EXISTS(SELECT 1 FROM trace_summaries s WHERE s.app=trace_gaps.app AND s.environment=trace_gaps.environment AND s.trace=trace_gaps.trace);
 ALTER TABLE trace_summaries ADD COLUMN marks INTEGER NOT NULL DEFAULT 0;
-UPDATE trace_summaries SET marks=cut.marks FROM (SELECT app,environment,trace,COUNT(*) AS marks FROM trace_gaps WHERE height=0 GROUP BY app,environment,trace) AS cut WHERE trace_summaries.app=cut.app AND trace_summaries.environment=cut.environment AND trace_summaries.trace=cut.trace;
 CREATE TABLE trace_refresh (app TEXT NOT NULL, environment TEXT NOT NULL, trace TEXT NOT NULL, PRIMARY KEY(app,environment,trace)) WITHOUT ROWID;
 `,
   },

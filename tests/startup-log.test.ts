@@ -30,6 +30,7 @@ test(
         env: {
           PATH: process.env.PATH,
           NODE_ENV: "test",
+          NODE_TEST_CONTEXT: process.env.NODE_TEST_CONTEXT,
           HM_PORT: String(port),
           HM_DATA_DIR: allocation.directory,
           HM_DISK_HEADROOM_MB: "0",

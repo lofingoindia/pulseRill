@@ -1546,7 +1546,7 @@ export const policySchema = z
     minuteDays: z.number().int().min(1),
     fiveMinuteDays: z.number().int().min(1),
     hourlyDays: z.number().int().min(1),
-    traceHours: z.number().int().min(1),
+    traceHours: z.number().int().min(24).max(2160).multipleOf(24),
     eventDays: z.number().int().min(1),
     incidentDays: z.number().int().min(1),
     sampleRate: z.number().min(0).max(1),

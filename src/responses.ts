@@ -64,18 +64,9 @@ const capacity = scopeSchema.extend({
     ),
   }),
   traces: z.object({
-    bytesPerApp: integer,
-    allocation: z.literal("registered_apps"),
-    registeredApps: integer,
-    committedBytes: integer,
-    retainedBytes: integer,
-    retainedTraces: integer,
-    configuredHours: integer,
-    oldestRetainedAt: nullable,
-    effectiveHours: number,
-    failedEffectiveHours: number,
-    evictedTraces: integer,
-    lastEvictedAt: nullable,
+    configuredDays: integer,
+    spansPerSecond: integer,
+    disk: z.enum(["normal", "low_disk", "disk_full", "unavailable"]),
     dropped: z
       .object({
         windowHours: z.literal(24),

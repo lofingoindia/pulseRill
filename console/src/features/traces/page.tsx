@@ -20,7 +20,6 @@ import {
 import {
   ArrowLeft,
   CircleAlert,
-  History,
   Filter,
   Route,
   Search,
@@ -49,7 +48,6 @@ import { queryWith } from "../../lib/navigation";
 import { filterLabel, filterValueLabel } from "../../lib/labels";
 import {
   durationPresets,
-  failedTraceHours,
   nextTraceCursor,
   parseTraceId,
   serviceSlots,
@@ -115,14 +113,7 @@ function TraceList({
     registry = useResource<Registry>("registrations"),
     capacity = useResource<Capacity>("capacity");
   const older = nextTraceCursor(traces.value?.nextCursor, traces.url);
-  // Size-based trace retention (#213): the oldest traces were removed to keep
-  // the app within its storage share, so less history than configured is kept.
   const kept = capacity.value?.data.traces;
-  const shortened =
-    kept && kept.evictedTraces > 0 && kept.effectiveHours < kept.configuredHours
-      ? kept
-      : undefined;
-  const failedHours = shortened && failedTraceHours(shortened);
   const labels =
     registry.value?.data.services.filter(
       (value) => !service || value.service === service,
@@ -190,7 +181,7 @@ function TraceList({
   const failedOnly = params.get("status") === "error";
   // The range of an older incident can start before the traces still kept.
   const keptHours =
-      (kept && failedOnly && failedTraceHours(kept)) || kept?.effectiveHours,
+      kept && kept.configuredDays * 24,
     expired =
       keptHours !== undefined &&
       Number(query.from) < (capacity.at ?? 0) - keptHours * 3600000;
@@ -257,19 +248,10 @@ function TraceList({
                   toastedRef={dropsToastedRef}
                 />
               )}
-              {shortened && (
-                <Tooltip
-                  content={`The oldest traces were removed to stay within this application's storage share: ${num(shortened.effectiveHours, " h")} of ${num(shortened.configuredHours, " h")} are kept.${failedHours === undefined ? "" : ` Failed traces go back ${num(failedHours, " h")}.`}`}
-                >
-                  <Link
-                    className="tag warning retention-tag"
-                    to={`/settings?${queryWith(params, { section: "capacity" })}`}
-                    aria-label={`Trace history shortened to ${num(shortened.effectiveHours, " hours")}; open capacity settings`}
-                  >
-                    <History size={12} aria-hidden="true" />
-                    {num(shortened.effectiveHours, " h")}
-                  </Link>
-                </Tooltip>
+              {kept && kept.disk !== "normal" && (
+                <Link className="tag warning retention-tag" to={"/settings?" + queryWith(params, { section: "capacity" })}>
+                  ClickHouse {kept.disk.replaceAll("_", " ")}
+                </Link>
               )}
               <span>
                 {rows.length} {rows.length === 1 ? "trace" : "traces"}

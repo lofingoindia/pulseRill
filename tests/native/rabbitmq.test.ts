@@ -92,7 +92,7 @@ test(
         });
         assert.equal(response.status, 200);
         const list = (await response.json()).data as { id: string }[];
-        const spans: ReturnType<typeof f.store.traces>["spans"] = [];
+        const spans: ReturnType<typeof import("../../src/trace-detail.js").memoryDetail>["spans"] = [];
         for (const item of list) {
           const detail = await fetch(
             `${endpoint}/v1/traces/${item.id}?${query}`,

@@ -57,10 +57,10 @@ export async function refreshTraceHealth(store: Store, now = Date.now()) {
       minutes.push(row);
     }
     snapshots.set(store, next);
-    if (store.clickhouseStatus === "unavailable") store.clickhouseStatus = "normal";
+    store.clickhouseUnavailable = false;
   } catch {
     if (store.clickhouseStatus !== "unavailable") store.warn({}, "clickhouse_unavailable");
-    store.clickhouseStatus = "unavailable";
+    store.clickhouseUnavailable = true;
   }
 }
 

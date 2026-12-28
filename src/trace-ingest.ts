@@ -135,7 +135,7 @@ export class TraceGateway {
         if (!resource) checkV1(source.service,item as Span,now,service=>this.sources.has(sourceKey({...scope,service})));
         else if (end > now+config.traceClockSkewMs) {reject(batch,"clock_skew"); continue;}
         else if (end < now-(decoded ? config.otlpMaxSpanAgeSeconds*1000 : 300000)) {reject(batch,"too_old"); continue;}
-        const days = [1,2,3,7,14,30,60,90].filter(d=>d<=source.days).at(-1) ?? 1;
+        const days = source.days;
         const row = traceRow(batch,item,resource,now,days,!!decoded,prepared);
         if (row.request_outcome) {
           if (names.size < 1000) names.add(row.operation);

@@ -192,19 +192,9 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
     maxSseClients,
     maxQueryDays: integer("HM_MAX_QUERY_DAYS", 180, 1, 365),
     maxQueryPoints: integer("HM_MAX_QUERY_POINTS", 1000, 10, 2000),
-    // New traces per app per minute (distinct trace ids, all environments).
-    maxTracesPerMinute: integer("HM_MAX_TRACES_PER_MINUTE", 6000, 1, 60000),
-    // Spans per trace, counted across all services of the trace.
+    // Maximum detail rows shown for a trace.
     maxSpans: integer("HM_MAX_SPANS", 2000, 1, 10000),
-    // Spans in one root-to-leaf chain (all services); a cycle guard. Ingest
-    // walks up to this many stored ancestors per span (about 2.5 us each),
-    // so a 1000-span packet that continues 1000 traces at the limit costs
-    // about 0.4 s at 128 and 0.8 s at 256, well inside the 5 s storage
-    // request deadline.
     maxTraceDepth: integer("HM_MAX_TRACE_DEPTH", 128, 1, 256),
-    // Stored spans per app and environment per second (protocol v2 and OTLP;
-    // v1 spans count as metric points), over 10-second windows; the minimum
-    // fits a full v2 packet.
     maxSpansPerSecond: integer("HM_MAX_SPANS_PER_SECOND", 2000, 100, 10000000),
     gatewayCount: integer("HM_GATEWAY_COUNT", 1, 1, 1024),
     gatewayTtlMs: integer("HM_GATEWAY_SETTINGS_TTL_S", 3600, 5, 86400) * 1000,
@@ -244,6 +234,11 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
 }
 export type Configuration = ReturnType<typeof configuration>;
 
+export const retentionClasses = [1, 2, 3, 7, 14, 30, 60, 90];
+export function retentionHours(hours: number, ceiling: number) {
+  return 24 * (retentionClasses.filter(days => days <= ceiling && days * 24 <= hours).at(-1) ?? 1);
+}
+
 export function defaultPolicy(config: Configuration) {
   const days = (value: number) =>
     Math.min(config.maxRetentionDays, Math.max(config.minRetentionDays, value));
@@ -251,7 +246,7 @@ export function defaultPolicy(config: Configuration) {
     minuteDays: days(7),
     fiveMinuteDays: days(30),
     hourlyDays: days(180),
-    traceHours: Math.min(168, config.maxRetentionDays * 24),
+    traceHours: retentionHours(168, config.maxRetentionDays),
     eventDays: days(14),
     incidentDays: days(180),
     sampleRate: config.maxSampleRate,

@@ -545,7 +545,7 @@ test("status codes follow OTLP/HTTP: Status bodies in the request encoding, retr
       /^400 of 400 spans rejected: span_quota 400 \(over HM_MAX_SPANS_PER_SECOND\)$/,
     );
     assert.equal(refused.headers["retry-after"], undefined);
-    c.f.store.clickhouseStatus = "disk_full";
+    c.f.store.diskStatus = "disk_full";
     const unavailable = await c.post(encode(valid(),"json"),"json");
     assert.equal(unavailable.statusCode,503);
     assert.ok(Number(unavailable.headers["retry-after"]) >= 1);

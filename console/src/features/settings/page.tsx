@@ -24,7 +24,6 @@ import {
   Empty,
 } from "../../components/ui";
 import { bytes, num, date } from "../../lib/metrics";
-import { failedTraceHours } from "../../lib/traces";
 import CustomMetrics from "./custom-metrics";
 import { useTheme, type ThemePreference } from "../../app/theme";
 import "../../styles/pages/settings.css";
@@ -86,8 +85,8 @@ const fields: Record<keyof Policy, Field> = {
   },
   traceHours: {
     label: "Traces",
-    unit: "hours",
-    hint: "Sampled spans and trace waterfalls.",
+    unit: "days",
+    hint: "Applies to new spans. Choose 1, 2, 3, 7, 14, 30, 60 or 90 days.",
   },
   eventDays: {
     label: "Events",
@@ -163,6 +162,7 @@ const unitLabel: Record<Unit, string> = {
 const percent = (value: number) => Number((value * 100).toFixed(4));
 function display(key: keyof Policy, value: number | boolean) {
   if (typeof value === "boolean") return value ? "On" : "Off";
+  if (key === "traceHours") value /= 24;
   const unit = fields[key].unit;
   if (unit === "percent") return num(percent(value), "%");
   if (unit === "checks")
@@ -200,8 +200,8 @@ function validate(policy: Policy, bounds: Record<string, number>) {
   )
     errors.hourlyDays =
       "Keep hourly rollups at least as long as 5-minute rollups.";
-  if (policy.traceHours > max * 24)
-    errors.traceHours = `Choose at most ${num(max * 24)} hours.`;
+  if (policy.traceHours > max * 24 || ![1,2,3,7,14,30,60,90].includes(policy.traceHours / 24))
+    errors.traceHours = `Choose a supported retention up to ${num(max)} days.`;
   if (bounds.maxSampleRate != null && policy.sampleRate > bounds.maxSampleRate)
     errors.sampleRate = `This installation allows at most ${num(percent(bounds.maxSampleRate))}%.`;
   if (
@@ -436,7 +436,7 @@ function PolicyDialog({
           ? raw === "on"
           : fields[key].unit === "percent"
             ? Number(raw) / 100
-            : Number(raw);
+            : Number(raw) * (key === "traceHours" ? 24 : 1);
       Object.assign(policy, { [key]: value });
     }
     const found = validate(policy, edit.bounds);
@@ -499,7 +499,7 @@ function PolicyDialog({
                       hint={hint(key, edit)}
                     />
                   );
-                const value = edit.policy[key] as number;
+                const value = (edit.policy[key] as number) / (key === "traceHours" ? 24 : 1);
                 return (
                   <div className="field" key={key}>
                     <label htmlFor={`policy-${key}`}>{field.label}</label>
@@ -605,9 +605,6 @@ function CapacityView({ data }: { data: Settings }) {
   const coverage = capacity.projection.estimatedCoverageFraction;
   const shortfall = coverage != null && coverage < 1;
   const traces = capacity.traces;
-  const tracesShortened =
-    traces.evictedTraces > 0 && traces.effectiveHours < traces.configuredHours;
-  const failedHours = failedTraceHours(traces);
   return (
     <>
       <div className="capacity-cards">
@@ -671,26 +668,10 @@ function CapacityView({ data }: { data: Settings }) {
             </small>
           </section>
         )}
-        <section
-          className={`capacity-card ${tracesShortened ? "attention" : ""}`}
-        >
-          <span>Trace history kept</span>
-          <strong className={tracesShortened ? "warning-text" : ""}>
-            {num(traces.effectiveHours, " h")}
-          </strong>
-          <Meter
-            label="Trace history kept"
-            value={Math.min(traces.effectiveHours, traces.configuredHours)}
-            max={traces.configuredHours}
-            coverage
-          />
-          <small>
-            of {num(traces.configuredHours, " h")}
-            {traces.evictedTraces > 0 &&
-              ` · ${num(traces.evictedTraces)} oldest removed for space`}
-            {failedHours !== undefined &&
-              ` · failed traces go back ${num(failedHours, " h")}`}
-          </small>
+        <section className="capacity-card">
+          <span>Trace retention</span>
+          <strong>{num(traces.configuredDays)} days</strong>
+          <small>{num(traces.spansPerSecond)} spans/s per app · ClickHouse {traces.disk.replaceAll("_", " ")}</small>
         </section>
         <section className="capacity-card">
           <span>Rows removed early for space</span>

@@ -382,16 +382,9 @@ export type Capacity = Scope & {
   };
   /** Size-based trace retention (#213). */
   traces: {
-    bytesPerApp: number;
-    committedBytes: number;
-    retainedTraces: number;
-    configuredHours: number;
-    oldestRetainedAt: number | null;
-    effectiveHours: number;
-    /** How far back failed traces are kept. Older collectors leave it out. */
-    failedEffectiveHours?: number;
-    evictedTraces: number;
-    lastEvictedAt: number | null;
+    configuredDays: number;
+    spansPerSecond: number;
+    disk: "normal" | "low_disk" | "disk_full" | "unavailable";
     /** Spans and traces the collector refused (#224). Older collectors leave it out. */
     dropped?: TraceDrops;
   };

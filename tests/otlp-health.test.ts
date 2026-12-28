@@ -527,19 +527,19 @@ simulated("the SQLite metric series ceiling cannot suppress requests from ClickH
 
 simulated("an unavailable trace store alone opens no incident and cannot resolve an existing one", s => {
   s.minutes(3, () => s.requests(10));
-  s.store.clickhouseStatus = "unavailable";
+  s.store.clickhouseUnavailable = true;
   s.minutes(6);
   assert.equal(s.state(), "Unknown clickhouse_unavailable");
   assert.deepEqual(s.incidents(), []);
-  s.store.clickhouseStatus = "normal";
+  s.store.clickhouseUnavailable = false;
   s.minutes(5, () => s.requests(20, 20));
   assert.deepEqual(s.events(), ["opened"]);
-  s.store.clickhouseStatus = "unavailable";
+  s.store.clickhouseUnavailable = true;
   s.minutes(10, s.beat);
   assert.equal(s.state(), "Unknown clickhouse_unavailable");
   assert.deepEqual(s.events(), ["opened"]);
   assert.equal(s.incidents()[0].resolved, null);
-  s.store.clickhouseStatus = "normal";
+  s.store.clickhouseUnavailable = false;
   s.minutes(2, s.beat);
   assert.deepEqual(s.events(), ["opened", "resolved"]);
 });

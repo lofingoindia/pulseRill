@@ -1,5 +1,6 @@
 import { Worker } from "node:worker_threads";
 import { clickHouse } from "./clickhouse.js";
+import { guardDisk } from "./trace-disk.js";
 import { migrate } from "./clickhouse-schema.js";
 import { MonitorError } from "./protocol.js";
 import type { Store } from "./store.js";
@@ -21,7 +22,20 @@ export async function traceRuntime(store: Store) {
       async close() {},
     };
   }
-  await migrate(clickHouse("migrate"));
+  const admin = clickHouse("migrate");
+  await migrate(admin);
+  let polling = false;
+  async function diskCheck() {
+    if (polling) return;
+    polling = true;
+    try {
+      const state = await guardDisk(admin);
+      if (state !== "normal" && state !== store.diskStatus) store.warn({ state }, "clickhouse_disk_pressure");
+      store.diskStatus = state;
+    } catch { store.warn({}, "clickhouse_disk_check_failed"); }
+    finally { polling = false; }
+  }
+  await diskCheck();
   const worker = new Worker(new URL(import.meta.url.endsWith(".ts") ? "./ingest-worker.ts" : "./ingest-worker.js",import.meta.url),
     {workerData:store.config});
   let id = 0, dead = false;
@@ -52,6 +66,7 @@ export async function traceRuntime(store: Store) {
   });
   const refresh = () => worker.postMessage({settings:gatewaySettings(store)});
   refresh();
+  const diskTimer = setInterval(diskCheck, 60000);
   const settingsTimer = setInterval(()=>{try {refresh();} catch {store.warn({},"gateway_refresh_failed");}},5000);
   const countersTimer = setInterval(()=>{try {flush();} catch {store.warn({},"gateway_counters_failed");}},10000);
   return {
@@ -64,6 +79,7 @@ export async function traceRuntime(store: Store) {
       });
     },
     async close() {
+      clearInterval(diskTimer);
       clearInterval(settingsTimer);
       clearInterval(countersTimer);
       fail();

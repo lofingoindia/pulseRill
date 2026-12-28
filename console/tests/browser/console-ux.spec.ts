@@ -572,10 +572,9 @@ test("ux: Overview shows each queue's backlog and age, and sampling states carry
   await page.goto(
     "/settings?app=restaurant&environment=production&section=capacity",
   );
-  // All of the trace history kept is good news, not a full disk.
-  const history = page.getByRole("meter", { name: "Trace history kept" });
-  await expect(history).toHaveAttribute("aria-valuetext", "100%");
-  await expect(history).not.toHaveClass(/down/);
+  const history = page.locator(".capacity-card").filter({hasText: "Trace retention"});
+  await expect(history).toContainText("7 days");
+  await expect(history).toContainText("ClickHouse normal");
   await page.getByText("Ingestion limits per minute").click();
   await expect(page.getByText("Whole collector")).toBeVisible();
 });

@@ -341,21 +341,19 @@ test("a three-service HTTP chain is complete in the collector at ratio 1.0 and n
         assert.equal(client.stats().traceBudgetDropped, 0);
         assert.equal(client.stats().pending, 0);
       }
-      const rows = f.store.db
-        .prepare(
-          `SELECT trace, COUNT(*) AS spans, SUM(parent IS NULL) AS roots,
-                  COUNT(DISTINCT service) AS services,
-                  SUM(parent IS NOT NULL AND parent NOT IN
-                      (SELECT id FROM spans AS p WHERE p.app = s.app AND p.environment = s.environment AND p.trace = s.trace)) AS orphans
-             FROM spans AS s WHERE app = ? AND environment = 'integration' GROUP BY trace`,
-        )
-        .all(app) as {
-        trace: string;
-        spans: number;
-        roots: number;
-        services: number;
-        orphans: number;
-      }[];
+      const all = f.store.memoryTraces.rows;
+      const grouped = new Map<string, typeof all>();
+      for (const row of all) {
+        if (row.app !== app || row.environment !== "integration") continue;
+        if (!grouped.has(row.t)) grouped.set(row.t, []);
+        grouped.get(row.t)!.push(row);
+      }
+      const rows = [...grouped].map(([trace, spans]) => ({
+        trace, spans: spans.length,
+        roots: spans.filter(s => s.p === "0000000000000000").length,
+        services: new Set(spans.map(s => s.service)).size,
+        orphans: spans.filter(s => s.p !== "0000000000000000" && !spans.some(p => p.s === s.p)).length,
+      }));
       const partial = rows.filter(
         (row) =>
           row.spans !== 5 || row.roots !== 1 || row.services !== 3 || row.orphans !== 0,

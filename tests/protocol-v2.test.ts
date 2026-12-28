@@ -739,7 +739,7 @@ test("limit defaults are raised, old values and env names still work", () => {
   const env = { HM_DATA_DIR: "/tmp/unused" };
   const defaults = configuration(env);
   assert.equal(defaults.maxSpans, 2000);
-  assert.equal(defaults.maxTracesPerMinute, 6000);
+  assert.equal(defaults.maxSpansPerSecond, 2000);
   assert.equal(defaults.traceBodyBytes, 1048576);
   assert.equal(defaults.bodyBytes, 262144);
   const old = configuration({
@@ -748,17 +748,9 @@ test("limit defaults are raised, old values and env names still work", () => {
     HM_MAX_TRACES_PER_MINUTE: "60",
   });
   assert.equal(old.maxSpans, 64);
-  assert.equal(old.maxTracesPerMinute, 60);
+  assert.equal(old.maxSpansPerSecond, defaults.maxSpansPerSecond);
   assert.equal(configuration({ ...env, HM_MAX_SPANS: "10000" }).maxSpans, 10000);
-  assert.equal(
-    configuration({ ...env, HM_MAX_TRACES_PER_MINUTE: "60000" })
-      .maxTracesPerMinute,
-    60000,
-  );
   assert.throws(() => configuration({ ...env, HM_MAX_SPANS: "10001" }));
-  assert.throws(() =>
-    configuration({ ...env, HM_MAX_TRACES_PER_MINUTE: "60001" }),
-  );
   assert.throws(() =>
     configuration({ ...env, HM_MAX_TRACE_BODY_BYTES: String(4194305) }),
   );

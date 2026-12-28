@@ -1,0 +1,94 @@
+import { ExpectedError } from "./expected-error.js";
+
+type Params = Record<string, string | number>;
+export type Access = "read" | "write" | "migrate";
+export class ClickHouseError extends Error {
+  readonly invalid: boolean;
+  constructor(invalid = false) {
+    super(invalid ? "invalid_row" : "clickhouse_unavailable");
+    this.invalid = invalid;
+  }
+}
+
+// HTTP parameters use ClickHouse's Escaped format before percent encoding.
+function escaped(value: string | number) {
+  return String(value).replaceAll("\\", "\\\\").replaceAll("\t", "\\t")
+    .replaceAll("\n", "\\n").replaceAll("\r", "\\r").replaceAll("\0", "\\0");
+}
+
+export function clickHouse(access: Access, env = process.env, timeoutMs = access === "migrate" ? 120000 : 4000) {
+  const raw = env.HM_CLICKHOUSE_URL;
+  if (!raw) throw new ExpectedError("ClickHouse is required. Download the new pulserill.sh and run update first (HM_CLICKHOUSE_URL missing).");
+  let endpoint: URL, username: string, password: string;
+  try {
+    endpoint = new URL(raw);
+    const local = ["localhost", "127.0.0.1", "[::1]", "clickhouse"].includes(endpoint.hostname);
+    if (endpoint.search || endpoint.hash || !(endpoint.protocol === "https:" || (local && endpoint.protocol === "http:"))) throw Error();
+    const prefix = "HM_CLICKHOUSE_" + access.toUpperCase();
+    username = env[prefix + "_USER"] || decodeURIComponent(endpoint.username) || "default";
+    password = env[prefix + "_PASSWORD"] || decodeURIComponent(endpoint.password);
+    endpoint.username = endpoint.password = "";
+  } catch {
+    throw new ExpectedError("Invalid HM_CLICKHOUSE_URL. Remote connections require HTTPS.");
+  }
+  const database = env.HM_CLICKHOUSE_DATABASE || "pulserill";
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(database)) throw new ExpectedError("Invalid HM_CLICKHOUSE_DATABASE");
+  const authorization = "Basic " + Buffer.from(username + ":" + password).toString("base64");
+  async function send(sql: string, params: Params, settings: Params, body?: string) {
+    const url = new URL(endpoint);
+    url.searchParams.set("database", database);
+    url.searchParams.set("wait_end_of_query", "1");
+    for (const [name, value] of Object.entries(settings)) url.searchParams.set(name, String(value));
+    for (const [name, value] of Object.entries(params)) url.searchParams.set("param_" + name, escaped(value));
+    if (body !== undefined) url.searchParams.set("query", sql);
+    try {
+      const response = await fetch(url, {
+        method: "POST", redirect: "error", signal: AbortSignal.timeout(timeoutMs),
+        headers: { authorization }, body: body ?? sql,
+      });
+      const code = Number(response.headers.get("X-ClickHouse-Exception-Code"));
+      if (response.status !== 200 || code) {
+        await response.body?.cancel().catch(() => {});
+        // Never expose the response text, URL, credentials or the offending row.
+        throw new ClickHouseError(body !== undefined && code > 0 &&
+          ![159, 202, 203, 209, 241, 242, 252, 285, 319, 429, 439, 999].includes(code) &&
+          (response.status === 400 || [6, 7, 26, 27, 32, 33, 38, 41, 53, 69, 72, 117, 131, 321, 368, 467].includes(code)));
+      }
+      return await response.text();
+    } catch (error) {
+      throw error instanceof ClickHouseError ? error : new ClickHouseError();
+    }
+  }
+  return {
+    async query<T>(sql: string, params: Params = {}): Promise<T[]> {
+      const result = await send(sql + " FORMAT JSONEachRow", params, {
+        max_execution_time: access === "migrate" ? 110 : 3,
+        max_memory_usage: access === "migrate" ? 4294967296 : 536870912,
+        max_rows_to_read: access === "migrate" ? 10000000000 : 300000000,
+        max_result_rows: 100000, max_result_bytes: 67108864,
+        result_overflow_mode: "throw", read_overflow_mode: "throw",
+        output_format_json_quote_64bit_integers: 0, use_query_cache: 0,
+      });
+      try {
+        return result.trim() ? result.trimEnd().split("\n").map(line => JSON.parse(line) as T) : [];
+      } catch { throw new ClickHouseError(); }
+    },
+    async command(sql: string, params: Params = {}) {
+      const result = await send(sql, params, {});
+      if (result.trim()) throw new ClickHouseError();
+    },
+    async insert(table: "spans", rows: object[], token: string) {
+      const columns = Object.keys(rows[0] ?? {});
+      if (!columns.length || columns.some(key => !/^[a-z_][a-z0-9_]*$/.test(key)) || !/^[a-f0-9]{64}$/.test(token))
+        throw new ClickHouseError(true);
+      const result = await send("INSERT INTO " + table + " (" + columns.join(",") + ") FORMAT JSONEachRow", {}, {
+        async_insert: 1, wait_for_async_insert: 1, async_insert_deduplicate: 1,
+        insert_deduplicate: 1, insert_deduplication_token: token,
+        input_format_skip_unknown_fields: 0, date_time_input_format: "best_effort",
+      }, rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+      // Even HTTP 200 can carry an exception after the headers were sent.
+      if (result.trim()) throw new ClickHouseError();
+    },
+  };
+}
+export type ClickHouse = ReturnType<typeof clickHouse>;

@@ -1,4 +1,5 @@
 # PulseRill behind Caddy. See deploy/README.md for first start and operations.
+# COMPOSE_FILE in .env adds clickhouse.yaml or clickhouse-managed.yaml.
 name: pulserill
 
 # Docker's default log driver keeps container logs without a limit, on the same

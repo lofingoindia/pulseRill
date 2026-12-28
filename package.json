@@ -16,6 +16,7 @@
     "test:rabbitmq": "npm run build && PULSERILL_MESSAGING_TEST_ENGINE=rabbitmq bash scripts/run-qualification.sh qualify-messaging-adapters.mjs 1200 messaging-adapters-rabbitmq",
     "test:bullmq": "npm run build && PULSERILL_MESSAGING_TEST_ENGINE=bullmq bash scripts/run-qualification.sh qualify-messaging-adapters.mjs 1200 messaging-adapters-bullmq",
     "operator": "node --env-file-if-exists=.env --import tsx src/operator.ts",
+    "bench:traces": "bash scripts/run-qualification.sh bench-traces.ts 14400 bench-traces",
     "benchmark": "bash scripts/run-qualification.sh benchmark.ts 1200 benchmark",
     "measure:storage": "bash scripts/run-qualification.sh measure-storage.ts 1200 measure-storage",
     "measure:otlp": "bash scripts/run-qualification.sh measure-otlp.mjs 900 measure-otlp",

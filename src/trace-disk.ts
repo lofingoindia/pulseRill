@@ -25,7 +25,7 @@ export async function guardDisk(db: DiskClient, now = Date.now()) {
           AND table IN ('spans','trace_index','service_minute')
           AND day != '' AND day < {today:String}
         ORDER BY day, name, part`, { today });
-      const oldest = parts.find(part => part.name === "spans" || part.name === "trace_index")?.day ?? parts[0]?.day;
+      const oldest = parts[0]?.day;
       for (const table of tables) {
         for (const row of parts) {
           if (row.name !== table || !/^\d{4}-\d{2}-\d{2}$/.test(row.day) || row.day >= today ||

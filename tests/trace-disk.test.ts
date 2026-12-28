@@ -36,3 +36,20 @@ test("a failed cleanup remains blocked and an unavailable probe cannot invent fr
   assert.equal(await guardDisk(db, Date.UTC(2026,1,1)), "disk_full");
   await assert.rejects(guardDisk({...db, async query() { return []; }}), /disk_measurement_failed/);
 });
+
+test("an older aggregate-only day goes before newer span partitions", async () => {
+  const removed: string[] = [];
+  const db = {
+    async query<T>(sql: string) {
+      return (sql.includes("system.disks") ? [{ ratio: .12 }] : [
+        {name: "service_minute", day: "2026-12-10", part: "old"},
+        {name: "spans", day: "2026-12-23", part: "new"},
+      ]) as T[];
+    },
+    async command(_sql: string, params?: Record<string, string | number>) {
+      removed.push(String(params?.part));
+    },
+  };
+  assert.equal(await guardDisk(db, Date.UTC(2026,11,28)), "disk_full");
+  assert.deepEqual(removed, ["old"]);
+});

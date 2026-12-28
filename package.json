@@ -20,6 +20,8 @@
     "benchmark": "bash scripts/run-qualification.sh benchmark.ts 1200 benchmark",
     "measure:storage": "bash scripts/run-qualification.sh measure-storage.ts 1200 measure-storage",
     "measure:otlp": "bash scripts/run-qualification.sh measure-otlp.mjs 900 measure-otlp",
+    "qualify:clickhouse-retention": "bash scripts/run-qualification.sh qualify-clickhouse-retention.mjs 1800 clickhouse-retention",
+    "qualify:clickhouse-cold": "bash scripts/run-qualification.sh qualify-clickhouse-cold.mjs 1800 clickhouse-cold",
     "qualify:clickhouse-services": "bash scripts/run-qualification.sh qualify-clickhouse-services.mjs 7200 clickhouse-services",
     "qualify:clickhouse-scale": "bash scripts/run-qualification.sh qualify-clickhouse-scale.mjs 115200 clickhouse-scale",
     "qualify:clickhouse-upgrade": "bash scripts/run-qualification.sh qualify-clickhouse-upgrade.mjs 3600 clickhouse-upgrade",

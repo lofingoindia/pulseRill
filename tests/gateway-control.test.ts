@@ -5,6 +5,8 @@ import { gzipSync } from "node:zlib";
 import Fastify from "fastify";
 import { createGatewayServer, gatewayControl } from "../src/gateway-server.js";
 import { registerGatewayControl, type GatewayCounters } from "../src/gateway-control.js";
+import { Store } from "../src/store.js";
+import { samplingRatio } from "../src/trace-policy.js";
 import { gatewaySettings } from "../src/trace-settings.js";
 import { fixture, metricBatch } from "./fixture.js";
 import { otlpRequest, otlpSpan } from "./otlp-encode.js";
@@ -107,4 +109,25 @@ test("isolated ingest serves both trace formats, expires diagnostic sampling and
   assert.equal(expired.statusCode, 503);
   assert.equal(expired.headers["retry-after"], "1");
   assert.equal((await app.inject("/readyz")).statusCode, 503);
+});
+
+test("an overloaded sampling interval survives control restart without changing the retry decision", () => {
+  const f = fixture({ HM_MAX_SPANS_PER_SECOND: "100" });
+  const now = Math.floor(Date.now()/10000)*10000;
+  try {
+    const report = { app:f.scope.app, stored:1000, rejectedSpans:1000 };
+    f.store.demand.observe([report],now);
+    const first = gatewaySettings(f.store,now);
+    assert.equal(samplingRatio(first.ratios,report.app,now+20000),.5);
+    f.store.demand.observe([report],now+5000);
+    const second = gatewaySettings(f.store,now+5000);
+    assert.equal(samplingRatio(second.ratios,report.app,now+20000),.5);
+    f.store.close();
+    const restored = new Store(f.config);
+    try {
+      const latest = gatewaySettings(restored,now+70000);
+      assert.equal(samplingRatio(latest.ratios,report.app,now+20000),.5);
+      assert.equal(samplingRatio(latest.ratios,report.app,now+70000),1);
+    } finally { restored.close(); }
+  } finally { f.destroy(); }
 });

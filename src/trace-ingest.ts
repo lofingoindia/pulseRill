@@ -2,7 +2,7 @@ import type { Configuration } from "./config.js";
 import { ClickHouseError } from "./clickhouse.js";
 import type { Credential, OtlpTraces } from "./store.js";
 import type { GatewaySettings } from "./trace-settings.js";
-import { TraceQuota, traceToken, keepTrace } from "./trace-policy.js";
+import { TraceQuota, traceToken, keepTrace, samplingRatio } from "./trace-policy.js";
 import { decodeExport } from "./otlp.js";
 import { OtlpDecodeError, type OtlpEncoding } from "./otlp-wire.js";
 import { defaultDiagnostics, mayIngest, MonitorError, type Registration, type Scope,
@@ -81,15 +81,15 @@ export class TraceGateway {
     if (!source.enabled) throw new MonitorError(403,"source_disabled");
     return source;
   }
-  private token({body,credential,packet}: Pick<TraceInput,"body"|"credential"|"packet">) {
+  private token({body,credential,packet,encoding}: Pick<TraceInput,"body"|"credential"|"packet"|"encoding">) {
     const {scopes,service,services} = credential.spec;
-    return traceToken(body, scopes[0], packet, this.version, service ?? (Array.isArray(services) ? [...services].sort() : services));
+    return traceToken(body, scopes[0], packet, this.version, service ?? (Array.isArray(services) ? [...services].sort() : services),encoding);
   }
   prepare({body,packet,encoding,credential,now}:TraceInput) {
     const {config, settings} = this;
     if (!settings || settings.blocked || now >= settings.at + config.gatewayTtlMs) throw unavailable();
     const scope = credential.spec.scopes[0];
-    const token = this.token({body,credential,packet});
+    const token = this.token({body,credential,packet,encoding});
     let decoded: ReturnType<typeof decodeExport> | undefined;
     if (packet) {
       this.authorize(packet,credential);
@@ -104,6 +104,9 @@ export class TraceGateway {
         throw error;
       }
     }
+    let sent = packet?.end ?? 0;
+    if (decoded) for (const group of decoded.packets)
+      for (const item of group.spans) sent = Math.max(sent, item.start + item.durationMs);
     const candidates: TraceRow[] = [];
     const counts = new Map<string,number>();
     let bytes = 0;
@@ -150,7 +153,7 @@ export class TraceGateway {
       }
     }
     const limit = Math.floor(settings.maxSpansPerSecond*10/settings.gatewayCount);
-    const ratio = Object.hasOwn(settings.ratios,scope.app) ? settings.ratios[scope.app] : 1;
+    const ratio = samplingRatio(settings.ratios,scope.app,sent);
     const kept = settings.gatewayCount === 1
       ? this.quota.admit(scope.app,now,limit,counts,ratio)
       : new Set([...counts.keys()].filter(id=>keepTrace(id,ratio)));

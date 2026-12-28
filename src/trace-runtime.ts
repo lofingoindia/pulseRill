@@ -66,7 +66,14 @@ export async function traceRuntime(store: Store) {
     for (const p of pending.values()) p.reject(unavailable());
     pending.clear();
   };
-  worker.on("error",fail).on("exit",fail);
+  // A dead ingest worker must not leave a healthy-looking server that
+  // permanently refuses writes. Let the storage owner's supervisor restart it.
+  const unexpectedExit = () => {
+    if (dead) return;
+    fail();
+    throw new Error("ingest_worker_stopped");
+  };
+  worker.on("error",unexpectedExit).on("exit",unexpectedExit);
   worker.on("message", (m) => {
     if (m.overflow) return store.demand.observe(m.overflow,Date.now());
     const p = pending.get(m.id);

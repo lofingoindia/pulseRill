@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { keepTrace, TraceDemand, GatewayKeys, traceToken, TraceQuota, type GatewayKey } from "../src/trace-policy.js";
+import { samplingRatio, keepTrace, TraceDemand, GatewayKeys, traceToken, TraceQuota, type GatewayKey } from "../src/trace-policy.js";
 import type { TracesPacket } from "../src/protocol.js";
 
 test("the token binds content, scope, every SDK identity field and layout", () => {
@@ -17,6 +17,8 @@ test("the token binds content, scope, every SDK identity field and layout", () =
   assert.notEqual(token,traceToken(body,sdk));
   assert.notEqual(traceToken(body,sdk,undefined,"1","worker"),traceToken(body,sdk,undefined,"1","api"));
   assert.notEqual(token,traceToken(body,sdk,sdk,"2"));
+  assert.notEqual(traceToken(body,sdk,undefined,"1","api","protobuf"),
+    traceToken(body,sdk,undefined,"1","api","json"));
 });
 
 test("gateway expires settings and immediately applies revocations on refresh", () => {
@@ -59,4 +61,20 @@ test("local saturation requests a retry without changing shared sampling",()=>{
   assert(b.reserve("app",1001,60,1));
   assert(a.reserve("app",10001,60,1));
   assert(keepTrace(id,1));
+});
+
+test("an ambiguous write keeps the same sampled set across windows and gateway restarts", () => {
+  const schedule = { "1": { a: .4 }, "2": { a: .9 } };
+  const traces = new Map(Array.from({length:100},(_,i)=>[String(i), 1] as const));
+  const first = new TraceQuota();
+  const sent = 15000;
+  const selected = first.admit("a", 16000, 100, traces, samplingRatio(schedule,"a",sent));
+  assert(selected.size > 0 && selected.size < traces.size);
+  const restarted = new TraceQuota();
+  const restored = JSON.parse(JSON.stringify(schedule));
+  assert.deepEqual(restarted.admit("a", 24000, 100, traces, samplingRatio(restored,"a",sent)), selected);
+  assert.equal(samplingRatio(restored,"a",24000), .9);
+  assert.equal(samplingRatio(restored,"a",34000), 1);
+  assert.equal(samplingRatio(restored,"constructor",sent), 1);
+  assert.equal(first.admit("a", 16000, 100, traces, 1).size, 0, "a burst cannot change a written subset");
 });

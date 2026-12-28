@@ -1,3 +1,4 @@
+import { keepTrace } from "../src/trace-policy.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { MonitorClient, catalog, type ExportErrorEvent } from "../sdk/index.js";
@@ -62,13 +63,18 @@ test("64 distinct roots form admissible immutable packets; span budget exhaustio
     const preload = await monitor.app.inject({method:"POST",url:"/v1/ingest/traces",headers:{authorization:"Bearer "+ingest.token},
       payload:{...f.scope,version:2,instance:"seed",service:"delivery-api",boot:"11111111-1111-4111-8111-111111111111",sequence:1,start:now,end:now,resource:{attributes:{}},spans:warm}});
     assert.equal(preload.statusCode,200);
+    // Select exactly 60 of the 64 trace IDs under the shared 50% policy.
+    f.store.run("INSERT INTO gateway_sampling VALUES(?,?)", Math.floor(now / 10000), JSON.stringify({restaurant: .5}));
     // 64 distinct sampled traces. The same acknowledgment lowered the root
     // sampling rate, so each request continues an upstream sampled context,
     // whose decision is followed (ParentBased sampling).
-    for (let index = 0; index < 64; index++)
+    for (let index = 0; index < 64; index++) {
+      let id = traceId();
+      while (keepTrace(id, .5) !== (index < 60)) id = traceId();
       await client.span("http.request", "server", async () => {}, {
-        incoming: `00-${traceId()}-${spanId()}-01`,
+        incoming: `00-${id}-${spanId()}-01`,
       });
+    }
     await client.flush();
     assert.deepEqual(
       packets.map((value) => JSON.parse(value).spans.length),

@@ -947,6 +947,17 @@ test("partial_success: each invalid or refused span is rejected and counted by r
   }
 });
 
+test("a cached JSON acknowledgement cannot validate the same bytes as protobuf", async () => {
+  const c = await collector();
+  try {
+    const body = encode(otlpRequest([{ resource: { ...scopeResource, "service.name": "api" },
+      spans: [otlpSpan(Date.now())] }]), "json");
+    assert.equal((await c.post(body, "json")).statusCode, 200);
+    assert.equal((await c.post(body, "protobuf")).statusCode, 400);
+    assert.equal(c.f.store.memoryTraces!.rows.length, 1);
+  } finally { await c.close(); }
+});
+
 test("an identical export is deduplicated and changed bodies share a span id only in detail", async () => {
   const c = await collector();
   try {

@@ -1,11 +1,12 @@
+import type { OtlpEncoding } from "./otlp-wire.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { Credential } from "./store.js";
 import type { TracesPacket, Scope } from "./protocol.js";
 
-export function traceToken(body: Uint8Array, scope: Scope, sdk?: TracesPacket, version = "1", services?: string | string[]) {
+export function traceToken(body: Uint8Array, scope: Scope, sdk?: TracesPacket, version = "1", services?: string | string[], encoding?: OtlpEncoding) {
   return createHash("sha256").update(JSON.stringify([
     version, scope.app, scope.environment,
-    ...(sdk ? [sdk.service, sdk.instance, sdk.boot, sdk.sequence] : [services]),
+    ...(sdk ? [sdk.service, sdk.instance, sdk.boot, sdk.sequence] : [services, encoding]),
     createHash("sha256").update(body).digest("hex"),
   ])).digest("hex");
 }
@@ -38,6 +39,11 @@ export function keepTrace(trace: string, fraction: number) {
   return fraction >= 1 || score(trace) < fraction;
 }
 
+export function samplingRatio(schedule: Record<string, Record<string, number>>, app: string, sent: number) {
+  const ratios = schedule[Math.floor(sent / 10000)];
+  return ratios && Object.hasOwn(ratios,app) ? ratios[app] : 1;
+}
+
 export class TraceQuota {
   private windows = new Map<string, { at:number; count:number }>();
   release(app:string, now:number, count:number) {
@@ -55,22 +61,20 @@ export class TraceQuota {
     return true;
   }
   admit(app: string, now: number, limit: number, traces: Map<string, number>, ratio: number) {
-    const at = Math.floor(now / 10000);
-    let window = this.windows.get(app);
-    if (window?.at !== at) {
-      window = {at, count:0};
-      this.windows.set(app, window);
-    }
+    // Decide the subset independently of the receiver clock and remaining
+    // capacity. A lost response may be retried in a different burst window.
     const kept = new Set<string>();
-    const ranked = [...traces].map(([id,size])=>({id,size,rank:score(id)}));
-    if (ranked.reduce((n,r)=>n+r.size,0)+window.count > limit)
+    let size = 0;
+    const ranked = [...traces].map(([id,count])=>({id,count,rank:score(id)}));
+    if (ranked.reduce((n,r)=>n+r.count,0) > limit)
       ranked.sort((a,b)=>a.rank-b.rank || a.id.localeCompare(b.id));
-    for (const {id,size,rank} of ranked) {
-      if (rank < ratio && window.count + size <= limit) {
-        window.count += size;
-        kept.add(id);
+    for (const row of ranked) {
+      if (row.rank < ratio && size + row.count <= limit) {
+        size += row.count;
+        kept.add(row.id);
       }
     }
+    if (!this.reserve(app,now,limit,size)) kept.clear();
     return kept;
   }
 }

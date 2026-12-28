@@ -20,7 +20,7 @@ const snapshot = z.object({
   replicas: z.array(z.array(z.string())),
   maxSpansPerSecond: integer.min(1).max(10_000_000),
   gatewayCount: integer.min(1).max(1024),
-  at: integer, sequence: integer, blocked: z.boolean(), ratios: z.record(code, rate),
+  at: integer, sequence: integer, blocked: z.boolean(), ratios: z.record(z.string().regex(/^\d+$/), z.record(code, rate)),
   keys: z.array(z.object({
     id: z.string().regex(/^[a-f0-9]{24}$/), verifier: z.string().regex(/^[a-f0-9]{64}$/),
     expires: integer.nullable(), revoked_at: z.null(),

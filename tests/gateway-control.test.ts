@@ -271,3 +271,26 @@ test("a stale gateway verifies both mixed clocks and unannounced sampling before
   assert.deepEqual(sampled.rejectReasons,{span_quota:1});
   assert.equal(f.store.memoryTraces.rows.length,502);
 });
+
+test("a slower gateway cannot revive an expired span after an ambiguous write", async t => {
+  const f = fixture();
+  t.after(f.destroy);
+  const start = Date.now();
+  const snapshot = gatewaySettings(f.store,start);
+  const good = otlpSpan(start);
+  const body = Buffer.from(JSON.stringify(otlpRequest([{resource:{"service.name":"api"},
+    spans:[good,otlpSpan(start-3598000)]}])));
+  const send = async (now:number) => {
+    const gateway = new TraceGateway(f.config,async (rows,token)=>{
+      assert.deepEqual(rows.map(row=>row.s),[good.spanId]);
+      await f.store.memoryTraces.insert(rows,token);
+      if (now===start+4000) throw Error("ack lost");
+    },async input=>checkAdmission(f.store,input,start));
+    gateway.refresh(snapshot);
+    return gateway.send({body,now,credential:f.credential,encoding:"json"});
+  };
+  await assert.rejects(send(start+4000),{statusCode:503});
+  const retry = await send(start+1000);
+  assert.deepEqual(retry.rejectReasons,{too_old:1});
+  assert.equal(f.store.memoryTraces.rows.length,1);
+});

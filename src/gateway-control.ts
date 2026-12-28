@@ -49,7 +49,7 @@ export function registerGatewayControl(app: FastifyInstance, store: Store, secre
     token: z.string().regex(/^[0-9a-f]{64}$/),
     sampling: z.object({app:code,bucket:z.number().int().nonnegative()}).strict().optional(),
     proposed: z.object({
-      cutoff: z.number().int().nonnegative(),
+      cutoff: z.number().int().nonnegative(), oldest: z.number().int(),
       denied: z.string().max(64000).regex(/^[A-Za-z0-9_-]*$/),
     }).strict().optional(),
   }).strict();

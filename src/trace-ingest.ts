@@ -127,8 +127,10 @@ export class TraceGateway {
       decoded?.outcome.reject(reason,count);
     };
     const cutoff = Math.min(now + config.traceClockSkewMs, prior?.cutoff ?? Infinity);
+    const oldest = Math.max(now - (decoded ? config.otlpMaxSpanAgeSeconds*1000 : 300000),
+      prior?.oldest ?? -Infinity);
     const exclusions: number[] = [];
-    let future = false, earliest = Infinity, latest = -Infinity;
+    let outsideWindow = false, earliest = Infinity, latest = -Infinity;
     const services = new Set<string>();
     let firstTrace: string | undefined, multipleTraces = false;
     const batches = packet ? [packet] : decoded!.packets;
@@ -160,8 +162,8 @@ export class TraceGateway {
         earliest = Math.min(earliest,end);
         latest = Math.max(latest,end);
         if (!resource) checkV1(source.service,item as Span,now,service=>this.sources.has(sourceKey({...scope,service})));
-        else if (end > cutoff) {future = true; reject(batch,"clock_skew"); continue;}
-        else if (end < now-(decoded ? config.otlpMaxSpanAgeSeconds*1000 : 300000)) {reject(batch,"too_old"); continue;}
+        else if (end > cutoff) {outsideWindow = true; reject(batch,"clock_skew"); continue;}
+        else if (end < oldest) {outsideWindow = true; reject(batch,"too_old"); continue;}
         const days = source.days;
         const row = traceRow(batch,item,resource,now,days,!!decoded,prepared);
         bytes += traceRowBytes(row);
@@ -171,7 +173,7 @@ export class TraceGateway {
       }
     }
     if (exclusions.length > maxAdmissionGroups) throw new MonitorError(413,"body_limit");
-    const proposed = future || exclusions.length ? {cutoff,denied:encodeDenials(exclusions)} : undefined;
+    const proposed = outsideWindow || exclusions.length ? {cutoff,oldest,denied:encodeDenials(exclusions)} : undefined;
     // Even two timestamps newer than a stale snapshot can straddle a
     // previous attempt's skew limit. Equal end times cannot straddle it.
     const boundary = settings.at + config.traceClockSkewMs - 5000;
@@ -181,7 +183,7 @@ export class TraceGateway {
     const sampling = multipleTraces && (proposed || bucket > Math.floor(settings.at/10000)+1)
       ? {app:scope.app, bucket} : undefined;
     const check = candidates.length > 0 && (!!proposed || !!sampling || this.partial.has(token) ||
-      services.size > 1 || (earliest < latest && latest > boundary));
+      services.size > 1 || (earliest < latest && (latest > boundary || earliest < oldest + 10000)));
     // Reserve capacity only for the original selection, never the larger
     // set that a different gateway might provisionally accept on retry.
     const admit = (selectedRatio?:number | null) => {
@@ -248,7 +250,9 @@ export class TraceGateway {
       if (prepared.check) {
         const original = await this.admission({token,proposed:prepared.proposed,sampling:prepared.sampling});
         ratio = original?.ratio;
-        if (original && (original.cutoff < input.now + this.config.traceClockSkewMs || original.denied)) {
+        if (original && (original.cutoff !== Number.MAX_SAFE_INTEGER || original.denied) &&
+            (original.cutoff !== prepared.proposed?.cutoff || original.oldest !== prepared.proposed?.oldest ||
+             original.denied !== prepared.proposed?.denied)) {
           prepared = this.validate(input,original);
         }
       }

@@ -1,0 +1,7 @@
+# Local option. Set COMPOSE_FILE=compose.yaml:clickhouse.yaml:clickhouse-cold.yaml.
+services:
+  clickhouse:
+    environment:
+      PULSERILL_COLD_ENDPOINT: "https://${PULSERILL_COLD_S3_HOST:?set the bucket host}/${PULSERILL_COLD_PREFIX:?set a unique installation prefix}/single/"
+    volumes:
+      - ./clickhouse-cold.xml:/etc/clickhouse-server/config.d/cold.xml:ro

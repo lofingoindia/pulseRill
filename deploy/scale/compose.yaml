@@ -46,6 +46,7 @@ services:
       <<: *common
       HM_ROLE: all
       HM_CONSOLE_ORIGIN: https://${PULSERILL_DOMAIN:-localhost}
+      HM_CLICKHOUSE_COLD_AFTER_DAYS: ${HM_CLICKHOUSE_COLD_AFTER_DAYS:-}
       HM_CLICKHOUSE_READ_USER: pulserill_read
       HM_CLICKHOUSE_READ_PASSWORD: ${HM_CLICKHOUSE_READ_PASSWORD:-}
       HM_CLICKHOUSE_MIGRATE_USER: pulserill_migrate

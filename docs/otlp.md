@@ -156,14 +156,13 @@ Failures are a `google.rpc.Status` in the request's encoding (JSON for any other
 | 503 | ClickHouse unavailable or storage pressure | after Retry-After |
 | 503    | `storage_pressure`, `storage_capacity` (the storage worker is busy: the export could not start within 1.5 seconds; or [too many large bodies](error-codes.md) were still arriving), `collector_unavailable` | after `Retry-After`  |
 An invalid row is a permanent client error. Partial acceptance reports the rejected count and reasons.
-A large batch is never refused whole for its span count. Spans that fit are stored and the rest are reported in `partial_success`, for example `20 of 1500 spans rejected: span_conflict 12; too_old 8`; per-source refusals name the sources (`source_disabled 40 (the service is disabled: shop/production/billing)`). Rejection reasons:
+A packet that cannot fit even an empty gateway allocation can receive 413. Spans admitted by the shared sampling policy are stored and the rest are reported in `partial_success`, for example `20 of 1500 spans rejected: span_quota 12, too_old 8`; per-source refusals name the sources (`source_disabled 40 (the service is disabled: shop/production/billing)`). Rejection reasons:
 
 | Reason                                                                     | Meaning                                                                                                        |
 | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `missing_service_name`                                                     | no `service.name` and a services credential                                                                    |
 | `invalid_resource`, `invalid_scope`, `invalid_span`                        | that part is malformed or outside the protocol v2 limits; the rest is stored                                   |
 | `scope_denied`, `source_denied`, `unknown_source`, `source_disabled`       | the resource's source is refused (see Identity and Credentials)                                                |
-
 | `span_quota` | Trace hash exceeds the current keep ratio |
 | `clock_skew`, `too_old`                                                    | ends more than `HM_TRACE_CLOCK_SKEW_MS` ahead, or more than `HM_OTLP_MAX_SPAN_AGE_SECONDS` (1 hour) ago        |
 

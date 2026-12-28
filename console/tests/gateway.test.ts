@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { harness } from "./harness.js";
 import { MonitorClient } from "../../sdk/index.js";
 import { jobRunner } from "../../sdk/jobs.js";
-import { otlpRequest, otlpSpan } from "../../tests/otlp-encode.js";
+import { attrs, otlpRequest, otlpSpan } from "../../tests/otlp-encode.js";
 import type {
   Registry,
   KeyChange,
@@ -13,6 +13,7 @@ import type {
   Settings,
   Trace,
   TraceDetail,
+  ServiceMap,
 } from "../src/api/types.js";
 
 test("real registration, description, key issuance, SDK ingestion, metrics and signed audit work without a sample app", async (t) => {
@@ -737,4 +738,63 @@ test("Console follows empty and tied trace pages and distinguishes missing roots
   assert.equal(detail.response.statusCode, 200);
   assert.equal(detail.value.data.partial, true);
   assert.deepEqual(detail.value.data.spans.map((span) => span.id), ["1".repeat(16)]);
+});
+
+test("Console filters traces and service connections on the same exact span attribute", async (t) => {
+  const h = await harness(t),
+    user = await h.login(),
+    scope = { app: "restaurant", environment: "production" },
+    services = ["api", "orders"];
+  for (const service of services)
+    h.store.register({
+      ...scope, service, type: "api", displayName: service,
+      metricNames: [], dependencies: [], labels: {}, expectedCadenceSeconds: 60,
+    });
+  const key = h.store.issue({ role: "ingest", owner: "tests", services, scopes: [scope] });
+  const now = Date.now(), traceId = "a".repeat(32), spanId = "1".repeat(16);
+  const pair = { attributeKey: "user.id", attributeValue: "abc=42 & x" };
+  const resource = {
+    "service.namespace": scope.app,
+    "deployment.environment.name": scope.environment,
+  };
+  const response = await h.app.inject({
+    method: "POST",
+    url: "/v1/traces",
+    headers: { authorization: "Bearer " + key.token },
+    payload: otlpRequest([
+      {
+        resource: { ...resource, "service.name": "api" },
+        spans: [otlpSpan(now - 1, { traceId, spanId, kind: 3 })],
+      },
+      {
+        resource: { ...resource, "service.name": "orders" },
+        spans: [otlpSpan(now, {
+          traceId, parentSpanId: spanId, status: { code: 2 },
+          attributes: attrs({ [pair.attributeKey]: pair.attributeValue }),
+        })],
+      },
+    ]),
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  const query = new URLSearchParams({
+    ...scope, ...pair, service: "orders", from: String(now - 30000), to: String(now),
+  });
+  const traces = await h.get<Trace[]>("/console/api/traces?" + query, user.cookie);
+  assert.equal(traces.response.statusCode, 200, traces.response.body);
+  assert.deepEqual(traces.value.data.map((trace) => trace.id), [traceId]);
+  const readMap = () => h.get<ServiceMap>("/console/api/service-map?" + query, user.cookie);
+  const map = await readMap();
+  assert.equal(map.response.statusCode, 200, map.response.body);
+  assert.deepEqual(map.value.data, {
+    traces: 1, partial: false,
+    edges: [{ source: "api", target: "orders", calls: 1, errors: 1, durationMs: 40 }],
+  });
+  query.set("attributeValue", "abc");
+  assert.deepEqual((await readMap()).value.data.edges, []);
+  query.set("attributeValue", "x".repeat(2049));
+  assert.equal((await readMap()).response.statusCode, 422);
+  query.delete("attributeValue");
+  assert.equal((await readMap()).response.statusCode, 422);
+  const missing = await h.get("/console/api/traces?" + query, user.cookie);
+  assert.equal(missing.response.statusCode, 422);
 });

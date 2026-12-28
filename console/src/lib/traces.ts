@@ -1,6 +1,6 @@
 // Pure helpers for trace search and the trace waterfall. No React, so the
 // tree, windowing and parsing rules are unit-tested (tests/traces.test.ts).
-import type { Span } from "../api/types.js";
+import type { ServiceMap, Span } from "../api/types.js";
 import { formatAttribute, maskAttribute } from "./attributes.js";
 import { filterValueLabel } from "./labels.js";
 import { num } from "./metrics.js";
@@ -381,3 +381,22 @@ export function spanTime(milliseconds: number) {
 
 /** Minimum-duration presets of trace search, in milliseconds. */
 export const durationPresets = ["100", "500", "1000", "5000"];
+
+/** A pair is committed atomically so both fields describe the same span. */
+export function attributeSelection(attributeKey: string, attributeValue: string) {
+  if (!attributeKey || attributeKey.length > 128 || !attributeValue || attributeValue.length > 2048)
+    return { error: "Enter both an attribute key and its exact value." };
+  if (maskAttribute(attributeKey, attributeValue) !== undefined && attributeValue !== "[REDACTED]")
+    return { error: "This attribute is sensitive. Search for [REDACTED] instead." };
+  return { selection: { attributeKey, attributeValue } };
+}
+
+export function serviceConnections(edges: ServiceMap["edges"]) {
+  const maximum = edges.reduce((n, edge) => Math.max(n, edge.calls), 1);
+  return edges.map(edge => ({
+    ...edge,
+    meanMs: edge.calls ? edge.durationMs / edge.calls : 0,
+    weight: edge.calls / maximum,
+  })).sort((a, b) => b.calls - a.calls || b.errors - a.errors ||
+    a.source.localeCompare(b.source) || a.target.localeCompare(b.target));
+}

@@ -800,7 +800,7 @@ export async function createStorageRuntime(
         .header("Retry-After", "1")
         .send({ error: "storage_capacity" });
     }
-    const traceRead = request.method === "GET" && /^\/(?:v1|console\/api)\/traces(?:[/?]|$)/.test(request.url);
+    const traceRead = request.method === "GET" && /^\/(?:v1|console\/api)\/(?:traces|service-map|metrics)(?:[/?]|$)/.test(request.url);
     if (traceRead && readingTraces >= 4) return refuse(request,reply,503,"trace_busy");
     const item = {
       traceRead,

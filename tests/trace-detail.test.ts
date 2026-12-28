@@ -148,3 +148,35 @@ test("a match across midnight is bounded by trace start independently of page si
   assert.match(listSQL({...q,route:""}).sql,/mapContains/);
   assert.match(listSQL(q).sql,/min\(m.matched\)/);
 });
+
+test("attribute pairs are exact, bound and scoped on list and service map routes", async t => {
+  const f = fixture();
+  const monitor = await createMonitor({ config: f.config, store: f.store, timers: false, logger: false });
+  t.after(async () => { await monitor.close(); f.destroy(); });
+  const at = Date.now() - 1000;
+  const key = "user=id", value = "42' OR 1=1";
+  f.store.memoryTraces!.rows.push(row(1, undefined, at),
+    { ...row(2, 1, at), service: "db", attributes: { [key]: value } },
+    { ...row(3, 1, at), service: "private", app: "other" },
+    { ...row(4, undefined, at), t: "b".repeat(32), attributes: { user: "id=" + value } });
+  const request = (path: string, params: Record<string, string>) => monitor.app.inject({
+    method: "GET", url: "/v1/" + path + "?" + new URLSearchParams({ ...scope, ...params }),
+    headers: { authorization: "Bearer " + f.read.token },
+  });
+  const pair = { attributeKey: key, attributeValue: value };
+  assert.equal((await request("traces", { attributeKey: key })).statusCode, 422);
+  assert.equal((await request("service-map", { attributeValue: value })).statusCode, 422);
+  assert.equal((await request("service-map", { ...pair, app: "other" })).statusCode, 403);
+  const list = await request("traces", pair);
+  assert.deepEqual(list.json().data.map((trace: { id: string }) => trace.id), [id]);
+  assert.deepEqual((await request("service-map", pair)).json().data, {
+    edges: [{ source: "api", target: "db", calls: 1, errors: 0, durationMs: 1 }],
+    traces: 1, partial: false,
+  });
+  const { sql, params } = listSQL({ ...scope, ...pair, from: at, to: at + 1, limit: 1 });
+  assert.ok(!sql.includes(key) && !sql.includes(value));
+  assert.ok(sql.includes("has(arrayMap((k, v) -> concat(k, '=', v), mapKeys(attributes), mapValues(attributes)), {item:String})"));
+  assert.equal(params.item, key + "=" + value);
+  assert.equal(params.attrKey, key);
+  assert.equal(params.attrValue, value);
+});

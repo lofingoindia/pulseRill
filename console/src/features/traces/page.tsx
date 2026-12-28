@@ -21,6 +21,7 @@ import {
   ArrowLeft,
   CircleAlert,
   Filter,
+  Network,
   Route,
   Search,
   SearchX,
@@ -56,6 +57,7 @@ import {
 } from "../../lib/traces";
 import "../../styles/pages/traces.css";
 import { Tooltip } from "../../components/tooltip";
+import { AttributeSearch, TraceServiceMap } from "./search";
 import { DroppedTraces } from "./dropped";
 const Waterfall = lazy(() => import("./waterfall"));
 
@@ -71,12 +73,14 @@ const spanKeys = [
   "engine",
   "queue",
   "vhost",
+  "attributeKey",
+  "attributeValue",
 ];
 // Trace filters: status=error (any failed span), slower than, root operation.
 const traceKeys = ["status", "minDurationMs", "rootName"];
 const filterKeys = [...spanKeys, ...traceKeys];
 // Shown in the bar; everything else sits behind More filters.
-const primary = ["status", "error", "minDurationMs", "route"];
+const primary = ["status", "error", "minDurationMs", "route", "attributeKey", "attributeValue"];
 // A trace this long or longer reads as slow in the list.
 const SLOW_MS = 1000;
 
@@ -112,6 +116,7 @@ function TraceList({
     services = useServices(),
     registry = useResource<Registry>("registrations"),
     capacity = useResource<Capacity>("capacity");
+  const [showMap, setShowMap] = useState(false);
   const older = nextTraceCursor(traces.value?.nextCursor, traces.url);
   const kept = capacity.value?.data.traces;
   const labels =
@@ -236,6 +241,27 @@ function TraceList({
           </button>
         )}
       </div>
+      <div className="trace-explore">
+        <AttributeSearch
+          key={JSON.stringify([params.get("attributeKey"), params.get("attributeValue")])}
+          attributeKey={params.get("attributeKey") ?? ""}
+          attributeValue={params.get("attributeValue") ?? ""}
+          onChange={update}
+        />
+        <button
+          type="button"
+          className="button secondary map-toggle"
+          aria-expanded={showMap}
+          aria-controls={showMap ? "trace-service-map" : undefined}
+          onClick={() => setShowMap(!showMap)}
+        >
+          <Network size={16} aria-hidden="true" />
+          Service map
+        </button>
+      </div>
+      {showMap && (
+        <TraceServiceMap selection={{ ...selected, ...traceSelection(params.get("cursor")) }} />
+      )}
       <Panel
         title="Traces"
         aside={

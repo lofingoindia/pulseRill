@@ -243,6 +243,18 @@ export type Audit = Scope & {
   before: unknown;
   after: unknown;
 };
+export type ServiceMap = {
+  traces: number;
+  partial: boolean;
+  edges: {
+    source: string;
+    target: string;
+    calls: number;
+    errors: number;
+    durationMs: number;
+  }[];
+};
+
 export type Trace = {
   id: string;
   start: number;

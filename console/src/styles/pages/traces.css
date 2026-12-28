@@ -96,6 +96,58 @@
     background: var(--pr-warn);
   }
 
+  .trace-explore,
+  .attribute-search {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: var(--pr-space-2);
+  }
+  .trace-explore {
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: var(--pr-space-3);
+  }
+  .attribute-search {
+    flex: 1 1 470px;
+    min-width: 0;
+  }
+  .attribute-search > .field {
+    flex: 1 1 160px;
+    max-width: 290px;
+    min-width: 0;
+  }
+  .attribute-search > button {
+    min-height: var(--pr-control-height);
+  }
+  .attribute-search > small {
+    flex-basis: 100%;
+  }
+  .attribute-search > small:not(.field-error),
+  .map-note {
+    font-size: 12.5px;
+    color: var(--pr-text-secondary);
+  }
+  .map-toggle[aria-expanded="true"] {
+    border-color: var(--pr-accent);
+    color: var(--pr-accent-text);
+  }
+  .service-edge {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--pr-space-2);
+  }
+  .service-edge .service-chip {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-weight: 550;
+  }
+  .edge-errors {
+    color: var(--pr-error);
+    font-weight: 600;
+  }
+
   /* Filters */
   .trace-filters {
     display: flex;

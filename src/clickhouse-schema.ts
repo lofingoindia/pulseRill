@@ -2,7 +2,21 @@ import { topology } from "./trace-cluster.js";
 import type { ClickHouse } from "./clickhouse.js";
 import { ExpectedError } from "./expected-error.js";
 
+const expiry = "toDateTime(start) + toIntervalDay(retention_days)";
+function coldTier(env: NodeJS.ProcessEnv) {
+  const raw = env.HM_CLICKHOUSE_COLD_AFTER_DAYS;
+  if (!raw) return;
+  if (!/^(?:0|[1-9]|[1-8][0-9])$/.test(raw))
+    throw new ExpectedError("Invalid HM_CLICKHOUSE_COLD_AFTER_DAYS (expected 0 to 89)");
+  const days = Number(raw);
+  const ttl = days
+    ? expiry + " DELETE, toDateTime(start) + toIntervalDay(" + days + ") TO VOLUME 'cold'"
+    : expiry;
+  return { days, ttl };
+}
+
 export function schema(env = process.env) {
+  const tier = coldTier(env);
   const window = Number(env.HM_CLICKHOUSE_DEDUP_WINDOW || 100000);
   if (!Number.isSafeInteger(window) || window < 100000 || window > 10000000) throw new ExpectedError("Invalid HM_CLICKHOUSE_DEDUP_WINDOW");
   const { replicated } = topology(env);
@@ -53,8 +67,8 @@ export function schema(env = process.env) {
 ) ENGINE = ${engine("spans")}
 PARTITION BY (toDate(start), retention_days)
 ORDER BY (app, environment, toStartOfFiveMinutes(start), service, name, start)
-TTL toDateTime(start) + toIntervalDay(retention_days)
-SETTINGS ${settings}`,
+TTL ${tier?.ttl ?? expiry}
+SETTINGS ${settings}${tier?.days ? ", storage_policy = 'pulserill_tiered', allow_remote_fs_zero_copy_replication = 0" : ""}`,
     `CREATE TABLE IF NOT EXISTS trace_index (
   app LowCardinality(String), environment LowCardinality(String), trace_id FixedString(16) CODEC(ZSTD(1)), day Date, retention_days UInt16,
   start SimpleAggregateFunction(min, DateTime64(6)), finish SimpleAggregateFunction(max, DateTime64(6)),
@@ -111,6 +125,18 @@ export async function migrate(client: ClickHouse, env = process.env) {
   for (const sql of statements) {
     const match = /^CREATE TABLE IF NOT EXISTS (\w+).*SETTINGS (.*)$/s.exec(sql);
     if (match) await client.command(`ALTER TABLE ${match[1]} MODIFY SETTING ${match[2]}`);
+  }
+  // The storage policy must already include the old "default" volume.
+  // Leave it attached when disabling moves so existing cold parts stay readable.
+  const tier = coldTier(env);
+  if (tier) {
+    const [row] = await client.query<{ ddl: string }>(
+      "SELECT create_table_query AS ddl FROM system.tables WHERE database=currentDatabase() AND name='spans'",
+    );
+    if (!row) throw new ExpectedError("Missing spans table metadata");
+    const current = /toIntervalDay\((\d+)\)\s+TO VOLUME 'cold'/i.exec(row.ddl);
+    if (Number(current?.[1] ?? 0) !== tier.days || (!tier.days && /TO VOLUME 'cold'/i.test(row.ddl)))
+      await client.command("ALTER TABLE spans MODIFY TTL " + tier.ttl);
   }
 }
 

@@ -62,6 +62,7 @@ import {
   type Registration,
   type Scope,
 } from "./protocol.js";
+import { serviceMap } from "./service-map.js";
 import { traceList, traceRead } from "./trace-read.js";
 import { traceDetail } from "./trace-detail.js";
 import { decodedBody, otlpOperation, registerOtlp } from "./otlp.js";
@@ -119,6 +120,8 @@ const traceQuerySchema = querySchema.extend({
     .regex(/^\d{1,10}$/)
     .optional(),
   spanKind: spanKindV2.optional(),
+  attributeKey: z.string().min(1).max(128).optional(),
+  attributeValue: z.string().min(1).max(2048).optional(),
 });
 const eventQuerySchema = querySchema
   .omit({ cursor: true, instance: true })
@@ -1180,26 +1183,33 @@ export async function createMonitor(
       return result({ acknowledged: true });
     },
   );
+  function traceQuery(request: FastifyRequest) {
+    const { status, rootName, minDurationMs, spanKind, attributeKey, attributeValue, ...shared } =
+      traceQuerySchema.parse(request.query);
+    const q = query(request, shared);
+    return {
+      ...q,
+      limit: Math.min(q.limit, 100),
+      status, rootName, spanKind, attributeKey, attributeValue,
+      minDurationMs: minDurationMs === undefined ? undefined : Number(minDurationMs),
+    };
+  }
   route(
     "GET",
     "/v1/traces",
     "read",
     { querystring: z.toJSONSchema(traceQuerySchema, { target: "draft-7" }) },
     async (request) => {
-      const input = traceQuerySchema.parse(request.query);
-      const { status, rootName, minDurationMs, spanKind, ...shared } = input;
-      const q = query(request, shared);
-      const page = await traceRead(()=>traceList(store, {
-        ...q,
-        limit: Math.min(q.limit, 100),
-        status,
-        rootName,
-        minDurationMs:
-          minDurationMs === undefined ? undefined : Number(minDurationMs),
-        spanKind,
-      }));
+      const page = await traceRead(() => traceList(store, traceQuery(request)));
       return result(page.data, page.nextCursor);
     },
+  );
+  route(
+    "GET",
+    "/v1/service-map",
+    "read",
+    { querystring: z.toJSONSchema(traceQuerySchema, { target: "draft-7" }) },
+    async (request) => result(await traceRead(() => serviceMap(store, traceQuery(request)))),
   );
   route(
     "GET",

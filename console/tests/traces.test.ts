@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  attributeSelection,
   axisTicks,
   buildTraceTree,
   errorReason,
@@ -10,6 +11,7 @@ import {
   pageShift,
   parseTraceId,
   scrollToRow,
+  serviceConnections,
   serviceSlots,
   spanTime,
   traceTicks,
@@ -407,4 +409,33 @@ test("an error row's reason: status message, else exception, else kind", () => {
   );
   assert.equal(errorReason(failing("a", null, 0)), "Server error");
   assert.equal(errorReason(span("a", null, 0)), undefined);
+});
+
+test("attribute search commits an exact pair and refuses incomplete or sensitive values", () => {
+  const pair = { attributeKey: "user.id", attributeValue: " a=b & C " };
+  assert.deepEqual(attributeSelection(pair.attributeKey, pair.attributeValue), { selection: pair });
+  assert.ok(attributeSelection("a".repeat(128), "b".repeat(2048)).selection);
+  assert.ok(attributeSelection("authorization", "[REDACTED]").selection);
+  for (const [key, value] of [
+    ["", "v"], ["k", ""], ["k".repeat(129), "v"], ["k", "v".repeat(2049)],
+    ["authorization", "private"], ["url.full", "https://example.com/?token=private"],
+  ]) {
+    const rejected = attributeSelection(key, value);
+    assert.ok(rejected.error);
+    assert.ok(!rejected.error.includes("private"));
+    assert.equal(rejected.selection, undefined);
+  }
+});
+
+test("service map preserves direction and ranks calls with relative width and mean latency", () => {
+  const edges = [
+    { source: "orders", target: "api", calls: 2, errors: 0, durationMs: 70 },
+    { source: "api", target: "orders", calls: 4, errors: 1, durationMs: 10 },
+  ];
+  assert.deepEqual(serviceConnections(edges), [
+    { ...edges[1], weight: 1, meanMs: 2.5 },
+    { ...edges[0], weight: 0.5, meanMs: 35 },
+  ]);
+  assert.equal(edges[0].source, "orders");
+  assert.deepEqual(serviceConnections([]), []);
 });

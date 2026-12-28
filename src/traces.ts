@@ -151,6 +151,8 @@ export type TraceListQuery = {
   boundary?: string;
   captureReason?: string;
   spanKind?: string;
+  attributeKey?: string;
+  attributeValue?: string;
   rootName?: string;
   minDurationMs?: number;
   status?: string;

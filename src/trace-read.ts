@@ -59,6 +59,16 @@ function filters(q:TraceListQuery) {
     where.push("labels['"+key+"'] IN ("+bindings.join(",")+")");
     checks.push(row=>Object.hasOwn(row.labels,key) && choices.includes(row.labels[key] ?? ""));
   }
+  const {attributeKey,attributeValue} = q;
+  if (attributeKey !== undefined || attributeValue !== undefined) {
+    if (attributeKey === undefined || attributeValue === undefined)
+      throw new MonitorError(422, "attribute_pair_required");
+    Object.assign(params, {attrKey:attributeKey, attrValue:attributeValue, item:attributeKey+"="+attributeValue});
+    // Match the text index, then disambiguate '=' in keys and values.
+    where.push("has(arrayMap((k, v) -> concat(k, '=', v), mapKeys(attributes), mapValues(attributes)), {item:String})",
+      "mapContains(attributes, {attrKey:String}) AND attributes[{attrKey:String}] = {attrValue:String}");
+    checks.push(row=>Object.hasOwn(row.attributes,attributeKey) && row.attributes[attributeKey]===attributeValue);
+  }
   const having:string[] = [];
   if (q.minDurationMs !== undefined) {
     params.duration = q.minDurationMs*1000;

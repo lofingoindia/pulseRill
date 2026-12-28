@@ -609,12 +609,20 @@ export function responseData(path: string, method: string) {
   else if (path.endsWith("/acknowledge"))
     schema = z.object({ acknowledged: z.boolean() });
   else if (path === "/v1/traces") schema = z.array(trace);
+  else if (path === "/v1/service-map")
+    schema = z.object({
+      edges: z.array(z.object({
+        source: z.string(), target: z.string(), calls: integer, errors: integer, durationMs: number,
+      })),
+      traces: integer,
+      partial: z.boolean(),
+    });
   else if (path === "/v1/traces/:id")
     schema = z.object({
       id: z.string(),
       partial: z.boolean().meta({
         description:
-          "A retained span's parent is missing, or the collector cut spans from the trace for a parent cycle or HM_MAX_TRACE_DEPTH.",
+          "A parent is missing or the display omitted spans due to a cycle, depth or size limit.",
       }),
       coverage: z.literal("retained_only"),
       spans: z.array(span),

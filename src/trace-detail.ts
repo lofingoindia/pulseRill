@@ -1,3 +1,4 @@
+import { visibleSpans } from "./trace-tree.js";
 import type { Scope, Span } from "./protocol.js";
 import type { Store } from "./store.js";
 import { traceReader, traceTable } from "./trace-read.js";
@@ -9,31 +10,10 @@ const producerKey = (trace: string, span: string, service: string) =>
   trace + "/" + span + "/" + service;
 
 // Both readers supply distinct spans in (start, id) order, with one extra row.
-// Walk down from the highest retained ancestors. A cycle and its descendants
-// are unreachable. Missing parents still leave a visible, partial subtree.
 function detail(store: Store, id: string, rows: TraceRow[], retained: Set<string>) {
   const { maxSpans, maxTraceDepth } = store.config;
   const page = rows.slice(0, maxSpans);
-  const ids = new Set(page.map(row => row.s));
-  const children = new Map<string, string[]>();
-  let level: string[] = [];
-  for (const row of page) {
-    if (!ids.has(row.p)) level.push(row.s);
-    else {
-      let group = children.get(row.p);
-      if (!group) children.set(row.p, (group = []));
-      group.push(row.s);
-    }
-  }
-  const visible = new Set<string>();
-  for (let depth = 0; depth < maxTraceDepth && level.length; depth++) {
-    const next: string[] = [];
-    for (const span of level) {
-      visible.add(span);
-      next.push(...(children.get(span) ?? []));
-    }
-    level = next;
-  }
+  const visible = visibleSpans(page, maxTraceDepth);
   const resources = new Map<string, TraceResource>();
   const spans = page.filter(row => visible.has(row.s)).map(row => {
     const s = spanRow(row, resources);

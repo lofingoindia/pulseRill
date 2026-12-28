@@ -1,21 +1,19 @@
 # Changelog
 
-## Unreleased
-
-- Run separate HTTPS ingest gateways with replicated shards and Keeper. SDK metrics and events now have ClickHouse history, with SQLite admission and local health preserved. Schema 20 records pending history writes.
-
-- ClickHouse 26.8 is required for traces. Use the new installer and allow at least 4 GB RAM. Old SQLite traces stay in the rollback copy and are not imported. The default is seven days.
-- SDK 1.1.1 preserves trace packets on timeout. Lists and details check completeness on read. Trace admission uses a per-app span rate.
-
 All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Contains SDK version 1.1.0.
+Contains SDK version 1.1.1.
 
 ### Added
+
+- Filter spans by attribute and explore cross-service calls in the Console. Optional S3 storage and Collector tail sampling guides are available.
+- Run separate HTTPS ingest gateways with replicated shards and Keeper. SDK metrics and events now have ClickHouse history, with SQLite admission and local health preserved. Schema 20 records pending history writes.
+- ClickHouse 26.8 is required for traces. Use the new installer and allow at least 4 GB RAM. Old SQLite traces stay in the rollback copy and are not imported. The default is seven days.
+- SDK 1.1.1 preserves trace packets on timeout. Lists and details check completeness on read. Trace admission uses a per-app span rate.
 
 - Two guides, [Node.js monitoring](docs/nodejs-monitoring.md) and an [OpenTelemetry tracing walkthrough](docs/opentelemetry-tracing.md), and an [index of all documentation](docs/README.md).
 - The Console says when no alert receiver is configured, in Settings and on the incident page, and names what became of each alert: pending, accepted, to be retried, or not sent and why. `GET /v1/settings` and `GET /v1/incidents/:id` carry `externalAlertsConfigured`, and an alert's `outcome` has the new values `expired`, `muted`, `no_receiver` and `not_announced`. See [the runbook](docs/incident-runbook.md).

@@ -42,6 +42,7 @@ const readResources = [
   "incidents",
   "events",
   "traces",
+  "service-map",
   "settings",
   "capacity",
   "registrations",
@@ -103,6 +104,8 @@ const query = scopeSchema
   .strict();
 /** GET /v1/traces adds trace-level filters; same limits as the collector. */
 const traceQuery = query.extend({
+  attributeKey: z.string().min(1).max(128).optional(),
+  attributeValue: z.string().min(1).max(2048).optional(),
   status: z.enum(["open", "resolved", "all", "error"]).optional(),
   rootName: z.string().min(1).max(512).optional(),
   minDurationMs: z
@@ -186,7 +189,7 @@ export class Gateway {
     const cached = method === "GET" ? this.reads.get(requestKey) : undefined;
     if (cached && Date.now() - cached.at < (path === "/v1/apps" ? 30000 : 1000))
       return structuredClone(cached.value);
-    const traces = /^\/v1\/traces(?:[/?]|$)/.test(path);
+    const traces = /^\/v1\/(?:traces|service-map)(?:[/?]|$)/.test(path);
     const inFlight = traces ? this.traceReads : this.inFlight;
     const pending = method === "GET" ? inFlight.get(requestKey) : undefined;
     if (pending) return structuredClone(await pending);
@@ -329,8 +332,10 @@ export class Gateway {
     const selection = this.selection(
       request,
       user,
-      resource === "traces" && !id ? traceQuery : query,
+      (resource === "traces" || resource === "service-map") && !id ? traceQuery : query,
     );
+    if (Object.hasOwn(selection, "attributeKey") !== Object.hasOwn(selection, "attributeValue"))
+      throw new MonitorError(422, "attribute_pair_required");
     let path =
       resource === "audit"
         ? "/v1/settings/audit"

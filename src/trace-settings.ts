@@ -1,3 +1,4 @@
+import { partialTokens } from "./trace-admission.js";
 import { topology } from "./trace-cluster.js";
 import type { Store, Credential } from "./store.js";
 import { samplingAcknowledgment } from "./diagnostics.js";
@@ -32,7 +33,7 @@ export function gatewaySettings(store: Store, at = Date.now(), includeKeys = tru
   const layout = topology();
   return {
     replicas:layout.replicated ? layout.shards as string[][] : [],
-    at, keys, sequence:store.sequence(),
+    at, keys, sequence:store.sequence(), partial:partialTokens(store,at),
     maxSpansPerSecond:store.config.maxSpansPerSecond, gatewayCount:store.config.gatewayCount,
     blocked:store.diskStatus==="disk_full",
     ratios:samplingSchedule(store,at),

@@ -248,6 +248,10 @@ CREATE INDEX trace_summaries_expiry ON trace_summaries(app,environment,kept>0,re
     version: 20,
     sql: `
 DELETE FROM metadata WHERE key='trace_summary_backfill';
+CREATE TABLE IF NOT EXISTS gateway_exclusions (
+  token TEXT PRIMARY KEY, cutoff INTEGER NOT NULL, denied TEXT NOT NULL, expires INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS gateway_exclusions_expiry ON gateway_exclusions(expires);
 CREATE TABLE IF NOT EXISTS gateway_operations (
   app TEXT NOT NULL, environment TEXT NOT NULL, service TEXT NOT NULL, names TEXT NOT NULL,
   PRIMARY KEY(app,environment,service)

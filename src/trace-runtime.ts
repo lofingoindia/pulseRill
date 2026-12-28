@@ -1,3 +1,4 @@
+import { checkAdmission } from "./trace-admission.js";
 import { claimOperations } from "./trace-operations.js";
 import { Worker } from "node:worker_threads";
 import { clients } from "./trace-cluster.js";
@@ -76,11 +77,16 @@ export async function traceRuntime(store: Store) {
   };
   worker.on("error",unexpectedExit).on("exit",unexpectedExit);
   worker.on("message", (m) => {
+    if (m.admission) {
+      try { worker.postMessage({claim:m.claim,value:checkAdmission(store,m.admission)}); }
+      catch { worker.postMessage({claim:m.claim}); }
+      return;
+    }
     if (m.operations) {
       let names: string[] | undefined;
       try { names = claimOperations(store,m.operations); }
       catch { store.warn({},"operation_registry_unavailable"); }
-      worker.postMessage({claim:m.claim,names});
+      worker.postMessage({claim:m.claim,value:names});
       return;
     }
     if (m.overflow) return store.demand.observe(m.overflow,Date.now());

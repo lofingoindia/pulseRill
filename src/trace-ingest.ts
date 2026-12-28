@@ -1,3 +1,4 @@
+import type { CheckAdmission, Exclusions } from "./trace-admission.js";
 import type { OperationNames } from "./trace-operations.js";
 import type { Configuration } from "./config.js";
 import { ClickHouseError } from "./clickhouse.js";
@@ -48,6 +49,7 @@ function checkResource(batch: OtlpTraces | TracesBatchV2) {
 }
 
 export class TraceGateway {
+  private partial = new Set<string>();
   private sources = new Map<string, GatewaySettings["sources"][number]>();
   private settings!: GatewaySettings;
   private quota = new TraceQuota();
@@ -62,13 +64,14 @@ export class TraceGateway {
   }
   private bytes = 0;
   private readonly version: string;
-  constructor(config: Configuration, write: TraceWriter, version = "1", private operations?: OperationNames) {
+  constructor(config: Configuration, write: TraceWriter, private admission: CheckAdmission, version = "1", private operations?: OperationNames) {
     this.version = version;
     this.config = config;
     this.write = write;
   }
   refresh(settings: GatewaySettings) {
     this.settings = settings;
+    this.partial = new Set(settings.partial);
     this.sources = new Map(settings.sources.map(s=>[sourceKey(s.service),s]));
     this.operations?.prune(new Set(this.sources.keys()));
   }
@@ -85,7 +88,7 @@ export class TraceGateway {
     const {scopes,service,services} = credential.spec;
     return traceToken(body, scopes[0], packet, this.version, service ?? (Array.isArray(services) ? [...services].sort() : services),encoding);
   }
-  prepare({body,packet,encoding,credential,now}:TraceInput) {
+  prepare({body,packet,encoding,credential,now}:TraceInput, prior?: Exclusions) {
     const {config, settings} = this;
     if (!settings || settings.blocked || now >= settings.at + config.gatewayTtlMs) throw unavailable();
     const scope = credential.spec.scopes[0];
@@ -120,11 +123,27 @@ export class TraceGateway {
       drops.set(key,drop);
       decoded?.outcome.reject(reason,count);
     };
-    for (const batch of packet ? [packet] : decoded!.packets) {
+    const cutoff = Math.min(now + config.traceClockSkewMs, prior?.cutoff ?? Infinity);
+    const denied = new Map<number,string>();
+    for (const code of prior?.denied.split(",") ?? []) {
+      if (code) denied.set(Number(code.slice(1)),code[0] === "d" ? "source_disabled" : "unknown_source");
+    }
+    const exclusions: string[] = [];
+    let future = false, earliest = Infinity, latest = -Infinity;
+    const services = new Set<string>();
+    const batches = packet ? [packet] : decoded!.packets;
+    for (const [index,batch] of batches.entries()) {
+      services.add(sourceKey(batch));
       let source;
-      try { source = this.authorize(batch,credential); }
+      try {
+        source = this.authorize(batch,credential);
+        const refusal = denied.get(index);
+        if (refusal) throw new MonitorError(403,refusal);
+      }
       catch(error) {
         if (!("invalid" in batch) || !(error instanceof MonitorError)) throw error;
+        if (error.code === "unknown_source" || error.code === "source_disabled")
+          exclusions.push((error.code === "source_disabled" ? "d" : "u")+index);
         decoded!.outcome.reject(error.code,batch.spans.length+batch.invalid,batch.identity);
         continue;
       }
@@ -135,8 +154,10 @@ export class TraceGateway {
       for (const item of batch.spans) {
         const end = item.start+item.durationMs;
         if (!resource) checkV1(source.service,item as Span,now,service=>this.sources.has(sourceKey({...scope,service})));
-        else if (end > now+config.traceClockSkewMs) {reject(batch,"clock_skew"); continue;}
+        else if (end > cutoff) {future = true; reject(batch,"clock_skew"); continue;}
         else if (end < now-(decoded ? config.otlpMaxSpanAgeSeconds*1000 : 300000)) {reject(batch,"too_old"); continue;}
+        earliest = Math.min(earliest,end);
+        latest = Math.max(latest,end);
         const days = source.days;
         const row = traceRow(batch,item,resource,now,days,!!decoded,prepared);
         bytes += traceRowBytes(row);
@@ -168,7 +189,15 @@ export class TraceGateway {
       message:decoded && rejectedSpans ? decoded.outcome.message(decoded.total) : "",
       drops:[...drops.values()], app:scope.app, stored:rows.length, credential:credential.id,
     };
-    return {rows,token,result,bytes};
+    const proposed = future || exclusions.length ? {cutoff,denied:exclusions.join(",")} : undefined;
+    // A span may have crossed the skew threshold since the last snapshot.
+    // Multi-source exports can also span a source-policy change.
+    const boundary = settings.at + config.traceClockSkewMs;
+    // Ordinary traffic newer than the cached settings stays available
+    // during a control outage. A mixed-age packet needs a decision.
+    const check = !!proposed || this.partial.has(token) ||
+      (earliest <= boundary + 5000 && (services.size > 1 || latest > boundary - 5000));
+    return {rows,token,result,bytes,proposed,check};
   }
   private receipts = new Map<string,{token:string; until:number; result:Promise<PreparedResult>}>();
   async send(input:TraceInput):Promise<PreparedResult> {
@@ -196,17 +225,29 @@ export class TraceGateway {
   }
   private async commit(input:TraceInput) {
     if (this.active >= 64 || this.bytes >= 64*1024*1024) throw unavailable();
-    const {rows,token,result,bytes} = this.prepare(input);
+    let prepared = this.prepare(input);
+    const {token,bytes} = prepared;
     this.active++;
     this.bytes += bytes;
     try {
+      if (prepared.rows.length && prepared.check) {
+        const original = await this.admission({token,proposed:prepared.proposed});
+        if (original && (original.cutoff !== prepared.proposed?.cutoff ||
+            original.denied !== prepared.proposed?.denied)) {
+          this.quota.release(prepared.result.app,input.now,prepared.rows.length);
+          prepared.rows = [];
+          prepared = this.prepare(input,original);
+        }
+      }
+      const {rows,result} = prepared;
       if (rows.length) {
         await this.operations?.apply(rows);
         await this.write(rows,token);
       }
       return result;
     } catch(error) {
-      this.quota.release(result.app,input.now,rows.length);
+      this.quota.release(prepared.result.app,input.now,prepared.rows.length);
+      if (error instanceof MonitorError) throw error;
       if (error instanceof ClickHouseError && error.invalid) throw new MonitorError(400,"invalid_row");
       throw unavailable();
     } finally {

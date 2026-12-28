@@ -875,8 +875,10 @@ export async function createStorageRuntime(
     { bodyLimit: config.otlpDecodedBytes },
     forward,
   );
-  if (process.env.HM_GATEWAY_SECRET)
+  if (process.env.HM_GATEWAY_SECRET) {
     app.post("/internal/gateway/operations", {bodyLimit: 70000}, forward);
+    app.post("/internal/gateway/admission", {bodyLimit: 70000}, forward);
+  }
   for (const [method, url] of authRoutes)
     app.route({
       method,

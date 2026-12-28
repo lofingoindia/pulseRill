@@ -4,6 +4,7 @@
 
 /** Undo migration 20 (pending metric and event history). */
 export const revertSchema20 = `
+DROP TABLE IF EXISTS gateway_exclusions;
 DROP TABLE IF EXISTS gateway_operations;
 DROP TABLE IF EXISTS gateway_sampling;
 DROP TABLE IF EXISTS history_pending;

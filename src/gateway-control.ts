@@ -1,3 +1,4 @@
+import { checkAdmission } from "./trace-admission.js";
 import { claimOperations } from "./trace-operations.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -44,6 +45,18 @@ export function registerGatewayControl(app: FastifyInstance, store: Store, secre
       return reply.code(401).send({ error: "unauthorized" });
   };
   app.get("/internal/gateway/settings", { onRequest }, async () => gatewaySettings(store));
+  const admission = z.object({
+    token: z.string().regex(/^[0-9a-f]{64}$/),
+    proposed: z.object({
+      cutoff: z.number().int().nonnegative(),
+      denied: z.string().max(64000).regex(/^(?:[du][0-9]+(?:,[du][0-9]+)*)?$/),
+    }).strict().optional(),
+  }).strict();
+  app.post("/internal/gateway/admission", { onRequest, bodyLimit: 70000 }, async (request, reply) => {
+    const input = admission.safeParse(request.body);
+    if (!input.success) return reply.code(400).send({ error: "invalid_admission" });
+    return { original: checkAdmission(store, input.data) };
+  });
   const operations = z.object({
     app: code, environment: code, service: code,
     hashes: z.array(z.string().regex(/^[0-9a-f]{64}$/)).min(1).max(1000),

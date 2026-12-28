@@ -1,3 +1,5 @@
+import { checkAdmission } from "./trace-admission.js";
+import type { Store } from "./store.js";
 import { TraceGateway } from "./trace-ingest.js";
 import type { Configuration } from "./config.js";
 import type { TraceRow } from "./trace-row.js";
@@ -7,8 +9,9 @@ export class MemoryTraces {
   readonly rows: TraceRow[] = [];
   readonly tokens = new Set<string>();
   readonly gateway: TraceGateway;
-  constructor(config:Configuration) {
-    this.gateway = new TraceGateway(config, (rows,token)=>this.insert(rows,token));
+  constructor(config:Configuration, store:Store) {
+    this.gateway = new TraceGateway(config, (rows,token)=>this.insert(rows,token),
+      async input => checkAdmission(store,input));
   }
   async insert(rows:TraceRow[],token:string) {
     if (this.tokens.has(token)) return;

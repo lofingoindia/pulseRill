@@ -1,3 +1,4 @@
+import type { Admission } from "./trace-admission.js";
 import type { Operations } from "./trace-operations.js";
 import { topology } from "./trace-cluster.js";
 import Fastify, { LogController, type FastifyRequest } from "fastify";
@@ -18,6 +19,7 @@ import { createTraceGateway } from "./trace-writer.js";
 const integer = z.number().int().nonnegative();
 const rate = z.number().min(0).max(1);
 const snapshot = z.object({
+  partial: z.array(z.string().regex(/^[0-9a-f]{64}$/)).max(100000),
   replicas: z.array(z.array(z.string())),
   maxSpansPerSecond: integer.min(1).max(10_000_000),
   gatewayCount: integer.min(1).max(1024),
@@ -45,11 +47,12 @@ export function gatewayControl(env = process.env) {
         url.search || url.hash) throw Error();
     base = url.origin + "/internal/gateway/";
   } catch { throw new ExpectedError("HM_CONTROL_URL must be an HTTPS origin without credentials"); }
-  return async (body?: GatewayCounters, operations?: Operations) => {
-    const response = await fetch(base + (operations ? "operations" : body ? "counters" : "settings"), {
-      method: operations || body ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(operations ? 250 : 4000),
-      headers: operations || body ? { authorization, "content-type": "application/json" } : { authorization },
-      body: JSON.stringify(operations ?? body),
+  return async (body?: GatewayCounters, lookup?: Operations | Admission) => {
+    const path = lookup ? ("token" in lookup ? "admission" : "operations") : body ? "counters" : "settings";
+    const response = await fetch(base + path, {
+      method: lookup || body ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(lookup ? 250 : 4000),
+      headers: lookup || body ? { authorization, "content-type": "application/json" } : { authorization },
+      body: JSON.stringify(lookup ?? body),
     });
     if (!response.ok || body) {
       await response.body?.cancel();
@@ -145,6 +148,11 @@ export async function createGatewayServer(
   gateway = createTraceGateway(config, async request => {
     const response = await control(undefined, request);
     return z.object({ names: z.array(z.string().regex(/^[0-9a-f]{64}$/)).max(1000) }).parse(response).names;
+  }, async input => {
+    const response = await control(undefined, input);
+    return z.object({
+      original: z.object({cutoff:integer,denied:z.string().max(64000)}).nullable(),
+    }).parse(response).original;
   }),
 ) {
   const app = Fastify({

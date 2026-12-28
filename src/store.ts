@@ -325,7 +325,7 @@ export class Store {
     readonly config: Configuration,
     startupWork?: (work: StartupWork) => void,
   ) {
-    if (process.env.NODE_TEST_CONTEXT) this.memoryTraces = new MemoryTraces(config);
+    if (process.env.NODE_TEST_CONTEXT) this.memoryTraces = new MemoryTraces(config,this);
     this.lock = ownDataDirectory(config.dataDir);
     this.filename = join(config.dataDir, "monitor.sqlite");
     let copied = false;

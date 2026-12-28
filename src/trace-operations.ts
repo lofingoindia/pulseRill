@@ -6,7 +6,7 @@ type Source = Pick<TraceRow, "app" | "environment" | "service">;
 export type Operations = Source & { hashes: string[] };
 export type ClaimOperations = (request: Operations) => Promise<string[]>;
 const key = (s: Source) => [s.app, s.environment, s.service].join("/");
-const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+const hash = (value: string): string => createHash("sha256").update(value).digest("hex");
 
 // Only one owner can admit new names. Store hashes, never trace data. Return
 // the bounded registry on a miss so a restarted gateway can refill its cache.

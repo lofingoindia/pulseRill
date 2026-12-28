@@ -1,3 +1,6 @@
+import { tracesPacketSchema } from "../src/protocol.js";
+import { TraceGateway } from "../src/trace-ingest.js";
+import { checkAdmission } from "../src/trace-admission.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
@@ -152,4 +155,74 @@ test("only authenticated gateways can register bounded operation hashes for regi
     const row = reopened.one<{ names:string }>("SELECT names FROM gateway_operations");
     assert.deepEqual(JSON.parse(row!.names),hashes);
   } finally { reopened.close(); }
+});
+
+test("lost ClickHouse response and gateway restart preserve future and unregistered exclusions", async t => {
+  const f = fixture();
+  const now = Date.now();
+  const multi = f.store.issue({role:"ingest",owner:"tests",scopes:[f.scope],services:"*"});
+  const credential = f.store.authenticate("Bearer "+multi.token);
+  const good = otlpSpan(now);
+  const body = Buffer.from(JSON.stringify(otlpRequest([
+    { resource:{"service.name":"api"}, spans:[good,otlpSpan(now+65000)] },
+    { resource:{"service.name":"new"}, spans:[otlpSpan(now)] },
+  ])));
+  const writes: {token:string; spans:string[]}[] = [];
+  let store: Store = f.store;
+  t.after(() => { if (store.db.open) store.close(); f.destroy(); });
+  const gateway = (at:number) => {
+    const g = new TraceGateway(f.config, async (rows,token) => {
+      writes.push({token,spans:rows.map(row => row.s)});
+      await f.store.memoryTraces.insert(rows,token);
+      if (writes.length === 1) throw Error("ack lost");
+    }, async input => checkAdmission(store,input,at));
+    g.refresh(gatewaySettings(store,at));
+    return g;
+  };
+  const input = {credential,body,encoding:"json" as const,now};
+  await assert.rejects(gateway(now).send(input),{statusCode:503});
+  assert.deepEqual(writes[0].spans,[good.spanId]);
+  store.close();
+  store = new Store(f.config);
+  store.register({...f.scope,service:"new",type:"api",displayName:"New",metricNames:["http.requests"],
+    labels:{},dependencies:[],expectedCadenceSeconds:60});
+  const result = await gateway(now+10000).send({...input,now:now+10000});
+  assert.equal(result.rejectedSpans,2);
+  assert.match(result.message,/clock_skew 1/);
+  assert.match(result.message,/unknown_source 1/);
+  assert.deepEqual(writes[1],writes[0]);
+  assert.equal(f.store.memoryTraces.rows.length,1);
+  assert.deepEqual(gatewaySettings(store,now+600000).partial,[]);
+});
+
+test("a fresh gateway consults a prior clock-skew decision even after the whole batch becomes valid", async t => {
+  const f = fixture();
+  t.after(f.destroy);
+  const now = Date.now();
+  const {metrics,...base} = metricBatch(now);
+  void metrics;
+  const packet = {
+    ...base,version:2,resource:{attributes:{}},
+    spans:[now,now+65000].map((start,i)=>({
+      traceId:"a".repeat(32),spanId:String(i+1).repeat(16),name:"operation",kind:"server",start,durationMs:0,
+    })),
+  };
+  const body = Buffer.from(JSON.stringify(packet));
+  const stale = gatewaySettings(f.store,now);
+  const writer = f.store.memoryTraces;
+  const send = async (at:number,snapshot= gatewaySettings(f.store,at)) => {
+    const g = new TraceGateway(f.config,async (rows,token)=>{
+      assert.deepEqual(rows.map(r=>r.s),[packet.spans[0].spanId]);
+      await writer.insert(rows,token);
+      if (at===now) throw Error("response lost");
+    },async input=>checkAdmission(f.store,input,at));
+    g.refresh(snapshot);
+    return g.send({packet:tracesPacketSchema.parse(packet),credential:f.credential,now:at,body});
+  };
+  await assert.rejects(send(now),{statusCode:503});
+  for (const result of [await send(now+10000,stale),await send(now+20000)]) {
+    assert.equal(result.stored,1);
+    assert.deepEqual(result.rejectReasons,{clock_skew:1});
+  }
+  assert.equal(writer.rows.length,1);
 });

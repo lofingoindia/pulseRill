@@ -94,7 +94,7 @@ export function metricBatch(now = Date.now()): MetricsBatch {
 // Synchronous seed helpers for simulated clocks. Route tests go through the
 // real async gateway, including its retry and write acknowledgement path.
 function fixtureStore(store: Store) {
-  const memory = store.memoryTraces ?? new MemoryTraces(store.config);
+  const memory = store.memoryTraces ?? new MemoryTraces(store.config,store);
   function seed(input: TraceInput) {
     store.currentCredential(input.credential,input.now);
     memory.gateway.refresh(gatewaySettings(store,input.now));

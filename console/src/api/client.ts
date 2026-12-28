@@ -32,6 +32,8 @@ function messageFor(code: string, status: number) {
       "The collector is unavailable. Your last measurements may be stale.",
     clickhouse_unavailable:
       "ClickHouse is unavailable. Your last measurements may be stale.",
+    query_limit:
+      "This search reads too much data. Choose a shorter time range or add a filter.",
     trace_busy: "Trace searches are busy. Try again in a few seconds.",
     console_read_capacity:
       "Too many queries are running. Try again in a few seconds.",

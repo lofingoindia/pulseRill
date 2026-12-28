@@ -27,7 +27,14 @@ dc up -d --wait --wait-timeout 120 >/dev/null
 expect_refusal() { ! ops update "$NEW"; }
 check "old installer update fails without ClickHouse" expect_refusal
 check "automatic rollback uses the old image" running_image_is "$RC"
+# Compare before signing in: a login changes the Owner's row.
+dc stop pulserill >/dev/null
+check "automatic rollback kept every row" digest rolledback.json before.json
+dc up -d --wait --wait-timeout 120 >/dev/null
 check "automatic rollback retained the data" expect_console 40
+dc stop pulserill >/dev/null
+check "digest before the upgrade" digest before.json
+dc up -d --wait --wait-timeout 120 >/dev/null
 cp "$REPO/deploy/pulserill.sh" "$DEPLOY/"
 check "upgraded installer provisions private ClickHouse" ops update "$NEW"
 check "new image running" running_image_is "$NEW"
@@ -59,8 +66,9 @@ fi
 check "manual rollback" ops rollback
 check "old image running" running_image_is "$RC"
 check "old Compose unchanged" cmp "$WORK/original" "$DEPLOY/compose.yaml"
-check "old control credentials and data still work" expect_console 40
 dc stop pulserill >/dev/null
 check "old SQLite integrity" quick_check
 check "old spans still present" digest restored.json before.json
+dc up -d --wait --wait-timeout 120 >/dev/null
+check "old control credentials and data still work" expect_console 40
 [[ $fail == 0 ]]

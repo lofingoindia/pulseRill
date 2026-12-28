@@ -11,6 +11,14 @@ export function traceToken(body: Uint8Array, scope: Scope, sdk?: TracesPacket, v
   ])).digest("hex");
 }
 
+// ClickHouse drops a repeated token whatever rows come with it. When part of a
+// request is left out, the token therefore names the exact selection. A retry
+// with another selection can store spans twice, but can never be acknowledged
+// for a span that was not stored.
+export function selectionToken(token: string, kept: number[]) {
+  return createHash("sha256").update(token + ":" + kept.join()).digest("hex");
+}
+
 export type GatewayKey = Credential & { verifier: string; expires: number | null };
 
 export class GatewayKeys {
@@ -56,7 +64,8 @@ export class TraceQuota {
     const at = Math.floor(now/10000);
     const current = this.windows.get(app);
     const count = current?.at === at ? current.count : 0;
-    if (count+size > limit) return false;
+    // One export larger than this gateway's share still fits an empty window.
+    if (count && count+size > limit) return false;
     this.windows.set(app,{at,count:count+size});
     return true;
   }

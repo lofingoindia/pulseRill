@@ -32,7 +32,7 @@ Collector configuration is read at startup from environment; npm dev/start/opera
 | HM_MAX_QUERY_DAYS / HM_MAX_QUERY_POINTS       | 180 / 1000         | 1–365 / 10–2000                                                       |
 | HM_ROLE | all | all or ingest. See [private cluster deployment](scale-out.md) |
 | HM_CONTROL_URL / HM_GATEWAY_SECRET | unset | HTTPS control origin for ingest, independent secret on both roles |
-| HM_GATEWAY_COUNT / HM_GATEWAY_SETTINGS_TTL_S | 1 / 3600 | 1–1024 senders, cache lifetime 5–3600 seconds. Revocations usually arrive in five seconds |
+| HM_GATEWAY_COUNT / HM_GATEWAY_SETTINGS_TTL_S | 1 / 900 | 1–1024 senders, cache lifetime 5–3600 seconds. Revocations usually arrive in five seconds; a gateway cut off from the control plane accepts a revoked key, and traces at all, only for this long |
 | HM_CLICKHOUSE_SHARDS | unset | Ordered JSON array of groups of 2–8 HTTPS replica origins |
 | HM_CLICKHOUSE_DEDUP_WINDOW / HM_CLICKHOUSE_QUORUM | 100000 / 1 | Same count window on all trace tables. Quorum cannot exceed replica count |
 | HM_CLICKHOUSE_URL | required | [ClickHouse endpoint and credentials](clickhouse.md) |

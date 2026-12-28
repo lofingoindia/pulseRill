@@ -18,16 +18,18 @@ async function snapshot(action, name) {
   // Restoring even one table into a live database can duplicate rows.
   if (!backup && (await db.query("SELECT name FROM system.tables WHERE database = currentDatabase() LIMIT 1")).length)
     throw Error();
-  const args = { database, url: target(name) };
+  // These statements take no parameter for the name (clickHouse() checked it).
+  const args = { url: target(name) };
   let sql = backup
-    ? "BACKUP DATABASE {database:Identifier} TO S3({url:String})"
-    : "RESTORE DATABASE {database:Identifier} FROM S3({url:String})";
+    ? "BACKUP DATABASE " + database + " TO S3({url:String})"
+    : "RESTORE DATABASE " + database + " FROM S3({url:String})";
   if (backup && base) {
     if (name === base) throw Error();
     args.base = target(base);
     sql += " SETTINGS base_backup = S3({base:String})";
   }
-  const [job] = await db.query(sql + " ASYNC", args);
+  // The instance role signs these requests; ClickHouse 26 refuses that by default.
+  const [job] = await db.query(sql + " ASYNC", args, 86400000, { s3_allow_server_credentials_in_user_queries: 1 });
   if (!job?.id) throw Error();
   const end = Date.now() + 24 * 3600000;
   while (Date.now() < end) {

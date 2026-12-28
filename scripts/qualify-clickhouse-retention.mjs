@@ -57,12 +57,13 @@ try {
   };
   assert.equal(await guardDisk(pressure, now * 1000), "disk_full");
   report.firstDrop = await counts();
-  assert.deepEqual(report.firstDrop, [3, 3, 3]);
+  // The oldest day is already empty. Health statistics are never dropped.
+  assert.deepEqual(report.firstDrop, [3, 3, 4]);
   assert.equal(await guardDisk(pressure, now * 1000), "disk_full");
   report.secondDrop = await counts();
-  assert.deepEqual(report.secondDrop, [1, 1, 1]);
+  assert.deepEqual(report.secondDrop, [1, 1, 4]);
   assert.equal(await guardDisk(pressure, now * 1000), "disk_full");
-  assert.deepEqual(await counts(), [1, 1, 1], "today must survive");
+  assert.deepEqual(await counts(), [1, 1, 4], "today must survive");
   report.completed = true;
 } finally {
   writeFileSync(output, JSON.stringify(report, null, 2) + "\n");

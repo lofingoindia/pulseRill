@@ -57,6 +57,15 @@ const lastPacket = (store: Store, service: Registration, now: number) =>
     service.service,
     now + packetClockSkewMs,
   )!.seen;
+/**
+ * The minutes from `from` to `to`, as JSON. The index of rollups has the bucket
+ * before the service: with a range, each service would read the rows of all.
+ */
+const minutes = (from: number, to: number) => {
+  const list: number[] = [];
+  for (let at = Math.floor(from / 60000) * 60000; at <= to; at += 60000) list.push(at);
+  return JSON.stringify(list);
+};
 export function serviceEvidence(
   store: Store,
   service: Registration,
@@ -123,12 +132,11 @@ export function serviceEvidence(
     measured: number;
     labels: string;
   }>(
-    "SELECT instance,metric,value,count,buckets,measured,labels FROM rollups WHERE app=? AND environment=? AND service=? AND resolution=60000 AND instance<>'' AND bucket>=? AND bucket<=? ORDER BY measured DESC LIMIT ?",
+    "SELECT instance,metric,value,count,buckets,measured,labels FROM rollups INDEXED BY rollups_query WHERE app=? AND environment=? AND service=? AND resolution=60000 AND instance<>'' AND bucket IN (SELECT value FROM json_each(?)) ORDER BY measured DESC LIMIT ?",
     service.app,
     service.environment,
     service.service,
-    Math.floor((now - 300000) / 60000) * 60000,
-    latest,
+    minutes(now - 300000, latest),
     store.config.maxSeries * store.config.maxInstances * 6,
   );
   // Old SQLite rows with an empty instance came from spans, never from
@@ -158,12 +166,11 @@ export function serviceEvidence(
   };
   const gauges = store
     .all<Gauge>(
-      "SELECT instance,metric,value,measured,labels FROM (SELECT instance,metric,value,measured,labels,ROW_NUMBER() OVER (PARTITION BY instance,metric,labels ORDER BY measured DESC,received DESC,bucket DESC) AS latest FROM rollups WHERE app=? AND environment=? AND service=? AND resolution=60000 AND bucket>=? AND bucket<=? AND measured>=? AND metric IN ('worker.backlog','worker.oldest_due_seconds','redis.subscriber_ready')) WHERE latest=1 LIMIT ?",
+      "SELECT instance,metric,value,measured,labels FROM (SELECT instance,metric,value,measured,labels,ROW_NUMBER() OVER (PARTITION BY instance,metric,labels ORDER BY measured DESC,received DESC,bucket DESC) AS latest FROM rollups INDEXED BY rollups_query WHERE app=? AND environment=? AND service=? AND resolution=60000 AND bucket IN (SELECT value FROM json_each(?)) AND measured>=? AND metric IN ('worker.backlog','worker.oldest_due_seconds','redis.subscriber_ready')) WHERE latest=1 LIMIT ?",
       service.app,
       service.environment,
       service.service,
-      Math.floor((now - freshnessMs) / 60000) * 60000,
-      latest,
+      minutes(now - freshnessMs, latest),
       now - freshnessMs,
       store.config.maxSeries * store.config.maxInstances,
     )
@@ -275,21 +282,29 @@ export function serviceEvidence(
   }
   // A working heartbeat alone cannot demonstrate recovery from a trace
   // error rate or latency incident when ClickHouse has lost visibility.
-  if (enabled && traces && store.clickhouseStatus === "unavailable" &&
+  let tracesLost = false;
+  // Heartbeats need no ClickHouse: one that stopped in the last hour is silence.
+  const silent = !fresh.length && observations.some((o) => now - o.measured < freshnessMs + 3600000);
+  // It stays unproven until the five-minute window holds no lost minute.
+  const { clickhouseStatus } = store;
+  const lost = clickhouseStatus === "unavailable" || clickhouseStatus === "disk_full";
+  if (enabled && traces && (lost || now - store.tracesLostAt < 300000) &&
       status !== "Down" && status !== "Degraded" &&
-      (service.type === "api" || service.type === "http" || !fresh.length ||
+      (lost && !silent && (service.type === "api" || service.type === "http" || !fresh.length) ||
         store.one(
           "SELECT 1 FROM incidents WHERE app=? AND environment=? AND service=? AND resolved IS NULL AND reason IN ('api_error_rate','api_latency')",
           service.app, service.environment, service.service,
         ))) {
     status = "Unknown";
     reason = "clickhouse_unavailable";
+    tracesLost = true;
   }
   // An instance disappearing does not prove it is down (it may have
   // intentionally scaled in); all of them being silent is "stopped_reporting".
   return {
     candidate: status,
     reason,
+    tracesLost,
     evidenceId: confirming.reduce((max, o) => Math.max(max, o.id), 0),
     freshness: observations.length
       ? now - Math.max(...observations.map((o) => o.measured))
@@ -426,8 +441,7 @@ export function evaluateHealth(store: Store, now = Date.now()) {
           : undefined;
       // Keep occupancy and Unknown visible during an outage, but no
       // incident transition can be inferred from unavailable telemetry.
-      const paused = store.clickhouseStatus === "unavailable" &&
-        evidence.candidate === "Unknown" && evidence.reason === "clickhouse_unavailable";
+      const paused = evidence.tracesLost;
       if (!paused && (status === "Down" || status === "Degraded" || stopped)) {
         if (!incident) {
           const id = Number(

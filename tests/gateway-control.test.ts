@@ -255,21 +255,24 @@ test("a stale gateway verifies both mixed clocks and unannounced sampling before
   };
   await assert.rejects(send(packet,at,true,gatewaySettings(f.store,at)),{statusCode:503});
   const later = at+10000;
-  await assert.rejects(send(packet,later,false),{statusCode:503,retryAfter:1});
+  // Without the control plane ingest goes on. The larger selection has a token
+  // of its own: stored twice, but never acknowledged without being stored.
+  assert.equal((await send(packet,later,false)).stored,501);
+  assert.equal(f.store.memoryTraces.rows.length,500+501);
   const retry = await send(packet,later,true);
   assert.deepEqual(retry.rejectReasons,{clock_skew:1});
   assert.equal(retry.stored,500,"original selection fits before quota is reserved");
-  assert.equal(f.store.memoryTraces.rows.length,500);
+  assert.equal(f.store.memoryTraces.rows.length,1001);
   assert.equal((await send(make([otlpSpan(later)]),later,false)).stored,1);
   f.store.run("INSERT INTO gateway_sampling VALUES(?,?)",Math.floor(at/10000),JSON.stringify({restaurant:.5}));
   const ids = Array.from({length:100},(_,i)=>(i+1).toString(16).padStart(32,"0"));
   const pair = make([true,false].map(selected=>otlpSpan(at,{traceId:ids.find(id=>keepTrace(id,.5)===selected)!})));
   await assert.rejects(send(pair,at,true,gatewaySettings(f.store,at)),{statusCode:503});
-  await assert.rejects(send(pair,later,false),{statusCode:503,retryAfter:1});
+  assert.equal((await send(pair,later,false)).stored,2);
   const sampled = await send(pair,later,true);
   assert.equal(sampled.stored,1);
   assert.deepEqual(sampled.rejectReasons,{span_quota:1});
-  assert.equal(f.store.memoryTraces.rows.length,502);
+  assert.equal(f.store.memoryTraces.rows.length,1001+1+1+2);
 });
 
 test("a slower gateway cannot revive an expired span after an ambiguous write", async t => {

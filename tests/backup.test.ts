@@ -450,7 +450,8 @@ function deployment() {
   const root = f.allocation.directory;
   const deploy = join(root, "deploy");
   mkdirSync(join(deploy, "backups"), { recursive: true });
-  cpSync("deploy/pulserill.sh", join(deploy, "pulserill.sh"));
+  for (const file of ["pulserill.sh", "clickhouse.yaml", "clickhouse-config.xml", "clickhouse-users.xml"])
+    cpSync(join("deploy", file), join(deploy, file));
   writeFileSync(join(deploy, ".env"), "PULSERILL_IMAGE=pulserill:old\n");
   mkdirSync(join(root, "bin"));
   writeFileSync(join(root, "bin", "docker"), fakeDocker, { mode: 0o700 });

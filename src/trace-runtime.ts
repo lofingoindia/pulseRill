@@ -5,6 +5,8 @@ import { clients } from "./trace-cluster.js";
 import { guardDisk, diskSpace } from "./trace-disk.js";
 import { migrateReplicas } from "./clickhouse-schema.js";
 import { MonitorError } from "./protocol.js";
+import { ClickHouseError } from "./clickhouse.js";
+import { schema } from "./clickhouse-schema.js";
 import type { Store } from "./store.js";
 import { gatewaySettings } from "./trace-settings.js";
 import { unavailable, type TraceInput, type TraceResult } from "./trace-ingest.js";
@@ -14,6 +16,7 @@ export async function traceRuntime(store: Store) {
   if (memory) {
     const gateway = memory.gateway;
     return {
+      ready: () => true,
       async send(input:TraceInput) {
         store.currentCredential(input.credential,input.now);
         gateway.refresh(gatewaySettings(store,input.now));
@@ -25,10 +28,31 @@ export async function traceRuntime(store: Store) {
     };
   }
   const groups = clients("migrate");
-  await migrateReplicas(groups);
+  schema(); // Configuration errors stop the start; an outage does not.
+  // Registrations, health and the Console work without ClickHouse. Traces are
+  // refused and /readyz fails until every shard has been provisioned once.
+  let ready = false, waiting = groups, provisioning = false;
+  async function provision() {
+    if (provisioning || !waiting.some(group => group.length)) return;
+    provisioning = true;
+    try {
+      const rest = await migrateReplicas(waiting, process.env, ready);
+      if (!ready && rest.some(group => group.length)) store.warn({}, "clickhouse_replica_unavailable");
+      waiting = rest;
+      ready = true;
+    } catch (error) {
+      if (!(error instanceof ClickHouseError)) throw error;
+      if (!ready) store.warn({}, "clickhouse_unavailable");
+    } finally { provisioning = false; }
+  }
+  await provision();
+  if (!ready) store.clickhouseUnavailable = true;
+  // An outage may have ended just before this start: an open trace incident
+  // resolves only on a full window of evidence.
+  store.tracesLostAt = Date.now();
   let polling = false;
   async function diskCheck() {
-    if (polling) return;
+    if (polling || !ready) return;
     polling = true;
     try {
       const states = await Promise.all(groups.map(async group => {
@@ -48,8 +72,11 @@ export async function traceRuntime(store: Store) {
     finally { polling = false; }
   }
   await diskCheck();
-  const worker = new Worker(new URL(import.meta.url.endsWith(".ts") ? "./ingest-worker.ts" : "./ingest-worker.js",import.meta.url),
+  const source = import.meta.url.endsWith(".ts");
+  const worker = new Worker(new URL(source ? "./ingest-worker.ts" : "./ingest-worker.js",import.meta.url),
     {
+      // Not the --import options of the main thread, which may need its environment.
+      execArgv: source ? ["--import", "tsx"] : [],
       workerData: {...store.config,actorKey:undefined,alertToken:undefined,alertUrl:undefined},
       env: Object.fromEntries(Object.entries(process.env).filter(([name]) =>
         /^(?:HM_CLICKHOUSE_(?:URL|SHARDS|DATABASE|QUORUM|WRITE_USER|WRITE_PASSWORD)|NODE_EXTRA_CA_CERTS)$/.test(name))),
@@ -101,12 +128,14 @@ export async function traceRuntime(store: Store) {
   });
   const refresh = () => worker.postMessage({settings:gatewaySettings(store,Date.now(),false)});
   refresh();
+  const provisionTimer = setInterval(()=>{provision().catch(()=>store.warn({},"clickhouse_provisioning_failed"));},5000);
   const diskTimer = setInterval(diskCheck, 60000);
   const settingsTimer = setInterval(()=>{try {refresh();} catch {store.warn({},"gateway_refresh_failed");}},5000);
   const countersTimer = setInterval(()=>{try {flush();} catch {store.warn({},"gateway_counters_failed");}},10000);
   return {
+    ready: () => ready,
     send(input:TraceInput) {
-      if (dead || pending.size >= 64 || counters.length >= 100000) throw unavailable();
+      if (!ready || dead || pending.size >= 64 || counters.length >= 100000) throw unavailable();
       store.currentCredential(input.credential,input.now);
       return new Promise<TraceResult>((resolve,reject)=>{
         pending.set(++id,{resolve,reject});
@@ -114,6 +143,7 @@ export async function traceRuntime(store: Store) {
       });
     },
     async close() {
+      clearInterval(provisionTimer);
       clearInterval(diskTimer);
       clearInterval(settingsTimer);
       clearInterval(countersTimer);

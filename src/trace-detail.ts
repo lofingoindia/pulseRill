@@ -1,6 +1,7 @@
 import { visibleSpans } from "./trace-tree.js";
 import type { Scope, Span } from "./protocol.js";
 import type { Store } from "./store.js";
+import { ClickHouseError } from "./clickhouse.js";
 import { traceReader, traceTable } from "./trace-read.js";
 import { spanRow, type TraceResource, type TraceRow } from "./trace-row.js";
 import { otelView } from "./traces.js";
@@ -102,17 +103,27 @@ export async function traceDetail(store: Store, scope: Scope, id: string) {
     // Resolve the bounded producer set together, even across shards. The
     // references stay on the server, so 10,000 links cannot overflow a URL.
     const producers = await reader.query<Producer>(
-      `SELECT DISTINCT lower(hex(trace_id)) AS traceId, lower(hex(span_id)) AS spanId, service
+      `WITH linked AS (
+         SELECT toFixedString(unhex(JSONExtractString(producer, 'traceId')), 16) AS trace,
+                toFixedString(unhex(JSONExtractString(producer, 'spanId')), 8) AS span,
+                JSONExtractString(producer, 'service') AS name
+         FROM (SELECT x.producer AS producer ${slice}) WHERE producer != ''
+       ), bounds AS (
+         SELECT min(start) AS lo, max(finish) AS hi FROM ${traceTable("trace_index")}
+         WHERE app = {app:String} AND environment = {env:String}
+           AND trace_id GLOBAL IN (SELECT trace FROM linked)
+       )
+       SELECT DISTINCT lower(hex(trace_id)) AS traceId, lower(hex(span_id)) AS spanId, service
        FROM ${table}
        WHERE app = {app:String} AND environment = {env:String}
-         AND (trace_id, span_id, service) GLOBAL IN (
-           SELECT unhex(JSONExtractString(producer, 'traceId')),
-                  unhex(JSONExtractString(producer, 'spanId')),
-                  JSONExtractString(producer, 'service')
-           FROM (SELECT x.producer AS producer ${slice}) WHERE producer != ''
-         )`,
+         AND start >= (SELECT lo FROM bounds) AND start <= (SELECT hi FROM bounds)
+         AND (trace_id, span_id, service) GLOBAL IN (SELECT trace, span, name FROM linked)`,
       args,
-    );
+    ).catch((error: unknown) => {
+      // The trace itself is more use than this one mark on its links.
+      if (error instanceof ClickHouseError && error.limit) return [];
+      throw error;
+    });
     for (const producer of producers)
       retained.add(producerKey(producer.traceId, producer.spanId, producer.service));
   }

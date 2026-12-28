@@ -24,7 +24,7 @@ services:
       HM_CLICKHOUSE_MIGRATE_PASSWORD: ${HM_CLICKHOUSE_MIGRATE_PASSWORD:?run ./pulserill.sh install}
 
   clickhouse:
-    image: clickhouse/clickhouse-server:26.8
+    image: clickhouse/clickhouse-server:26.8.78.4
     restart: unless-stopped
     logging:
       driver: local

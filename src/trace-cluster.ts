@@ -42,11 +42,20 @@ export function clients(access: "read" | "write" | "migrate", env = process.env)
     clickHouse(access, { ...env, HM_CLICKHOUSE_URL: url })));
 }
 
+// A replica that just failed is tried last, so one that hangs costs its
+// timeout once every ten seconds and not on every request.
+const failed = new Map<string, number>();
 export async function onReplica<T>(group: ClickHouse[], run: (client:ClickHouse)=>Promise<T>) {
-  for (const client of group) {
-    try { return await run(client); }
-    catch (e) {
-      if (!(e instanceof ClickHouseError) || e.invalid) throw e;
+  const now = Date.now(), down = (client:ClickHouse) => Number((failed.get(client.host) ?? 0) > now);
+  for (const client of [...group].sort((a,b) => down(a)-down(b))) {
+    try {
+      const result = await run(client);
+      failed.delete(client.host);
+      return result;
+    } catch (e) {
+      // Another replica cannot answer what exceeds a query limit either.
+      if (!(e instanceof ClickHouseError) || e.invalid || e.limit) throw e;
+      failed.set(client.host, Date.now() + 10000);
     }
   }
   throw new ClickHouseError();

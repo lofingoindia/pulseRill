@@ -123,7 +123,7 @@ for (const scheme of ["light", "dark"] as const)
     // The custom tooltip explains the fix; no native title tooltip.
     await drops.locator(".drop-chip").hover();
     await expect(
-      page.getByRole("tooltip").filter({ hasText: /HM_MAX_TRACES_PER_MINUTE/ }),
+      page.getByRole("tooltip").filter({ hasText: /HM_MAX_SPANS_PER_SECOND/ }),
     ).toBeVisible();
     await expect(drops.locator("[title]")).toHaveCount(0);
     await settled(page);

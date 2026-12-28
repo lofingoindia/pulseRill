@@ -146,7 +146,7 @@ test("a match across midnight is bounded by trace start independently of page si
   assert.deepEqual([...first.data,...rest.data],all.data);
   assert.deepEqual((await traceList(f.store,{...q,route:""})).data,[]);
   assert.match(listSQL({...q,route:""}).sql,/mapContains/);
-  assert.match(listSQL(q).sql,/min\(m.matched\)/);
+  assert.match(listSQL(q).sql,/INTERVAL 1 HOUR AND service = /);
 });
 
 test("attribute pairs are exact, bound and scoped on list and service map routes", async t => {

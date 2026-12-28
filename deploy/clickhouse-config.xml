@@ -1,5 +1,7 @@
 <clickhouse>
   <timezone>UTC</timezone>
+  <!-- PulseRill runs on the same host. The default is 0.9. -->
+  <max_server_memory_usage_to_ram_ratio>0.6</max_server_memory_usage_to_ram_ratio>
   <!-- The Compose log driver rotates stderr. Avoid extra on-disk copies
        and query / payload logs that can contain parameter values. -->
   <logger replace="1">

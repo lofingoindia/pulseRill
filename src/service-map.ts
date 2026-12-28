@@ -20,7 +20,7 @@ export async function serviceMap(store: Store, q: TraceListQuery) {
           service, status, duration_us
        FROM ${traceTable("spans")}
        WHERE app = {app:String} AND environment = {env:String}
-         AND trace_id IN (SELECT unhex(arrayJoin(JSONExtract({ids:String}, 'Array(String)'))))
+         AND trace_id IN (SELECT toFixedString(unhex(arrayJoin(JSONExtract({ids:String}, 'Array(String)'))), 16))
          AND start >= fromUnixTimestamp64Micro({lo:Int64})
          AND start <= fromUnixTimestamp64Micro({hi:Int64})
        ORDER BY start, trace_id, span_id, received, service, instance, name

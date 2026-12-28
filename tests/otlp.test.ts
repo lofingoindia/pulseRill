@@ -320,14 +320,14 @@ test("official OpenTelemetry JS exporters (protobuf, gzip protobuf, JSON) are st
         assert.equal(stored.id, span.spanContext().spanId);
         assert.equal(stored.service, "api");
         assert.equal(stored.instance, "web-1");
-        // Sub-millisecond starts and nanosecond-exact durations are kept.
+        // Sub-millisecond starts are kept, durations to the microsecond.
         assert.equal(stored.start, millis(span.startTime), `${label} ${name} start`);
         assert.equal(
           stored.duration,
-          Number(
+          Math.round(Number(
             (BigInt(span.endTime[0]) - BigInt(span.startTime[0])) * 1000000000n +
               BigInt(span.endTime[1] - span.startTime[1]),
-          ) / 1e6,
+          ) / 1e3) / 1e3,
         );
         assert.equal(stored.otel.attributes["otel.scope.name"], "orders-instrumentation");
         assert.equal(stored.otel.attributes["otel.scope.version"], "1.2.3");
@@ -625,7 +625,7 @@ test("#165: a large export writes once and reads are answered while waiting for 
   }
 });
 
-test("#165: the network front runs at most two OTLP exports at once; reads are answered meanwhile, and every answer is an OTLP response", async () => {
+test("#165: OTLP exports hold no storage slot; reads are answered meanwhile, and every answer is an OTLP response", async () => {
   const f = fixture(env());
   register(f, "billing");
   const token = f.store.issue({ role: "ingest", owner: "tests", scopes: [f.scope], services: "*" }).token;
@@ -657,19 +657,13 @@ test("#165: the network front runs at most two OTLP exports at once; reads are a
     for (const response of await Promise.all(exports)) {
       statuses.push(response.status);
       assert.equal(response.headers.get("content-type"), "application/x-protobuf");
-      const body = Buffer.from(await response.arrayBuffer());
-      if (response.status === 200) assert.equal(body.length, 0);
-      else {
-        // Waiting behind the two running exports past the front's queue deadline.
-        assert.equal(response.status, 503);
-        assert.equal(response.headers.get("retry-after"), "1");
-        assert.deepEqual(decodeStatus(body, "protobuf"), { code: 14, message: "storage_capacity" });
-      }
+      assert.equal((await response.arrayBuffer()).byteLength, 0);
     }
-    assert.ok(statuses.filter((status) => status === 200).length >= 2, String(statuses));
+    // They wait for ClickHouse together, not behind each other.
+    assert.deepEqual(statuses, [200, 200, 200, 200]);
     const snapshot = await runtime.snapshot();
-    // Both slots were used and never more: four exports arrived together.
-    assert.equal(snapshot.execution.otlpPeak, 2);
+    assert.ok(snapshot.execution.traceWritePeak > 2);
+    assert.ok(snapshot.execution.traceWritePeak <= runtime.limits.traceWrites);
     assert.equal(snapshot.execution.unknown, 0, "no export outlived the front's deadline");
   } finally {
     await runtime.close();

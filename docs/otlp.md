@@ -154,7 +154,7 @@ Failures are a `google.rpc.Status` in the request's encoding (JSON for any other
 | 413    | `body_limit`, `decoded_body_limit`: over `HM_MAX_OTLP_DECODED_BYTES`                                  | no; send smaller batches                         |
 | 429 | Temporary gateway saturation | after Retry-After |
 | 503 | ClickHouse unavailable or storage pressure | after Retry-After |
-| 503    | `storage_pressure`, `storage_capacity` (the storage worker is busy: the export could not start within 1.5 seconds; or [too many large bodies](error-codes.md) were still arriving), `collector_unavailable` | after `Retry-After`  |
+| 503    | `storage_pressure`, `storage_capacity` (64 trace writes are waiting for ClickHouse and the export could not start within 1.5 seconds; or [too many large bodies](error-codes.md) were still arriving), `collector_unavailable` | after `Retry-After`  |
 An invalid row is a permanent client error. Partial acceptance reports the rejected count and reasons.
 A packet that cannot fit even an empty gateway allocation can receive 413. Spans admitted by the shared sampling policy are stored and the rest are reported in `partial_success`, for example `20 of 1500 spans rejected: span_quota 12, too_old 8`; per-source refusals name the sources (`source_disabled 40 (the service is disabled: shop/production/billing)`). Rejection reasons:
 

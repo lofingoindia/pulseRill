@@ -569,7 +569,7 @@ function warnOnce(event: ExportErrorEvent) {
       `PulseRill SDK export ${event.kind}${detail ? ` (${detail})` : ""}. ` +
         (event.kind === "rejected" && event.status === 200 && event.code === "trace_quota"
           ? "The collector's per-minute trace quota was full: spans of traces past it were dropped; the rest of the packet was stored. " +
-            "Lower sampleRate or maxTracesPerSecond on each instance, or raise the collector's HM_MAX_TRACES_PER_MINUTE. "
+            "Lower sampleRate or maxTracesPerSecond on each instance, or raise the collector's HM_MAX_SPANS_PER_SECOND (HM_MAX_TRACES_PER_MINUTE before ClickHouse). "
           : event.kind === "rejected" && event.status === 200 && event.code === "span_quota"
           ? "The collector's per-second span quota was full: the spans past it were dropped; the rest of the packet was stored. " +
             "Lower sampleRate or maxTracesPerSecond on each instance, or raise the collector's HM_MAX_SPANS_PER_SECOND. "

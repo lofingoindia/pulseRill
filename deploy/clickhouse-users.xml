@@ -16,6 +16,8 @@
       <networks><ip>::/0</ip></networks>
       <grants>
         <query>GRANT INSERT ON pulserill.*</query>
+        <!-- The materialized views read each inserted block as this user. -->
+        <query>GRANT SELECT ON pulserill.spans</query>
       </grants>
     </pulserill_write>
     <pulserill_migrate>

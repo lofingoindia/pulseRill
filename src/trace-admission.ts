@@ -11,6 +11,8 @@ export type CheckAdmission = (input: Admission) => Promise<Exclusions | null>;
 // Trailing groups without a refusal need no storage.
 const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 export const maxAdmissionGroups = 64000 * 3;
+// Every gateway polls all tokens each 5 seconds: about 700 KB at the limit.
+export const maxDecisions = 10000;
 export function encodeDenials(reasons: number[]) {
   let encoded = "";
   for (let i = 0; i < reasons.length; i += 3) {
@@ -48,10 +50,9 @@ export function checkAdmission(store: Store, input: Admission, now = Date.now())
     if (!proposed && bucket <= Math.floor(now/10000)+1) return decision;
   }
   if (!decision) return null;
-  // The control plane has one synchronous owner. Refuse new exceptions at
-  // capacity rather than evicting a decision still needed by another gateway.
-  if (store.one<{n:number}>("SELECT count(*) AS n FROM gateway_exclusions")!.n >= 100000)
-    throw Error("admission_capacity");
+  // The control plane has one synchronous owner. At capacity a decision is
+  // not shared; tokens still prevent a false acknowledgement.
+  if (store.one<{n:number}>("SELECT count(*) AS n FROM gateway_exclusions")!.n >= maxDecisions) return decision;
   store.run("INSERT OR REPLACE INTO gateway_exclusions VALUES(?,?,?,?,?,?)",
     token, decision.cutoff, decision.oldest, decision.denied, decision.ratio ?? null, now + 600000);
   return decision;

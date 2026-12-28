@@ -16,8 +16,8 @@ test("bounded list pages never skip a midnight, empty slice, boundary or microse
     do {
       const [time,cursorId]:string[] = (cursor ?? "").split(":");
       const page = await tracePage({app:"a",environment:"e",from,to,limit,cursor:time ? Number(time):undefined,cursorId},
-        async s=>rows.filter(r=>r.started >= s.from && r.started < s.to &&
-          (r.started < s.beforeStart || (r.started === s.beforeStart && r.id < s.beforeId))).slice(0,s.limit));
+        async s=>({rows:rows.filter(r=>r.started >= s.from && r.started < s.to &&
+          (r.started < s.beforeStart || (r.started === s.beforeStart && r.id < s.beforeId))).slice(0,s.limit)}));
       seen.push(...page.data.map(row=>row.id));
       cursor=page.nextCursor;
       assert(++pages < 20);

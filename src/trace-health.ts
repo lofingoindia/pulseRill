@@ -14,6 +14,7 @@ type Requests = {
 type Minute = Source & Requests & { bucket: number };
 const name = (s: Source) => JSON.stringify([s.app, s.environment, s.service]);
 const snapshots = new WeakMap<Store, Map<string, Minute[]>>();
+const failedOnce = new WeakSet<Store>();
 
 const windowStart = (now: number) => Math.floor((now - 300000) / 60000) * 60000;
 const empty = (): Requests => ({
@@ -58,9 +59,17 @@ export async function refreshTraceHealth(store: Store, now = Date.now()) {
     }
     snapshots.set(store, next);
     store.clickhouseUnavailable = false;
+    failedOnce.delete(store);
+    if (store.diskStatus === "disk_full") store.tracesLostAt = now;
   } catch {
+    // One slow or failed query is no outage: the last snapshot serves once more.
+    if (snapshots.has(store) && !failedOnce.has(store)) {
+      failedOnce.add(store);
+      return;
+    }
     if (store.clickhouseStatus !== "unavailable") store.warn({}, "clickhouse_unavailable");
     store.clickhouseUnavailable = true;
+    store.tracesLostAt = now;
   }
 }
 

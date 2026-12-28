@@ -679,25 +679,26 @@ test("readiness fails once health evaluation has not succeeded for two minutes, 
   t.mock.timers.enable({ apis: ["setInterval"] });
   const monitor = await createMonitor({ config: f.config, store: f.store, logger: false });
   const status = async (path: string) => (await monitor.app.inject(path)).statusCode;
-  const tick = (seconds: number) => {
+  const tick = async (seconds: number) => {
     ahead += seconds * 1000;
     t.mock.timers.tick(15000);
+    await pause(5); // The evaluation asks ClickHouse first.
   };
   try {
     ahead = 110000; // a slow start or maintenance pass
     assert.equal(await status("/readyz"), 200);
-    tick(0);
+    await tick(0);
     // The evaluator fails; storage itself reports no failure.
     const broken = t.mock.method(f.store, "services", () => {
       throw new Error("evaluation failed");
     });
-    tick(110);
+    await tick(110);
     assert.equal(await status("/readyz"), 200);
-    tick(15);
+    await tick(15);
     assert.deepEqual([await status("/readyz"), await status("/healthz")], [503, 200]);
     assert.equal(f.store.storage().failure, null);
     broken.mock.restore();
-    tick(15);
+    await tick(15);
     assert.equal(await status("/readyz"), 200);
   } finally {
     t.mock.timers.reset();

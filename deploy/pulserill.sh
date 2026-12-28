@@ -159,17 +159,25 @@ node_free_basename() { sed -n 's|.*"'"$1"'":"/backups/\([^"]*\)".*|\1|p' <<<"$2"
 
 # Stage secrets and overrides with the image switch. Existing compose files
 # remain byte-for-byte unchanged, including an implicit user override.
+# Pull before anything stops: a slow or failed download must not add downtime.
+ensure_clickhouse() {
+  [ -z "$(env_value MANAGED)" ] && [ -f clickhouse.yaml ] || return 0
+  local img; img="$(sed -n 's/^    image: //p' clickhouse.yaml)"
+  [ -z "$img" ] || ensure_image "$img"
+}
+default_files() { # what Compose reads without COMPOSE_FILE
+  local override
+  for override in compose.override.yaml compose.override.yml docker-compose.override.yaml docker-compose.override.yml; do
+    if [ -f "$override" ]; then echo "compose.yaml:$override"; return; fi
+  done
+  echo compose.yaml
+}
 configure_clickhouse() (
   config_file="$(mktemp "$PWD/.env.XXXXXX")" || exit 1
   trap 'rm -f "$config_file"' EXIT
   cat .env > "$config_file" || exit 1
   files="$(env_value COMPOSE_FILE)"
-  if [ -z "$files" ]; then
-    files=compose.yaml
-    for override in compose.override.yaml compose.override.yml docker-compose.override.yaml docker-compose.override.yml; do
-      if [ -f "$override" ]; then files+=":$override"; break; fi
-    done
-  fi
+  [ -n "$files" ] || files="$(default_files)"
   override=clickhouse.yaml
   if [ -n "$(env_value MANAGED)" ]; then
     override=clickhouse-managed.yaml
@@ -188,12 +196,13 @@ configure_clickhouse() (
   fi
   [ -f "$override" ] || die "missing $override"
   IFS=: read -ra list <<<"$files"
-  files=""
-  for file in "${list[@]}"; do
+  # Directly after compose.yaml, so the operator's own overrides still win.
+  files="${list[0]}:$override"
+  for file in "${list[@]:1}"; do
     case "$file" in clickhouse.yaml|clickhouse-managed.yaml) continue ;; esac
-    files+="${files:+:}$file"
+    files+=":$file"
   done
-  set_env COMPOSE_FILE "$files:$override" "$@" || exit 1
+  set_env COMPOSE_FILE "$files" "$@" || exit 1
   docker compose --env-file "$config_file" config --quiet >/dev/null 2>&1 || die "invalid Compose or ClickHouse configuration"
   mv "$config_file" .env || exit 1
 )
@@ -346,13 +355,14 @@ case "$cmd" in
     new="${2:-}"; [ -n "$new" ] || die "usage: ./pulserill.sh update IMAGE"
     old="$(image)"
     ensure_image "$new"
+    ensure_clickhouse
     [ "$new" != "$old" ] || die "$new is already the configured image"
     log "updating $old (version $(image_version "$old")) -> $new (version $(image_version "$new"))"
     # A new update replaces what ./pulserill.sh rollback would undo. Cleared
     # before stopping, so an interrupted update never leaves a rollback to an
     # older backup; restored if this update stops before switching.
     remember_env
-    unchanged() { revert_env; compose up -d; die "$1. Original settings restored"; }
+    unchanged() { revert_env; compose up -d; die "$1; nothing was changed"; }
     set_env PULSERILL_ROLLBACK_IMAGE "" PULSERILL_ROLLBACK_BACKUP ""
     compose stop pulserill || unchanged "could not stop PulseRill"
     # The backup is taken by the release being replaced. Neither release's
@@ -431,17 +441,25 @@ case "$cmd" in
       die "restore failed; new volume $target left for inspection"
     fi
     remember_env
+    reverted=()
     if [ -n "${PULSERILL_REVERT:-}" ] && [ -f .env.rollback ]; then
       # A pre-ClickHouse release must be able to boot even if ClickHouse never started.
-      if [[ ":$(env_value COMPOSE_FILE):" = *:clickhouse.yaml:* ]] && ! grep -q 'clickhouse\.yaml' .env.rollback; then
+      # Only the Compose files go back; settings changed since the update stay.
+      files="$(read_env .env.rollback | sed -n 's/^COMPOSE_FILE=//p')"
+      if [[ ":$(env_value COMPOSE_FILE):" = *:clickhouse.yaml:* && ":$files:" != *:clickhouse.yaml:* ]]; then
         compose rm -sf clickhouse || true # preserve the named volume
       fi
-      config_file=.env.reverting
-      cp -p .env.rollback "$config_file"
+      [ -n "$files" ] || files="$(default_files)" # Compose refuses an empty COMPOSE_FILE
+      reverted=(COMPOSE_FILE "$files")
     fi
     # A restore is a new starting point: nothing is left for rollback to undo.
-    set_env PULSERILL_DATA_VOLUME "$target" PULSERILL_IMAGE "$img" PULSERILL_ROLLBACK_IMAGE "" PULSERILL_ROLLBACK_BACKUP ""
-    if [ "$config_file" != .env ]; then mv "$config_file" .env; config_file=.env; fi
+    set_env PULSERILL_DATA_VOLUME "$target" PULSERILL_IMAGE "$img" PULSERILL_ROLLBACK_IMAGE "" PULSERILL_ROLLBACK_BACKUP "" "${reverted[@]}"
+    if [ -z "${PULSERILL_REVERT:-}" ] && [ -f clickhouse.yaml ]; then
+      # A new host, or a backup from before ClickHouse was required.
+      ensure_clickhouse
+      configure_clickhouse || { revert_env; die "could not prepare ClickHouse; .env is back as it was"; }
+      load_env
+    fi
     if ! restore_clickhouse || ! wait_healthy 180; then
       revert_env # back to the configuration before this restore, first
       log "the restore failed or the restored installation did not become healthy"

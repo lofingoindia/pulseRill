@@ -1,5 +1,5 @@
 import { topology } from "./trace-cluster.js";
-import type { ClickHouse } from "./clickhouse.js";
+import { ClickHouseError, type ClickHouse } from "./clickhouse.js";
 import { ExpectedError } from "./expected-error.js";
 
 const expiry = "toDateTime(start) + toIntervalDay(retention_days)";
@@ -142,11 +142,26 @@ export async function migrate(client: ClickHouse, env = process.env) {
 
 // Do not publish settings or start the embedded gateway with partially
 // provisioned targets. Failover is safe after this initial barrier.
-export async function migrateReplicas(groups: ClickHouse[][], env = process.env) {
-  for (const [index,group] of groups.entries()) for (const admin of group) {
-    await migrate(admin, env);
-    if (index === 0) for (const sql of historySchema(env)) await admin.command(sql);
+// Replicas that do not answer cannot take a write either. They are returned to
+// be provisioned later, as long as one replica of their shard is complete.
+/** `provisioned`: every shard already has a replica that serves. */
+export async function migrateReplicas(groups: ClickHouse[][], env = process.env, provisioned = false) {
+  const waiting: ClickHouse[][] = [];
+  for (const [index,group] of groups.entries()) {
+    waiting.push([]);
+    for (const admin of group) {
+      try { await admin.query("SELECT 1", {}, 3000); }
+      catch (error) {
+        if (!(error instanceof ClickHouseError)) throw error;
+        waiting[index].push(admin);
+        continue;
+      }
+      await migrate(admin, env);
+      if (index === 0) for (const sql of historySchema(env)) await admin.command(sql);
+    }
+    if (!provisioned && group.length && waiting[index].length === group.length) throw new ClickHouseError();
   }
+  return waiting;
 }
 
 // SDK history belongs to the control shard. A complete rollup supersedes

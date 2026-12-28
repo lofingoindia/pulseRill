@@ -12,6 +12,9 @@ export function historyReader(): Pick<ClickHouse,"query"> {
     onReplica(group, db => db.query<T>(sql,params)) };
 }
 
+/** Metric and event packets that may wait in SQLite for ClickHouse. */
+const maxPending = 50000;
+
 type Snapshot = Scope & { resolution?: number };
 export function retention(policy:Policy, row: Snapshot) {
   return row.resolution === 60000 ? policy.minuteDays :
@@ -23,6 +26,9 @@ export function retention(policy:Policy, row: Snapshot) {
 export function enqueueHistory(store:Store, target:HistoryTarget, batch:Identity, rows:Snapshot[], now:number) {
   if (!rows.length || store.memoryTraces) return;
   const policy = store.policy(batch).policy;
+  // Bound what an outage can add to the control database.
+  if (store.one<{waiting:number}>("SELECT count(*) AS waiting FROM (SELECT 1 FROM history_pending LIMIT ?)",maxPending)!.waiting >= maxPending)
+    throw new MonitorError(503,"clickhouse_unavailable",undefined,30);
   const payload = JSON.stringify(rows.map(row => ({...row,retention_days:retention(policy,row)})));
   const packet = packetKey(target,batch);
   store.run("INSERT INTO history_pending(packet,target,payload,created) VALUES(?,?,?,?)",
@@ -49,56 +55,96 @@ export async function historyRuntime(store: Store) {
       else store.run("DELETE FROM history_pending WHERE version=?",item.version);
     }),
   );
+  // A restored SQLite backup counts from an older version than ClickHouse holds,
+  // and the older version would win. Time keeps versions above every earlier one.
+  store.transaction(() => {
+    store.run("INSERT INTO sqlite_sequence(name,seq) SELECT 'history_pending',0 WHERE NOT EXISTS(SELECT 1 FROM sqlite_sequence WHERE name='history_pending')");
+    store.run("UPDATE sqlite_sequence SET seq=max(seq,?) WHERE name='history_pending'",Date.now()*1000);
+  });
+  let ready = false;
   // Import pre-upgrade SDK data only. A crash before cursor commit repeats
   // identical complete snapshots. A live snapshot always wins over version 0.
-  for (const source of ["rollups","events"] as const) {
-    const key = "history_" + source + "_cursor";
-    const target = source === "rollups" ? "metric_rollups" : "events";
-    let cursor = await importCursor(store,target);
-    while (cursor >= 0) {
-      const page = store.all<Snapshot & {pos:number}>(
-        "SELECT rowid AS pos,* FROM " + source + " WHERE rowid>?" +
-        (source === "rollups" ? " AND instance<>''" : "") + " ORDER BY rowid LIMIT 2000", cursor);
-      if (page.length) {
-        const policies = new Map<string,Policy>();
-        const rows = page.map(({pos,...row}) => {
-          void pos;
-          const name = JSON.stringify([row.app,row.environment]);
-          if (!policies.has(name)) policies.set(name,store.policy(row).policy);
-          return {...row, version:0, retention_days:retention(policies.get(name)!,row)};
-        });
-        const token = createHash("sha256").update(target).update(JSON.stringify(rows)).digest("hex");
-        await onReplica(group, db => db.insert(target,rows,token));
+  const load = async () => {
+    for (const source of ["rollups","events"] as const) {
+      const key = "history_" + source + "_cursor";
+      const target = source === "rollups" ? "metric_rollups" : "events";
+      let cursor = await importCursor(store,target);
+      while (cursor >= 0) {
+        const page = store.all<Snapshot & {pos:number}>(
+          "SELECT rowid AS pos,* FROM " + source + " WHERE rowid>?" +
+          (source === "rollups" ? " AND instance<>''" : "") + " ORDER BY rowid LIMIT 2000", cursor);
+        if (page.length) {
+          const policies = new Map<string,Policy>();
+          const rows = page.map(({pos,...row}) => {
+            void pos;
+            const name = JSON.stringify([row.app,row.environment]);
+            if (!policies.has(name)) policies.set(name,store.policy(row).policy);
+            return {...row, version:0, retention_days:retention(policies.get(name)!,row)};
+          });
+          const token = createHash("sha256").update(target).update(JSON.stringify(rows)).digest("hex");
+          await onReplica(group, db => db.insert(target,rows,token));
+        }
+        cursor = page.length === 2000 ? page[page.length-1].pos : -1;
+        store.run("UPDATE metadata SET value=? WHERE key=?",cursor,key);
       }
-      cursor = page.length === 2000 ? page[page.length-1].pos : -1;
-      store.run("UPDATE metadata SET value=? WHERE key=?",cursor,key);
     }
-  }
-  let recovering = false;
+    ready = true;
+  };
+  await load().catch(error => {
+    // Resume the import at its cursor once ClickHouse is back.
+    if (!(error instanceof ClickHouseError) || error.invalid) throw error;
+    store.warn({},"clickhouse_unavailable");
+  });
+  // A packet is already durable in SQLite, so no request waits for ClickHouse
+  // or holds a storage slot meanwhile. During an outage, or with many packets
+  // on their way, only the timer below tries.
+  let recovering = false, down = !ready, closed = false, sending = 0;
+  const attempt = async (item: Delivery) => {
+    sending++;
+    try {
+      await delivery.send(item);
+      down = false;
+    } catch (error) {
+      if (!(error instanceof ClickHouseError && error.invalid)) down = true;
+      else store.warn({},"history_row_refused");
+    } finally { sending--; }
+  };
   const recover = async () => {
     if (recovering) return;
     recovering = true;
     try {
-      const pending = store.all<Delivery>("SELECT * FROM history_pending WHERE invalid=0 ORDER BY version LIMIT 16");
-      await Promise.allSettled(pending.map(item => delivery.send(item)));
+      // A refused legacy row keeps /readyz failing, not new packets waiting.
+      if (!ready) await load().catch(error => {
+        if (!(error instanceof ClickHouseError) || !error.invalid) throw error;
+        store.warn({},"history_import_failed");
+      });
+      for (let more = true; more && !closed;) {
+        // A few probes while it is down, then drain the backlog.
+        const limit = down ? 8 : 128;
+        const pending = store.all<Delivery>("SELECT * FROM history_pending WHERE invalid=0 ORDER BY version LIMIT ?",limit);
+        if (!pending.length) down = false;
+        await Promise.all(pending.map(attempt));
+        more = !down && pending.length === limit;
+      }
       store.run("DELETE FROM history_pending WHERE version IN (SELECT version FROM history_pending WHERE invalid=1 AND created<? LIMIT 64)",Date.now()-600000);
-    } catch { store.warn({},"history_delivery_failed"); }
+    } catch (error) {
+      // An outage was reported when it began; this runs every second.
+      if (!(error instanceof ClickHouseError)) store.warn({},"history_delivery_failed");
+    }
     finally { recovering=false; }
   };
-  await recover();
+  void recover();
   const timer = setInterval(recover,1000);
   return {
     async confirm(kind:string, batch: Identity) {
       const packet = packetKey(kind === "metrics" ? "metric_rollups" : "events",batch);
       const item = store.one<Delivery>("SELECT * FROM history_pending WHERE packet=?",packet);
       if (!item) return;
-      try { await delivery.send(item); }
-      catch(error) {
-        if (error instanceof ClickHouseError && error.invalid) throw new MonitorError(400,"invalid_row");
-        throw new MonitorError(503,"clickhouse_unavailable",undefined,1);
-      }
+      if (item.invalid) throw new MonitorError(400,"invalid_row");
+      if (!down && sending < 64) void attempt(item);
     },
-    async close() { clearInterval(timer); await delivery.close(); },
+    ready: () => ready,
+    async close() { closed = true; clearInterval(timer); await delivery.close(); },
   };
 }
 

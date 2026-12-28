@@ -12,6 +12,7 @@ import { readMetrics } from "../src/trace-metrics.js";
 import { evaluateHealth, serviceEvidence } from "../src/health.js";
 import { defaultPolicy } from "../src/config.js";
 import { createMonitor } from "../src/server.js";
+import { defaultDiagnostics } from "../src/protocol.js";
 import type { HealthStatus, MetricsBatch, SpanV2 } from "../src/protocol.js";
 import type { Incident, State } from "../src/store.js";
 import { fixture } from "./fixture.js";
@@ -526,6 +527,8 @@ simulated("the SQLite metric series ceiling cannot suppress requests from ClickH
 });
 
 simulated("heartbeat reason text cannot suppress a failure", s => {
+  s.store.run("UPDATE services SET config=json_set(config,'$.diagnostics',json(?))",
+    JSON.stringify({ ...defaultDiagnostics, reasons: [...defaultDiagnostics.reasons, "clickhouse_unavailable"] }));
   s.minutes(5, () => s.beat("Down", "clickhouse_unavailable"));
   assert.deepEqual(s.events(), ["opened"]);
 });
@@ -563,8 +566,12 @@ simulated("an unavailable trace store alone opens no incident and cannot resolve
   assert.equal(s.state(), "Unknown clickhouse_unavailable");
   assert.deepEqual(s.events(), ["opened"]);
   assert.equal(s.incidents()[0].resolved, null);
+  // The minutes of the outage are still missing: silence proves nothing yet.
   s.store.clickhouseUnavailable = false;
-  s.minutes(2, s.beat);
+  s.store.tracesLostAt = s.clock.now;
+  s.minutes(4, s.beat);
+  assert.deepEqual(s.events(), ["opened"]);
+  s.minutes(3, s.beat);
   assert.deepEqual(s.events(), ["opened", "resolved"]);
 });
 
@@ -666,6 +673,10 @@ test("one snapshot covers all services, rejects invalid results and alerts the o
   assert.match(queries[0], /sumForEachMerge/);
   assert.match(queries[0], /GROUP BY app, environment, service, minute/);
   mode = "invalid";
+  // One failed query is no outage; the next one is.
+  await refreshTraceHealth(store, now);
+  assert.equal(store.clickhouseStatus, "normal");
+  assert.equal(evidence().signals.requests, 10);
   await refreshTraceHealth(store, now);
   assert.equal(store.clickhouseStatus, "unavailable");
   assert.equal(evidence().signals.requests, 0);
@@ -687,5 +698,5 @@ test("one snapshot covers all services, rejects invalid results and alerts the o
   await refreshTraceHealth(store, now);
   assert.equal(store.clickhouseStatus, "normal");
   assert.equal(evidence().signals.requests, 10);
-  assert.equal(queries.length, 4);
+  assert.equal(queries.length, 5);
 });

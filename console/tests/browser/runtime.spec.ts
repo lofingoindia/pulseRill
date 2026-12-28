@@ -29,6 +29,9 @@ test("K: compiled production entry owns one existing Fastify/SQLite runtime and 
         HM_CONSOLE_ORIGIN: origin,
         HM_DISK_HEADROOM_MB: "0",
         HM_REQUESTS_PER_MINUTE: "1000",
+        // Nothing listens there. The Console serves without it, although the
+        // collector is not ready before it created its tables.
+        HM_CLICKHOUSE_URL: "http://127.0.0.1:1",
       },
       stdio: ["ignore", "pipe", "pipe"],
     },
@@ -66,14 +69,14 @@ test("K: compiled production entry owns one existing Fastify/SQLite runtime and 
             );
           }
           try {
-            return (await fetch(origin + "/readyz")).status;
+            return (await (await fetch(origin + "/readyz")).json()).status;
           } catch {
-            return 0;
+            return "";
           }
         },
         { timeout: 10000 },
       )
-      .toBe(200);
+      .toBe("unavailable");
     const page = await context.newPage();
     await page.goto("/login");
     mkdirSync(

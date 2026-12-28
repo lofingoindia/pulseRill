@@ -4,7 +4,7 @@ import type { Configuration } from "./config.js";
 import { ClickHouseError } from "./clickhouse.js";
 import type { Credential, OtlpTraces } from "./store.js";
 import type { GatewaySettings } from "./trace-settings.js";
-import { TraceQuota, traceToken, keepTrace, samplingRatio } from "./trace-policy.js";
+import { TraceQuota, traceToken, selectionToken, keepTrace, samplingRatio } from "./trace-policy.js";
 import { decodeExport } from "./otlp.js";
 import { OtlpDecodeError, type OtlpEncoding } from "./otlp-wire.js";
 import { defaultDiagnostics, mayIngest, MonitorError, type Registration, type Scope,
@@ -56,6 +56,7 @@ export class TraceGateway {
   private config: Configuration;
   private write: TraceWriter;
   private active = 0;
+  private admissionRetryAfter = 0;
   private overflow = new Map<string,number>();
   takeOverflow() {
     const counts = [...this.overflow].map(([app,rejectedSpans])=>({app,rejectedSpans,stored:0}));
@@ -86,7 +87,8 @@ export class TraceGateway {
   }
   private token({body,credential,packet,encoding}: Pick<TraceInput,"body"|"credential"|"packet"|"encoding">) {
     const {scopes,service,services} = credential.spec;
-    return traceToken(body, scopes[0], packet, this.version, service ?? (Array.isArray(services) ? [...services].sort() : services),encoding);
+    // Compression and spacing do not make an SDK packet a new one.
+    return traceToken(packet ? Buffer.from(JSON.stringify(packet)) : body, scopes[0], packet, this.version, service ?? (Array.isArray(services) ? [...services].sort() : services),encoding);
   }
   prepare(input:TraceInput) {
     return this.validate(input).admit();
@@ -110,6 +112,9 @@ export class TraceGateway {
         throw error;
       }
     }
+    // The position in the request identifies each span in a partial selection.
+    let position = 0;
+    const positions = new Map<TraceRow,number>();
     let sent = packet?.end ?? 0;
     if (decoded) for (const group of decoded.packets)
       for (const item of group.spans) sent = Math.max(sent, item.start + item.durationMs);
@@ -151,6 +156,7 @@ export class TraceGateway {
         if (error.code === "unknown_source" || error.code === "source_disabled")
           exclusions[index] = error.code === "source_disabled" ? 1 : 2;
         decoded!.outcome.reject(error.code,batch.spans.length+batch.invalid,batch.identity);
+        position += batch.spans.length;
         continue;
       }
       if ("invalid" in batch && batch.invalid) reject(batch,"invalid_span",batch.invalid);
@@ -159,6 +165,7 @@ export class TraceGateway {
       const prepared = prepareResource(resource);
       for (const item of batch.spans) {
         const end = item.start+item.durationMs;
+        const at = position++;
         earliest = Math.min(earliest,end);
         latest = Math.max(latest,end);
         if (!resource) checkV1(source.service,item as Span,now,service=>this.sources.has(sourceKey({...scope,service})));
@@ -169,19 +176,20 @@ export class TraceGateway {
         bytes += traceRowBytes(row);
         if (bytes > 32*1024*1024) throw new MonitorError(413,"body_limit");
         candidates.push(row);
+        positions.set(row,at);
         counts.set(row.t,(counts.get(row.t) ?? 0)+1);
       }
     }
     if (exclusions.length > maxAdmissionGroups) throw new MonitorError(413,"body_limit");
     const proposed = outsideWindow || exclusions.length ? {cutoff,oldest,denied:encodeDenials(exclusions)} : undefined;
-    // Even two timestamps newer than a stale snapshot can straddle a
-    // previous attempt's skew limit. Equal end times cannot straddle it.
-    const boundary = settings.at + config.traceClockSkewMs - 5000;
     // The controller can still schedule the interval two buckets ahead.
     // A stale receiver must not infer a 100% ratio from a missing bucket.
     const bucket = Math.floor(sent / 10000);
     const sampling = multipleTraces && (proposed || bucket > Math.floor(settings.at/10000)+1)
       ? {app:scope.app, bucket} : undefined;
+    // Even two timestamps newer than a stale snapshot can straddle a
+    // previous attempt's skew limit. Equal end times cannot straddle it.
+    const boundary = settings.at + config.traceClockSkewMs - 5000;
     const check = candidates.length > 0 && (!!proposed || !!sampling || this.partial.has(token) ||
       services.size > 1 || (earliest < latest && (latest > boundary || earliest < oldest + 10000)));
     // Reserve capacity only for the original selection, never the larger
@@ -199,8 +207,7 @@ export class TraceGateway {
       });
       if (settings.gatewayCount > 1 && !this.quota.reserve(scope.app,now,limit,rows.length)) {
         this.overflow.set(scope.app,(this.overflow.get(scope.app)??0)+candidates.length);
-        if (rows.length > limit) throw new MonitorError(413,"span_window");
-        throw new MonitorError(429,"gateway_busy",undefined,10-Math.floor(now/1000)%10);
+        throw new MonitorError(429,"span_quota",undefined,10-Math.floor(now/1000)%10);
       }
       const reasons = new Map<string,number>();
       for (const drop of drops.values()) reasons.set(drop.reason,(reasons.get(drop.reason)??0)+drop.spans);
@@ -210,7 +217,8 @@ export class TraceGateway {
         message:decoded && rejectedSpans ? decoded.outcome.message(decoded.total) : "",
         drops:[...drops.values()], app:scope.app, stored:rows.length, credential:credential.id,
       };
-      return {rows,token,result,bytes};
+      return {rows,result,bytes,
+        token:rows.length === position ? token : selectionToken(token,rows.map(row=>positions.get(row)!))};
     };
     return {admit,token,bytes,proposed,check,sampling};
   }
@@ -223,8 +231,9 @@ export class TraceGateway {
     const key = packet ? JSON.stringify([packet.app,packet.environment,packet.service,packet.instance,packet.boot,packet.sequence]) : token;
     const old = this.receipts.get(key);
     if (old && old.until > now) {
-      if (old.token !== token) throw new MonitorError(409,"batch_conflict");
-      return {...await old.result,duplicate:true,drops:[],stored:0};
+      if (old.token === token) return {...await old.result,duplicate:true,drops:[],stored:0};
+      // A conflict means "already stored" to an SDK, so wait for the outcome.
+      if (await old.result.then(()=>true,()=>false)) throw new MonitorError(409,"batch_conflict");
     }
     if (this.settings.blocked) throw unavailable();
     const result = this.commit(input);
@@ -238,17 +247,24 @@ export class TraceGateway {
     try { return await result; }
     catch (error) { this.receipts.delete(key); throw error; }
   }
+  // Ingest does not depend on the control plane: without an answer the
+  // gateway's own selection stands, under a token of its own.
+  private async decision(request: Parameters<CheckAdmission>[0]) {
+    if (Date.now() < this.admissionRetryAfter) return null;
+    try { return await this.admission(request); }
+    catch { this.admissionRetryAfter = Date.now() + 5000; return null; }
+  }
   private async commit(input:TraceInput) {
     if (this.active >= 64 || this.bytes >= 64*1024*1024) throw unavailable();
     let prepared = this.validate(input);
     let reserved = 0;
     let ratio: number | null | undefined;
-    const {token,bytes} = prepared;
+    const {bytes} = prepared;
     this.active++;
     this.bytes += bytes;
     try {
       if (prepared.check) {
-        const original = await this.admission({token,proposed:prepared.proposed,sampling:prepared.sampling});
+        const original = await this.decision({token:prepared.token,proposed:prepared.proposed,sampling:prepared.sampling});
         ratio = original?.ratio;
         if (original && (original.cutoff !== Number.MAX_SAFE_INTEGER || original.denied) &&
             (original.cutoff !== prepared.proposed?.cutoff || original.oldest !== prepared.proposed?.oldest ||
@@ -256,7 +272,7 @@ export class TraceGateway {
           prepared = this.validate(input,original);
         }
       }
-      const {rows,result} = prepared.admit(ratio);
+      const {rows,result,token} = prepared.admit(ratio);
       reserved = rows.length;
       if (rows.length) {
         await this.operations?.apply(rows);

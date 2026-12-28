@@ -12,7 +12,7 @@ Contains SDK version 1.1.1.
 
 - Filter spans by attribute and explore cross-service calls in the Console. Optional S3 storage and Collector tail sampling guides are available.
 - Run separate HTTPS ingest gateways with replicated shards and Keeper. SDK metrics and events now have ClickHouse history, with SQLite admission and local health preserved. Schema 20 records pending history writes.
-- ClickHouse 26.8 is required for traces. Use the new installer and allow at least 4 GB RAM. Old SQLite traces stay in the rollback copy and are not imported. The default is seven days.
+- ClickHouse 26.8 is required for traces. Use the new installer and allow at least 4 GB RAM. Old SQLite traces stay in the rollback copy and are not imported; the live database deletes them with age. The default is seven days.
 - SDK 1.1.1 preserves trace packets on timeout. Lists and details check completeness on read. Trace admission uses a per-app span rate.
 
 - Two guides, [Node.js monitoring](docs/nodejs-monitoring.md) and an [OpenTelemetry tracing walkthrough](docs/opentelemetry-tracing.md), and an [index of all documentation](docs/README.md).

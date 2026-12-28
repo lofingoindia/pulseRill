@@ -4,6 +4,7 @@ import { registerGatewayControl } from "./gateway-control.js";
 import { readMetrics } from "./trace-metrics.js";
 import { refreshTraceHealth } from "./trace-health.js";
 import { traceRuntime } from "./trace-runtime.js";
+import { ClickHouseError } from "./clickhouse.js";
 import Fastify, {
   LogController,
   type FastifyRequest,
@@ -315,6 +316,8 @@ export async function createMonitor(
       { softBytes: config.softBytes, hardBytes: config.hardBytes },
       "HM_STORAGE_SOFT_MB is above 70% of HM_STORAGE_HARD_MB; 70% is used",
     );
+  if (process.env.HM_MAX_TRACES_PER_MINUTE)
+    app.log.warn("HM_MAX_TRACES_PER_MINUTE has no effect any more; use HM_MAX_SPANS_PER_SECOND");
   const loopDelay = monitorEventLoopDelay({ resolution: 20 });
   if (options.timers !== false) loopDelay.enable();
   let cpuStart = process.cpuUsage(),
@@ -458,7 +461,10 @@ export async function createMonitor(
     credentials.set(request, credential);
   });
   app.setErrorHandler((error, _request, reply) => {
-    const safe = error instanceof MonitorError ? error : null;
+    const safe = error instanceof MonitorError ? error
+      : error instanceof ClickHouseError
+        ? error.limit ? new MonitorError(413, "query_limit") : new MonitorError(503, "clickhouse_unavailable", undefined, 1)
+        : null;
     // Rate limits reopen at the next minute.
     if (
       safe &&
@@ -838,7 +844,8 @@ export async function createMonitor(
       service.environment,
       service.service,
     );
-    const evidence = serviceEvidence(store, service);
+    const { tracesLost, ...evidence } = serviceEvidence(store, service);
+    void tracesLost;
     return {
       ...service,
       status:
@@ -1528,6 +1535,7 @@ export async function createMonitor(
     const unavailable =
       stopped ||
       storage.failure ||
+      !gateway.ready() || history?.ready() === false ||
       storage.pressure === "hard" ||
       // Outages would go unnoticed; far above one slow maintenance pass.
       (options.timers !== false && performance.now() - lastEvaluated > 120000);

@@ -251,6 +251,8 @@ async function checkHealthOutage(env) {
     assert.deepEqual(events(),["opened"]);
     assert.equal(control.one("SELECT service FROM incidents WHERE resolved IS NULL").service,"failing");
     await kill(database);
+    // A single failed query is served from the last snapshot.
+    await refreshTraceHealth(control,base + 20*15000);
     for (let tick=20;tick<44;tick++) {
       const now = base + tick*15000;
       await refreshTraceHealth(control,now);

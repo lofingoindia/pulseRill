@@ -21,7 +21,8 @@ test("guard warns at 25%, drops all retention classes of one old day at 15% and 
   assert.equal(await guardDisk(db, now), "low_disk");
   assert.deepEqual(calls, []);
   assert.equal(await guardDisk(db, now), "low_disk");
-  assert.deepEqual(calls, ["id-0", "id-1", "id-2", "id-3"]);
+  // service_minute, events and today stay.
+  assert.deepEqual(calls, ["id-0", "id-1", "id-2"]);
   assert.equal(await guardDisk(db, now), "disk_full");
 });
 
@@ -37,7 +38,7 @@ test("a failed cleanup remains blocked and an unavailable probe cannot invent fr
   await assert.rejects(guardDisk({...db, async query() { return []; }}), /disk_measurement_failed/);
 });
 
-test("an older aggregate-only day goes before newer span partitions", async () => {
+test("the small request history is never dropped for space; a day of spans is, whatever its size", async () => {
   const removed: string[] = [];
   const db = {
     async query<T>(sql: string) {
@@ -46,10 +47,11 @@ test("an older aggregate-only day goes before newer span partitions", async () =
         {name: "spans", day: "2026-12-23", part: "new"},
       ]) as T[];
     },
-    async command(_sql: string, params?: Record<string, string | number>) {
+    async command(_sql: string, params?: Record<string, string | number>, settings?: Record<string, string | number>) {
+      assert.deepEqual(settings, { max_partition_size_to_drop: 0 });
       removed.push(String(params?.part));
     },
   };
   assert.equal(await guardDisk(db, Date.UTC(2026,11,28)), "disk_full");
-  assert.deepEqual(removed, ["old"]);
+  assert.deepEqual(removed, ["new"]);
 });

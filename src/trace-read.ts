@@ -3,7 +3,7 @@ import type { ClickHouse } from "./clickhouse.js";
 import { engineFilterValues, labelKeys, MonitorError } from "./protocol.js";
 import type { Store } from "./store.js";
 import type { TraceListQuery } from "./traces.js";
-import { tracePage, type Slice, type SummaryRow } from "./trace-page.js";
+import { tracePage, type Slice, type SliceResult, type SummaryRow } from "./trace-page.js";
 import type { TraceRow } from "./trace-row.js";
 
 export function traceTable(name: "spans" | "trace_index" | "service_minute") {
@@ -14,8 +14,8 @@ export function traceTable(name: "spans" | "trace_index" | "service_minute") {
 }
 export function traceReader(): Pick<ClickHouse,"query"> {
   const group = clients("read")[0];
-  return { query: <T>(sql:string, params?:Record<string,string|number>) =>
-    onReplica(group, db => db.query<T>(sql,params)) };
+  return { query: <T>(sql:string, params?:Record<string,string|number>, timeoutMs?:number) =>
+    onReplica(group, db => db.query<T>(sql,params,timeoutMs)) };
 }
 let active = 0;
 
@@ -69,45 +69,84 @@ function filters(q:TraceListQuery) {
       "mapContains(attributes, {attrKey:String}) AND attributes[{attrKey:String}] = {attrValue:String}");
     checks.push(row=>Object.hasOwn(row.attributes,attributeKey) && row.attributes[attributeKey]===attributeValue);
   }
-  const having:string[] = [];
-  if (q.minDurationMs !== undefined) {
-    params.duration = q.minDurationMs*1000;
-    having.push("finished - started >= {duration:Int64}");
+  // Trace-level filters. `any` finds a superset from the spans, `exact`
+  // decides on the summary of the whole trace.
+  const any:string[] = [], exact:((row:SummaryRow)=>boolean)[] = [];
+  const {minDurationMs,rootName} = q;
+  if (q.status==="error") {
+    any.push("status = 'error'");
+    exact.push(row=>row.error_count > 0);
   }
-  if (q.status==="error") having.push("error_count > 0");
-  if (q.rootName !== undefined) {
-    params.rootName = q.rootName;
-    having.push("tupleElement(root,1) = {rootName:String}");
+  if (rootName !== undefined) {
+    params.rootName = rootName;
+    any.push("parent_id = toFixedString('', 8) AND name = {rootName:String}");
+    exact.push(row=>row.root[0] === rootName);
   }
-  return {params,where,having,checks};
+  if (minDurationMs !== undefined) {
+    params.duration = minDurationMs*1000;
+    exact.push(row=>row.finished-row.started >= minDurationMs*1000);
+  }
+  return {params,where,checks,any,exact};
 }
 
+// The newest traces that start in the slice, found from the spans in it. The
+// first span in the slice is the start of the trace, unless the trace began
+// earlier; its summary then tells. A filter matches a span or the length of a
+// trace up to one hour after the slice.
 export function listSQL(q:TraceListQuery) {
-  const {params,where,having} = filters(q);
-  const sql = `WITH matching AS (
-    SELECT trace_id, min(start) AS matched FROM ${traceTable("spans")}
-    WHERE app = {app:String} AND environment = {env:String}
-      AND start >= fromUnixTimestamp64Micro({from:Int64})
-      AND start < fromUnixTimestamp64Micro({to:Int64}) ${where.length ? "+ INTERVAL 1 HOUR" : ""}
-      ${where.map(w=>"AND "+w).join(" ")}
-    GROUP BY trace_id
-  )
-  SELECT lower(hex(i.trace_id)) AS id,
-    toUnixTimestamp64Micro(min(i.start)) AS started, toUnixTimestamp64Micro(max(i.finish)) AS finished,
-    sum(i.spans) AS span_count, sum(i.errors) AS error_count,
-    argMinMerge(i.root) AS root, groupUniqArrayArray(i.services) AS service_names
-  FROM ${traceTable("trace_index")} AS i
-  GLOBAL INNER JOIN matching AS m ON i.trace_id = m.trace_id
-  WHERE i.app = {app:String} AND i.environment = {env:String}
-    AND day >= toDate(fromUnixTimestamp64Micro({from:Int64})) - 1
-    AND day <= toDate(fromUnixTimestamp64Micro({to:Int64}) + INTERVAL 1 HOUR)
-  GROUP BY i.trace_id
-  HAVING started >= {from:Int64} AND started < {to:Int64}
-    AND toUnixTimestamp64Micro(min(m.matched)) <= started + 3600000000
-    AND (started, id) < ({beforeStart:Int64}, {beforeId:String})
-    ${having.map(h=>"AND "+h).join(" ")}
+  const {params,where,any} = filters(q);
+  const scope = "app = {app:String} AND environment = {env:String} AND start >= fromUnixTimestamp64Micro({from:Int64})";
+  const inSlice = scope + " AND start < fromUnixTimestamp64Micro({to:Int64})";
+  const later = scope + " AND start < fromUnixTimestamp64Micro({to:Int64}) + INTERVAL 1 HOUR";
+  const spans = traceTable("spans");
+  const among = " AND trace_id GLOBAL IN (SELECT trace_id FROM " + spans + " WHERE " + inSlice + ")";
+  // An attribute has an index and usually few matches. Bound every other
+  // filter by the traces of the slice instead.
+  const matching = [...(where.length ? [where.join(" AND ")] : []),...any].map(match=>
+    `SELECT trace_id FROM ${spans} WHERE ${later} AND ${match}${match.includes("{item:") ? "" : among}`);
+  if (q.minDurationMs !== undefined) matching.push(
+    `SELECT trace_id FROM ${spans} WHERE ${later}${among} GROUP BY trace_id
+      HAVING max(toUnixTimestamp64Micro(start) + duration_us) - toUnixTimestamp64Micro(min(start)) >= {duration:Int64}`);
+  const sql = `SELECT lower(hex(trace_id)) AS id, toUnixTimestamp64Micro(min(start)) AS started
+  FROM ${spans} WHERE ${inSlice}
+    ${matching.map(m=>"AND trace_id GLOBAL IN (" + m + ")").join("\n    ")}
+  GROUP BY trace_id
+  HAVING (started, id) < ({beforeStart:Int64}, {beforeId:String})
   ORDER BY started DESC, id DESC LIMIT {limit:UInt32}`;
   return {sql,params};
+}
+
+// Without toFixedString an id that ends in a zero byte never matches.
+function summarySQL() {
+  return `SELECT lower(hex(trace_id)) AS id,
+    toUnixTimestamp64Micro(min(start)) AS started, toUnixTimestamp64Micro(max(finish)) AS finished,
+    sum(spans) AS span_count, sum(errors) AS error_count,
+    argMinMerge(root) AS root, groupUniqArrayArray(services) AS service_names
+  FROM ${traceTable("trace_index")}
+  WHERE app = {app:String} AND environment = {env:String}
+    AND trace_id IN (SELECT toFixedString(unhex(arrayJoin({ids:Array(String)})), 16))
+    AND day >= toDate(fromUnixTimestamp64Micro({from:Int64})) - 1
+    AND day <= toDate(fromUnixTimestamp64Micro({to:Int64})) + 1
+  GROUP BY trace_id`;
+}
+
+async function readSlice(q:TraceListQuery,slice:Slice,timeoutMs:number):Promise<SliceResult> {
+  const {sql,params} = listSQL(q), {exact} = filters(q);
+  const reader = traceReader(), began = performance.now();
+  const found = await reader.query<{id:string; started:number}>(sql,{...params,...slice},timeoutMs);
+  if (!found.length) return {rows:[]};
+  const summaries = new Map((await reader.query<SummaryRow>(summarySQL(),{
+    app:q.app,env:q.environment,from:slice.from,to:slice.to,
+    ids:"[" + found.map(({id})=>"'" + id + "'").join() + "]",
+  },Math.max(250,timeoutMs-(performance.now()-began)))).map(row=>[row.id,row]));
+  const last = found[found.length-1];
+  return {
+    rows:found.flatMap(({id,started})=>{
+      const row = summaries.get(id);
+      return row?.started === started && exact.every(matches=>matches(row)) ? [row] : [];
+    }),
+    ...(found.length === slice.limit ? {last:{start:last.started,id:last.id}} : {}),
+  };
 }
 
 const start = (row:TraceRow) => Math.round(Number(row.start)*1e6);
@@ -139,7 +178,6 @@ function inMemory(rows:TraceRow[],q:TraceListQuery,s:Slice) {
 }
 
 export function traceList(store:Store,q:TraceListQuery) {
-  const {sql,params} = listSQL(q);
-  return tracePage(q,async slice=>store.memoryTraces ? inMemory(store.memoryTraces.rows,q,slice) :
-    traceReader().query<SummaryRow>(sql,{...params,...slice}));
+  return tracePage(q,async(slice,timeoutMs)=>store.memoryTraces
+    ? {rows:inMemory(store.memoryTraces.rows,q,slice)} : readSlice(q,slice,timeoutMs));
 }

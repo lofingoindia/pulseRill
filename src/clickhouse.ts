@@ -4,9 +4,12 @@ type Params = Record<string, string | number>;
 export type Access = "read" | "write" | "migrate";
 export class ClickHouseError extends Error {
   readonly invalid: boolean;
-  constructor(invalid = false) {
-    super(invalid ? "invalid_row" : "clickhouse_unavailable");
+  /** The query itself was too expensive; the server is available. */
+  readonly limit: boolean;
+  constructor(invalid = false, limit = false) {
+    super(invalid ? "invalid_row" : limit ? "query_limit" : "clickhouse_unavailable");
     this.invalid = invalid;
+    this.limit = limit;
   }
 }
 
@@ -34,7 +37,7 @@ export function clickHouse(access: Access, env = process.env, timeoutMs = access
   const database = env.HM_CLICKHOUSE_DATABASE || "pulserill";
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(database)) throw new ExpectedError("Invalid HM_CLICKHOUSE_DATABASE");
   const authorization = "Basic " + Buffer.from(username + ":" + password).toString("base64");
-  async function send(sql: string, params: Params, settings: Params, body?: string) {
+  async function send(sql: string, params: Params, settings: Params, body?: string, timeout = timeoutMs) {
     const url = new URL(endpoint);
     url.searchParams.set("database", database);
     url.searchParams.set("wait_end_of_query", "1");
@@ -43,7 +46,7 @@ export function clickHouse(access: Access, env = process.env, timeoutMs = access
     if (body !== undefined) url.searchParams.set("query", sql);
     try {
       const response = await fetch(url, {
-        method: "POST", redirect: "error", signal: AbortSignal.timeout(timeoutMs),
+        method: "POST", redirect: "error", signal: AbortSignal.timeout(Math.ceil(timeout)),
         headers: { authorization }, body: body ?? sql,
       });
       const code = Number(response.headers.get("X-ClickHouse-Exception-Code"));
@@ -52,7 +55,10 @@ export function clickHouse(access: Access, env = process.env, timeoutMs = access
         // Never expose the response text, URL, credentials or the offending row.
         throw new ClickHouseError(body !== undefined && code > 0 &&
           ![159, 202, 203, 209, 241, 242, 252, 285, 319, 429, 439, 999].includes(code) &&
-          (response.status === 400 || [6, 7, 26, 27, 32, 33, 38, 41, 53, 69, 72, 117, 131, 321, 368, 467].includes(code)));
+          (response.status === 400 || [6, 7, 26, 27, 32, 33, 38, 41, 53, 69, 72, 117, 131, 321, 368, 467].includes(code)),
+          // TOO_MANY_ROWS, TIMEOUT_EXCEEDED, TOO_SLOW, MEMORY_LIMIT_EXCEEDED,
+          // TOO_MANY_BYTES, TOO_MANY_ROWS_OR_BYTES
+          body === undefined && [158, 159, 160, 241, 307, 396].includes(code));
       }
       return await response.text();
     } catch (error) {
@@ -60,21 +66,22 @@ export function clickHouse(access: Access, env = process.env, timeoutMs = access
     }
   }
   return {
-    async query<T>(sql: string, params: Params = {}): Promise<T[]> {
+    host: endpoint.host,
+    async query<T>(sql: string, params: Params = {}, limitMs = access === "migrate" ? 110000 : 3000, settings: Params = {}): Promise<T[]> {
       const result = await send(sql + " FORMAT JSONEachRow", params, {
-        max_execution_time: access === "migrate" ? 110 : 3,
+        max_execution_time: limitMs / 1000,
         max_memory_usage: access === "migrate" ? 4294967296 : 536870912,
         max_rows_to_read: access === "migrate" ? 10000000000 : 300000000,
         max_result_rows: 100000, max_result_bytes: 67108864,
         result_overflow_mode: "throw", read_overflow_mode: "throw",
-        output_format_json_quote_64bit_integers: 0, use_query_cache: 0,
-      });
+        output_format_json_quote_64bit_integers: 0, use_query_cache: 0, ...settings,
+      }, undefined, limitMs + 1000);
       try {
         return result.trim() ? result.trimEnd().split("\n").map(line => JSON.parse(line) as T) : [];
       } catch { throw new ClickHouseError(); }
     },
-    async command(sql: string, params: Params = {}) {
-      const result = await send(sql, params, {});
+    async command(sql: string, params: Params = {}, settings: Params = {}) {
+      const result = await send(sql, params, settings);
       if (result.trim()) throw new ClickHouseError();
     },
     async insert(table: "spans" | "metric_rollups" | "events", rows: object[], token: string) {
@@ -85,6 +92,8 @@ export function clickHouse(access: Access, env = process.env, timeoutMs = access
         ...(env.HM_CLICKHOUSE_SHARDS ? { insert_quorum: Number(env.HM_CLICKHOUSE_QUORUM || 1) } : {}),
         async_insert: 1, wait_for_async_insert: 1, async_insert_deduplicate: 1,
         insert_deduplicate: 1, insert_deduplication_token: token,
+        // A retry after a failed view must still fill that view.
+        deduplicate_blocks_in_dependent_materialized_views: 1,
         input_format_skip_unknown_fields: 0, date_time_input_format: "best_effort",
       }, rows.map(row => JSON.stringify(row)).join("\n") + "\n");
       // Even HTTP 200 can carry an exception after the headers were sent.

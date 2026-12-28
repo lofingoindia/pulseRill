@@ -669,7 +669,7 @@ test("trace search passes the collector's trace filters through and rejects bad 
   assert.deepEqual(missing.response.json(), { error: "trace_not_found" });
 });
 
-test("Console follows empty and tied trace pages and distinguishes missing roots from truncated detail", async (t) => {
+test("Console follows tied trace pages and distinguishes missing roots from truncated detail", async (t) => {
   const h = await harness(t, {
       environment: { HM_MAX_SPANS: "1", HM_OTLP_MAX_SPAN_AGE_SECONDS: "7200" },
     }),
@@ -722,7 +722,9 @@ test("Console follows empty and tied trace pages and distinguishes missing roots
     assert.ok(page < 10, "trace cursor failed to advance");
     const result = await h.get<Trace[]>(`/console/api/traces?${query}`, user.cookie);
     assert.equal(result.response.statusCode, 200, result.response.body);
-    if (!page) assert.deepEqual(result.value.data, []);
+    // The newest trace is 90 minutes old: the first page finds it all the same.
+    if (!page) assert.deepEqual(result.value.data.map((row) => row.id), [second]);
+    assert.ok(result.value.data.length <= 1);
     rows.push(...result.value.data);
     if (!result.value.nextCursor) break;
     query.set("cursor", result.value.nextCursor);

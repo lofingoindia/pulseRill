@@ -331,7 +331,7 @@ test("ux: trace filters use plain labels and still filter", async ({
   });
   await page.goto("/traces?app=restaurant&environment=production&status=error");
   await expect(
-    page.getByText("No matches among the newest traces searched"),
+    page.getByText("No matches on this page"),
   ).toBeVisible();
   await expect(page.getByText("No traces match these filters")).toHaveCount(0);
   await page.getByRole("button", { name: "Search older traces" }).click();

@@ -148,6 +148,8 @@ test("the collector prints one line and exits 1 when it cannot start", async () 
     const env = {
       HM_DATA_DIR: data,
       HM_PORT: String((free.address() as { port: number }).port),
+      // Nothing listens there: the collector starts without ClickHouse.
+      HM_CLICKHOUSE_URL: "http://127.0.0.1:1",
     };
     free.close();
     await once(free, "close");
@@ -170,6 +172,8 @@ test("the collector prints one line and exits 1 when it cannot start", async () 
     assertOneLine(await run("main", [], { ...env, HM_PORT: port }), /EADDRINUSE/);
     assertClosed();
     assertOneLine(await run("main", [], { ...env, HM_PORT: "80a" }), /Invalid HM_PORT/);
+    assertOneLine(await run("main", [], { ...env, HM_CLICKHOUSE_URL: "" }), /ClickHouse is required/);
+    assertClosed();
     // Failures inside the storage worker keep their reason.
     assertOneLine(
       await run("main", [], { ...env, HM_PROBES_FILE: join(allocation.directory, "none.json") }),

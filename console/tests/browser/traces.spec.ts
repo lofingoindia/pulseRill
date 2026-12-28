@@ -796,8 +796,10 @@ test("traces: partial traces, producer links and span links, stored or not", asy
   // The list only flags a missing root. Other gaps appear on detail.
   await page.goto(`/traces?${scope}`);
   await expect(
-    page.locator("tr", { has: page.getByText(partialTrace.slice(-8)) }),
-  ).not.toContainText("partial");
+    page
+      .locator("tr", { has: page.getByText(partialTrace.slice(-8)) })
+      .getByText("partial", { exact: true }),
+  ).toHaveCount(0);
   await expect(
     page.locator("tr", { has: page.getByText(noRoot.slice(-8)) }),
   ).toContainText("partial");

@@ -6,6 +6,7 @@ import { Store } from "./store.js";
 import { startProbes } from "./probes.js";
 import { startAlerts } from "./alerts.js";
 import { listenQuietly } from "./log.js";
+import { clients } from "./trace-cluster.js";
 
 export type StorageWorkerOptions = {
   config: Configuration;
@@ -32,7 +33,11 @@ const failStart = (error: unknown): never => {
   store.close();
   throw error;
 };
-if (!store.memoryTraces) port.postMessage({ startup: { phase: "history" } });
+// Report a missing or invalid setting as one, not as a failed import.
+if (!store.memoryTraces) {
+  try { clients("migrate"); } catch (error) { failStart(error); }
+  port.postMessage({ startup: { phase: "history" } });
+}
 const monitor = await createMonitor({
   config: options.config,
   store,

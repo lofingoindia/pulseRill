@@ -260,6 +260,8 @@ export class Store {
   readonly demand = new TraceDemand();
   diskStatus: "normal" | "low_disk" | "disk_full" = "normal";
   clickhouseUnavailable = false;
+  /** When traces were last missing: ClickHouse was down or refused writes. */
+  tracesLostAt = -Infinity;
   get clickhouseStatus() {
     return this.clickhouseUnavailable ? "unavailable" as const : this.diskStatus;
   }
@@ -2504,6 +2506,10 @@ export class Store {
         "SELECT DISTINCT app,environment FROM services ORDER BY app,environment",
       );
       const scopedSteps = 11;
+      // Traces from before ClickHouse: nothing reads or writes them any more.
+      // They must not fill the storage limit that metrics and events need.
+      const legacyTraces = now - (pressure ? 7 : this.config.maxRetentionDays) * 86400000;
+      const legacySpans = this.one("SELECT 1 FROM spans LIMIT 1");
       const global: [string, string, number][] = [
         ["receipts", "received", now - 600000],
         ["actor_nonces", "expires", now],
@@ -2514,6 +2520,10 @@ export class Store {
         ],
         ["source_sampling", "received", now - 86400000],
         ["queue_latest", "received", now - 86400000],
+        ["spans", "received", legacyTraces],
+        // Without an index on age alone: they go once no span needs them.
+        ["trace_summaries", "rowid", legacySpans ? 0 : Number.MAX_SAFE_INTEGER],
+        ["span_resources", "rowid", legacySpans ? 0 : Number.MAX_SAFE_INTEGER],
         ["ingest_quota", "bucket", now - 120000],
         ["custom_quota", "bucket", now - 120000],
         ["metric_growth", "bucket", now - 25 * 3600000],

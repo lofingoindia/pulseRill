@@ -244,4 +244,15 @@ DROP INDEX trace_summaries_expiry;
 CREATE INDEX trace_summaries_expiry ON trace_summaries(app,environment,kept>0,received);
 `,
   },
+  {
+    version: 20,
+    sql: `
+CREATE TABLE IF NOT EXISTS history_pending (
+  version INTEGER PRIMARY KEY AUTOINCREMENT, packet TEXT NOT NULL UNIQUE,
+  target TEXT NOT NULL, payload TEXT NOT NULL, created INTEGER NOT NULL, invalid INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS history_delivery ON history_pending(invalid,version);
+INSERT OR IGNORE INTO metadata VALUES('history_rollups_cursor',0),('history_events_cursor',0);
+`,
+  },
 ];

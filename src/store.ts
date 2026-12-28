@@ -1,3 +1,4 @@
+import { enqueueHistory } from "./history.js";
 import { TraceDemand } from "./trace-policy.js";
 import { MemoryTraces } from "./memory-traces.js";
 import type { TraceResult } from "./trace-ingest.js";
@@ -214,6 +215,7 @@ export const traceBoot = "traces";
 export type StartupWork =
   | { phase: "copying"; from: number; to: number }
   | { phase: "migrating"; from: number; to: number }
+  | { phase: "history" }
   | { phase: "checking" }
   | { phase: "done" };
 export function rejectNewerSchema(version: number) {
@@ -639,7 +641,7 @@ export class Store {
       maxSeries: this.config.maxSeries,
       maxInstances: this.config.maxInstances,
       maxBatchesPerMinute: this.config.requestsPerMinute,
-      maxPointsPerMinute: this.config.maxAppPointsPerMinute,
+      maxPointsPerMinute: Math.min(50000,this.config.maxAppPointsPerMinute),
     };
     const policy = sourcePolicySchema.parse({
       ...defaults,
@@ -977,7 +979,7 @@ export class Store {
       )!;
     });
   }
-  private metricKind(
+  metricKind(
     scope: Scope & { service: string },
     name: string,
   ): MetricKind | undefined {
@@ -985,7 +987,7 @@ export class Store {
       ? catalog[name as MetricName]
       : this.customDefinition(scope, name)?.kind;
   }
-  private metricBuckets(
+  metricBuckets(
     scope: Scope & { service: string },
     name: string,
   ): readonly number[] {
@@ -1597,6 +1599,7 @@ export class Store {
         return { duplicate: true, sequence: this.sequence(), ...rejected };
       this.ensureStorage();
       const seen = new Set<string>();
+      const snapshots: Rollup[] = [];
       const storageChanges = new Map<string, MetricStorageDelta>();
       const pageBytes = this.pageBytes;
       // A packet can dirty substantially more than the fixed metadata reserve,
@@ -1785,6 +1788,7 @@ export class Store {
             custom?.kind,
             estimatedBytes,
           );
+          if (!this.memoryTraces) snapshots.push(change.snapshot);
           const kind = custom ? "custom" : "builtin",
             key = resolution + kind;
           const current = storageChanges.get(key) ?? {
@@ -1823,6 +1827,7 @@ export class Store {
       }
       // The app's share is kept by maintenance evicting its oldest rows
       // (size-based retention, #190), never by refusing new metrics.
+      enqueueHistory(this,"metric_rollups",batch,snapshots,now);
       recordMetricStorage(this, batch, storageChanges.values(), now);
       this.bump();
       return {
@@ -1894,6 +1899,12 @@ export class Store {
       );
     const charged = previous?.estimated_bytes ? 0 : estimatedBytes;
     return {
+      snapshot: {
+        app:batch.app,environment:batch.environment,service:batch.service,instance:batch.instance,
+        metric:metric.name,labels,resolution,bucket,value,
+        count:values[1] as number,sum:values[2] as number,buckets:values[3] as string,
+        measured:values[4] as number,received:now,estimated_bytes:values[6] as number,
+      },
       bytes: charged,
       rows: charged ? 1 : 0,
       newBytes: previous ? 0 : estimatedBytes,
@@ -2000,8 +2011,9 @@ export class Store {
         throw new MonitorError(422, "diagnostic_not_registered");
       if (!receipt.duplicate) {
         this.ensureStorage(false, 65536);
-        for (const event of batch.events)
-          this.run(
+        const events = [];
+        for (const event of batch.events) {
+          const inserted = this.run(
             "INSERT INTO events(app,environment,service,received,measured,code,severity,duration) VALUES(?,?,?,?,?,?,?,?)",
             batch.app,
             batch.environment,
@@ -2012,6 +2024,11 @@ export class Store {
             event.severity,
             event.durationMs ?? null,
           );
+          events.push({id:Number(inserted.lastInsertRowid),app:batch.app,environment:batch.environment,
+            service:batch.service,received:now,measured:batch.end,code:event.code,
+            severity:event.severity,duration:event.durationMs ?? null});
+        }
+        enqueueHistory(this,"events",batch,events,now);
         this.bump();
       }
       return {
@@ -2057,7 +2074,7 @@ export class Store {
     pending.spans = pending.traces = 0;
   }
   /** The kind of the one metric a query names, unless it is not known. */
-  private queriedKind(query: Query) {
+  queriedKind(query: Query) {
     return query.metric &&
       (query.service || Object.hasOwn(catalog, query.metric))
       ? this.metricKind({ ...query, service: query.service ?? "" }, query.metric)
@@ -2084,7 +2101,7 @@ export class Store {
     return { where, params };
   }
   /** A row merged over instances and labels, as a point of the answer. */
-  private mergedPoint(
+  mergedPoint(
     query: Query,
     row: AggregateRow,
     boundaries: readonly number[],
@@ -2195,6 +2212,9 @@ export class Store {
     );
     if (rows.length > this.config.maxQueryPoints * this.config.maxInstances)
       throw new MonitorError(413, "query_series_too_large");
+    return this.mergePoints(query,rows);
+  }
+  mergePoints(query: Query, rows: Rollup[]) {
     const grouped = new Map<string, MergedRollup>();
     for (const row of rows) {
       const key = [row.bucket, row.service, row.metric, row.labels].join("|");
@@ -2245,7 +2265,7 @@ export class Store {
    * one when size-based eviction (#190), which can stop after any row, may
    * have left that bucket incomplete. Infinity without rows.
    */
-  private historyStart(scope: Scope, resolution: number) {
+  historyStart(scope: Scope, resolution: number) {
     const oldest =
       this.one<{ bucket: number }>(
         "SELECT bucket FROM rollups WHERE app=? AND environment=? AND resolution=? ORDER BY bucket LIMIT 1",
@@ -2286,7 +2306,7 @@ export class Store {
    * ones at both ends. Range and window agree to the minute while minute rows
    * are kept; `from` and `to` say what the rows really cover.
    */
-  private rangeSums(
+  rangeSums(
     query: Query,
     kind: MetricKind,
     finest = this.retainedResolution(query, query.from, 60000),
@@ -2343,6 +2363,7 @@ export class Store {
       from,
       to: Math.min(end, now),
       boundaries,
+      spans,
       columns: `SUM(value) AS value,SUM(count) AS count,SUM(sum) AS sum,json_array(${counts}) AS buckets`,
       // CROSS JOIN: one index range per span.
       rows: `(VALUES ${spans.map(() => "(?,?,?)").join(",")}) CROSS JOIN rollups WHERE resolution=column1 AND bucket>=column2 AND bucket<column3 AND ${where.join(" AND ")}`,

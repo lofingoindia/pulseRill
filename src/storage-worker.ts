@@ -32,6 +32,7 @@ const failStart = (error: unknown): never => {
   store.close();
   throw error;
 };
+if (!store.memoryTraces) port.postMessage({ startup: { phase: "history" } });
 const monitor = await createMonitor({
   config: options.config,
   store,
@@ -68,6 +69,7 @@ const monitor = await createMonitor({
     if (mount) await mount.mountConsole(app, store, options.mount!.options);
   },
 }).catch(failStart);
+if (!store.memoryTraces) port.postMessage({ startup: { phase: "done" } });
 let stopProbes = () => {},
   stopAlerts = () => {};
 if (options.background !== false)

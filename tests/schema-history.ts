@@ -1,9 +1,11 @@
 // SQL that turns a current database back into an older schema, for tests
 // that need an installation created by an earlier release. Each constant
-// undoes exactly one migration in src/migrations.ts.
+// undoes a migration plus any later additive history tables.
 
 /** Undo migration 19 (failed traces kept beyond the ordinary history). */
 export const revertSchema19 = `
+DROP TABLE IF EXISTS history_pending;
+DELETE FROM metadata WHERE key IN ('history_rollups_cursor','history_events_cursor');
 DROP INDEX trace_summaries_expiry;
 ALTER TABLE trace_summaries DROP COLUMN kept;
 ALTER TABLE trace_storage DROP COLUMN kept_bytes;

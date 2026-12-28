@@ -77,7 +77,7 @@ export function clickHouse(access: Access, env = process.env, timeoutMs = access
       const result = await send(sql, params, {});
       if (result.trim()) throw new ClickHouseError();
     },
-    async insert(table: "spans", rows: object[], token: string) {
+    async insert(table: "spans" | "metric_rollups" | "events", rows: object[], token: string) {
       const columns = Object.keys(rows[0] ?? {});
       if (!columns.length || columns.some(key => !/^[a-z_][a-z0-9_]*$/.test(key)) || !/^[a-f0-9]{64}$/.test(token))
         throw new ClickHouseError(true);

@@ -1,3 +1,5 @@
+import { historyEvents, historyRuntime } from "./history.js";
+import type { Identity as HistoryIdentity } from "./protocol.js";
 import { registerGatewayControl } from "./gateway-control.js";
 import { readMetrics } from "./trace-metrics.js";
 import { refreshTraceHealth } from "./trace-health.js";
@@ -197,6 +199,11 @@ export async function createMonitor(
   const config = options.config ?? configuration(),
     store = options.store ?? new Store(config);
   const gateway = await traceRuntime(store).catch(error=>{store.close();throw error;});
+  const history = store.memoryTraces ? undefined : await historyRuntime(store).catch(async error => {
+    await gateway.close();
+    store.close();
+    throw error;
+  });
   const app = Fastify<Server>({
     ...(options.transport
       ? {
@@ -737,6 +744,8 @@ export async function createMonitor(
         const accepted = await groupCommit(() =>
           ingest(request.body, credentials.get(request)!),
         );
+        if (kind === "metrics" || kind === "events")
+          await history?.confirm(kind, request.body as HistoryIdentity);
         const sampling = samplingAcknowledgment(
           store,
           request.body as Scope & { service: string },
@@ -998,7 +1007,7 @@ export async function createMonitor(
     "/v1/events",
     "read",
     { querystring: z.toJSONSchema(eventQuerySchema, { target: "draft-7" }) },
-    (request) => {
+    async (request) => {
       const q = query(request, eventQuerySchema.parse(request.query)),
         limit = Math.min(q.limit, 100);
       if (
@@ -1032,7 +1041,7 @@ export async function createMonitor(
           filters.push(`${field}=?`);
           params.push(value);
         }
-      const rows = store.all<{ id: number; measured: number }>(
+      const rows = history ? await historyEvents(store,q,limit+1) : store.all<{ id: number; measured: number }>(
         `SELECT id,app,environment,service,measured,received,code,severity,duration FROM events WHERE ${filters.join(" AND ")} ORDER BY measured DESC,id DESC LIMIT ?`,
         ...params,
         limit + 1,
@@ -1691,7 +1700,7 @@ export async function createMonitor(
     for (const timer of timers) clearInterval(timer);
     for (const client of clients) client.close();
   });
-  app.addHook("onClose", async () => {try {await gateway.close();} finally { store.close(); }});
+  app.addHook("onClose", async () => {try {await history?.close(); await gateway.close();} finally { store.close(); }});
   try {
     if (options.mountConsole) await options.mountConsole(app, store);
     await app.ready();

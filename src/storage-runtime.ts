@@ -114,13 +114,12 @@ export function awaitStorageStartup(
         ? `schema migration ${work.from} -> ${work.to}`
         : work?.phase === "copying"
           ? `copy of the database before schema migration ${work.from} -> ${work.to}`
-        : "integrity check";
-    // A migration commits in steps (the schema 12 summary backfill in
-    // batches, #127): only the step in progress is undone.
+        : work?.phase === "history" ? "ClickHouse bootstrap and SDK history import" : "integrity check";
+    // Each history page can be replayed after a crash.
     const undone = () =>
       work?.phase === "migrating"
         ? "the step in progress was rolled back; finished steps are kept and the next start continues"
-        : "the database is unchanged";
+        : work?.phase === "history" ? "the next start resumes the import" : "the database is unchanged";
     const workTimeout = () => {
       report.log.error(
         { event: "storage_startup_work_timeout", phase: work?.phase },
@@ -147,7 +146,7 @@ export function awaitStorageStartup(
       since = Date.now();
       // /readyz reports the copy as part of the migration it belongs to.
       report.phase(
-        work?.phase === "copying" ? "migrating" : (work?.phase ?? "initializing"),
+        work?.phase === "copying" || work?.phase === "history" ? "migrating" : (work?.phase ?? "initializing"),
       );
       clearTimeout(timer);
       clearInterval(heartbeat);
@@ -184,6 +183,7 @@ export function awaitStorageStartup(
           ? `migrating schema ${work.from} -> ${work.to}; this can take a few minutes on a large database`
           : work.phase === "copying"
             ? `copying the database before migrating schema ${work.from} -> ${work.to}; this can take a few minutes on a large database`
+          : work.phase === "history" ? "Preparing ClickHouse tables and resuming SDK history import"
           : "checking database integrity after an unclean shutdown; this can take a few minutes on a large database",
       );
     };

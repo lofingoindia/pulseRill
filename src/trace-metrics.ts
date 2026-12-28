@@ -1,3 +1,4 @@
+import { MetricHistory } from "./metric-history.js";
 import { buckets } from "../sdk/metrics.js";
 import type { Labels } from "../sdk/types.js";
 import { canonicalLabels, labelKeys, MonitorError, percentile } from "./protocol.js";
@@ -177,7 +178,7 @@ function compare(a: string | null, b: string | null) {
   return (a ?? "") < (b ?? "") ? -1 : (a ?? "") > (b ?? "") ? 1 : 0;
 }
 
-async function withTraces(store: Store, q: Query & { compare?: string }, answer: Answer) {
+async function withTraces(store: Store, q: Query & { compare?: string }, answer: Answer, sdk: Store | MetricHistory) {
   if ((q.metric && !names.includes(q.metric)) ||
       (q.outcome && q.metric && q.metric !== "http.requests") ||
       labelKeys.some(key => key !== "method" && key !== "outcome" &&
@@ -214,9 +215,9 @@ async function withTraces(store: Store, q: Query & { compare?: string }, answer:
     // Either period can be entirely trace-backed while the other includes
     // SDK data. In that case the SDK-only comparison has no pair to return.
     const current = sums(mid, end, answer.comparison?.current ??
-      store.metricTotal({ ...q, from: mid, to: end }));
+      await sdk.metricTotal({ ...q, from: mid, to: end }));
     const previous = sums(begin, mid, answer.comparison?.previous ??
-      store.metricTotal({ ...q, from: begin, to: mid }));
+      await sdk.metricTotal({ ...q, from: begin, to: mid }));
     if (current && previous) answer.comparison = { current, previous };
   }
   const grouped = new Map<string, Point>();
@@ -273,14 +274,17 @@ export async function readMetrics(
   q: Query & { compare?: string },
   coarsen: () => boolean,
 ): Promise<Answer> {
-  if (q.aggregate === "route") return withTraces(store, q, store.routeTotals(q));
+  const sdk = store.memoryTraces ? store : new MetricHistory(store);
+  if (q.aggregate === "route") return withTraces(store, q, await sdk.routeTotals(q), sdk);
   while (true) {
     try {
-      return await withTraces(store, q, {
-        points: store.metrics(q),
-        total: store.metricTotal(q),
-        ...(q.compare ? { comparison: store.metricComparison(q) } : {}),
-      });
+      // Settle chart size before reading totals. A downsample retry changes
+      // only the point resolution, never the original range.
+      const points = await sdk.metrics(q);
+      const [total, comparison] = await Promise.all([
+        sdk.metricTotal(q), q.compare ? sdk.metricComparison(q) : undefined,
+      ]);
+      return await withTraces(store, q, { points, total, comparison }, sdk);
     } catch (error) {
       if (!(error instanceof MonitorError && error.code === "query_series_too_large" && coarsen()))
         throw error;

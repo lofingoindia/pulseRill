@@ -117,5 +117,35 @@ export async function migrate(client: ClickHouse, env = process.env) {
 // Do not publish settings or start the embedded gateway with partially
 // provisioned targets. Failover is safe after this initial barrier.
 export async function migrateReplicas(groups: ClickHouse[][], env = process.env) {
-  for (const group of groups) for (const admin of group) await migrate(admin, env);
+  for (const [index,group] of groups.entries()) for (const admin of group) {
+    await migrate(admin, env);
+    if (index === 0) for (const sql of historySchema(env)) await admin.command(sql);
+  }
+}
+
+// SDK history belongs to the control shard. A complete rollup supersedes
+// its previous value. FINAL also resolves retries before background merges.
+export function historySchema(env = process.env) {
+  const database = env.HM_CLICKHOUSE_DATABASE || "pulserill";
+  if (!/^[a-zA-Z_][a-zA-Z_0-9]*$/.test(database)) throw new ExpectedError("Invalid HM_CLICKHOUSE_DATABASE");
+  const engine = (table:string) => topology(env).replicated
+    ? "ReplicatedReplacingMergeTree('/pulserill/" + database + "/{shard}/" + table + "', '{replica}', version)"
+    : "ReplacingMergeTree(version)";
+  const common = "app LowCardinality(String), environment LowCardinality(String), service LowCardinality(String), " +
+    "received Int64, measured Int64, version UInt64, retention_days UInt16";
+  const ttl = "TTL toDateTime(intDiv(received,1000)) + toIntervalDay(retention_days) " +
+    "SETTINGS fsync_after_insert = 1, fsync_part_directory = 1";
+  return [
+    `CREATE TABLE IF NOT EXISTS metric_rollups (
+      ${common}, instance String, metric LowCardinality(String), labels String, resolution UInt32,
+      bucket Int64, value Float64, count UInt64, sum Float64, buckets String, estimated_bytes UInt64
+    ) ENGINE = ${engine("metric_rollups")}
+    PARTITION BY toYYYYMM(fromUnixTimestamp64Milli(bucket))
+    ORDER BY (app,environment,resolution,bucket,service,metric,instance,labels) ${ttl}`,
+    `CREATE TABLE IF NOT EXISTS events (
+      ${common}, id UInt64, code LowCardinality(String), severity LowCardinality(String), duration Nullable(Float64)
+    ) ENGINE = ${engine("events")}
+    PARTITION BY toYYYYMM(fromUnixTimestamp64Milli(measured))
+    ORDER BY (app,environment,measured,id) ${ttl}`,
+  ];
 }

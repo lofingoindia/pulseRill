@@ -1,3 +1,4 @@
+import { migrations } from "../src/migrations.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -117,7 +118,7 @@ test("schema 17 adds the refused-trace count to span_rejects on an existing sche
     old.close();
     const store = new Store(f.config);
     try {
-      assert.equal(store.db.pragma("user_version", { simple: true }), 19);
+      assert.equal(store.db.pragma("user_version", { simple: true }), migrations.at(-1)!.version);
       assert.deepEqual(
         store.all("SELECT reason,spans,traces FROM span_rejects"),
         [{ reason: "too_old", spans: 3, traces: 0 }],

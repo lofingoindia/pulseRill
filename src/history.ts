@@ -1,0 +1,126 @@
+import { createHash } from "node:crypto";
+import { ClickHouseError, type ClickHouse } from "./clickhouse.js";
+import { clients, onReplica } from "./trace-cluster.js";
+import { HistoryDelivery, packetKey, type Delivery, type HistoryTarget } from "./history-delivery.js";
+import { MonitorError, type Scope, type Identity } from "./protocol.js";
+import type { Store } from "./store.js";
+import type { Policy } from "./config.js";
+
+export function historyReader(): Pick<ClickHouse,"query"> {
+  const group = clients("read")[0];
+  return { query: <T>(sql:string, params?:Record<string,string|number>) =>
+    onReplica(group, db => db.query<T>(sql,params)) };
+}
+
+type Snapshot = Scope & { resolution?: number };
+export function retention(policy:Policy, row: Snapshot) {
+  return row.resolution === 60000 ? policy.minuteDays :
+    row.resolution === 300000 ? policy.fiveMinuteDays :
+    row.resolution ? policy.hourlyDays : policy.eventDays;
+}
+
+// Called inside the same savepoint as admission, receipt and rollup updates.
+export function enqueueHistory(store:Store, target:HistoryTarget, batch:Identity, rows:Snapshot[], now:number) {
+  if (!rows.length || store.memoryTraces) return;
+  const policy = store.policy(batch).policy;
+  const payload = JSON.stringify(rows.map(row => ({...row,retention_days:retention(policy,row)})));
+  const packet = packetKey(target,batch);
+  store.run("INSERT INTO history_pending(packet,target,payload,created) VALUES(?,?,?,?)",
+    packet,target,payload,now);
+}
+
+export async function importCursor(store:Store, target: HistoryTarget, reader = historyReader()) {
+  const key = target === "events" ? "history_events_cursor" : "history_rollups_cursor";
+  const previous = store.one<{value:number}>("SELECT value FROM metadata WHERE key=?",key)!.value;
+  if (previous === 0) return 0;
+  const present = await reader.query("SELECT 1 FROM " + target + " LIMIT 1");
+  if (present.length) return previous;
+  // A restored SQLite backup can point at a newly provisioned history store.
+  store.run("UPDATE metadata SET value=0 WHERE key=?",key);
+  return 0;
+}
+
+export async function historyRuntime(store: Store) {
+  const group = clients("write")[0];
+  const delivery = new HistoryDelivery(
+    (target,rows,token) => onReplica(group, db => db.insert(target,rows,token)),
+    (item,invalid) => store.transaction(() => {
+      if (invalid) store.run("UPDATE history_pending SET invalid=1,payload='[]' WHERE version=?",item.version);
+      else store.run("DELETE FROM history_pending WHERE version=?",item.version);
+    }),
+  );
+  // Import pre-upgrade SDK data only. A crash before cursor commit repeats
+  // identical complete snapshots. A live snapshot always wins over version 0.
+  for (const source of ["rollups","events"] as const) {
+    const key = "history_" + source + "_cursor";
+    const target = source === "rollups" ? "metric_rollups" : "events";
+    let cursor = await importCursor(store,target);
+    while (cursor >= 0) {
+      const page = store.all<Snapshot & {pos:number}>(
+        "SELECT rowid AS pos,* FROM " + source + " WHERE rowid>?" +
+        (source === "rollups" ? " AND instance<>''" : "") + " ORDER BY rowid LIMIT 2000", cursor);
+      if (page.length) {
+        const policies = new Map<string,Policy>();
+        const rows = page.map(({pos,...row}) => {
+          void pos;
+          const name = JSON.stringify([row.app,row.environment]);
+          if (!policies.has(name)) policies.set(name,store.policy(row).policy);
+          return {...row, version:0, retention_days:retention(policies.get(name)!,row)};
+        });
+        const token = createHash("sha256").update(target).update(JSON.stringify(rows)).digest("hex");
+        await onReplica(group, db => db.insert(target,rows,token));
+      }
+      cursor = page.length === 2000 ? page[page.length-1].pos : -1;
+      store.run("UPDATE metadata SET value=? WHERE key=?",cursor,key);
+    }
+  }
+  let recovering = false;
+  const recover = async () => {
+    if (recovering) return;
+    recovering = true;
+    try {
+      const pending = store.all<Delivery>("SELECT * FROM history_pending WHERE invalid=0 ORDER BY version LIMIT 16");
+      await Promise.allSettled(pending.map(item => delivery.send(item)));
+      store.run("DELETE FROM history_pending WHERE version IN (SELECT version FROM history_pending WHERE invalid=1 AND created<? LIMIT 64)",Date.now()-600000);
+    } catch { store.warn({},"history_delivery_failed"); }
+    finally { recovering=false; }
+  };
+  await recover();
+  const timer = setInterval(recover,1000);
+  return {
+    async confirm(kind:string, batch: Identity) {
+      const packet = packetKey(kind === "metrics" ? "metric_rollups" : "events",batch);
+      const item = store.one<Delivery>("SELECT * FROM history_pending WHERE packet=?",packet);
+      if (!item) return;
+      try { await delivery.send(item); }
+      catch(error) {
+        if (error instanceof ClickHouseError && error.invalid) throw new MonitorError(400,"invalid_row");
+        throw new MonitorError(503,"clickhouse_unavailable",undefined,1);
+      }
+    },
+    async close() { clearInterval(timer); await delivery.close(); },
+  };
+}
+
+type EventQuery = Scope & {
+  from:number; to:number; service?:string; event?:string; severity?:string;
+  cursor?:number; cursorId?:string;
+};
+export async function historyEvents(store:Store, q: EventQuery, limit:number, reader = historyReader()) {
+  const params: Record<string,number|string> = {
+    app:q.app,env:q.environment,from:q.from,to:q.to,
+    retained:Date.now()-store.policy(q).policy.eventDays*86400000,
+    before:q.cursor ?? Number.MAX_SAFE_INTEGER,id:Number(q.cursorId ?? Number.MAX_SAFE_INTEGER),limit,
+  };
+  let where = "";
+  for (const [key,value] of [["service",q.service],["severity",q.severity],["code",q.event]] as const) {
+    if (value === undefined) continue;
+    params[key] = value;
+    where += " AND " + key + "={" + key + ":String}";
+  }
+  return reader.query<{id:number;measured:number}>(
+    `SELECT id,app,environment,service,measured,received,code,severity,duration FROM events FINAL
+      WHERE app={app:String} AND environment={env:String} AND measured>={from:Int64} AND measured<{to:Int64}
+      AND received>={retained:Int64} AND (measured,id)<({before:Int64},{id:UInt64}) ${where}
+      ORDER BY measured DESC,id DESC LIMIT {limit:UInt32}`,params);
+}

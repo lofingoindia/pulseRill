@@ -92,7 +92,7 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
     "HM_MAX_INGEST_BATCHES_PER_MINUTE",
     1200,
     60,
-    6000,
+    300000,
   );
   if (maxApps > maxIngestBatchesPerMinute)
     throw new ExpectedError("HM_MAX_APPS must fit the global per-minute batch budget");
@@ -140,11 +140,11 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
       86400,
     ),
     maxApps,
-    maxServices: integer("HM_MAX_SERVICES", 100, 1, 1000),
+    maxServices: integer("HM_MAX_SERVICES", 1000, 1, 5000),
     maxEnvironments: integer("HM_MAX_ENVIRONMENTS_PER_APP", 10, 1, 50),
     maxInstances: integer("HM_MAX_INSTANCES", 8, 1, 100),
     maxSeries: integer("HM_MAX_SERIES", 200, 1, 1000),
-    maxAppSeries: integer("HM_MAX_APP_SERIES", 2000, 1, 10000),
+    maxAppSeries: integer("HM_MAX_APP_SERIES", 2000, 1, 500000),
     maxCustomDefinitions: integer("HM_MAX_CUSTOM_DEFINITIONS", 32, 1, 32),
     maxAppCustomDefinitions: integer(
       "HM_MAX_APP_CUSTOM_DEFINITIONS",
@@ -177,19 +177,19 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
       "HM_MAX_INGEST_POINTS_PER_MINUTE",
       30000,
       1000,
-      100000,
+      10000000,
     ),
     maxAppBatchesPerMinute: integer(
       "HM_MAX_APP_BATCHES_PER_MINUTE",
       600,
       30,
-      3000,
+      150000,
     ),
     maxAppPointsPerMinute: integer(
       "HM_MAX_APP_POINTS_PER_MINUTE",
       10000,
       500,
-      50000,
+      5000000,
     ),
     maxConnections: integer("HM_MAX_CONNECTIONS", 256, 10, 1000),
     maxSseClients,
@@ -205,8 +205,7 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
     traceClockSkewMs: integer("HM_TRACE_CLOCK_SKEW_MS", 60000, 5000, 300000),
     // How long ago an OTLP span may have ended. Collectors retry and queue
     // exports through outages, so this is longer than protocol v2's fixed
-    // 5 minutes (the SDK expires its packets after 4). Retention counts from
-    // arrival, so a late span is kept as long as any other.
+    // 5 minutes (the SDK expires its packets after 4). TTL uses span start.
     otlpMaxSpanAgeSeconds: integer(
       "HM_OTLP_MAX_SPAN_AGE_SECONDS",
       3600,

@@ -84,11 +84,11 @@ async function send(body, index, strict = false) {
       }
     } else if (response) {
       await response.body?.cancel();
-      assert([429, 503].includes(response.status), "Gateway rejected qualification data");
-      assert(Number(response.headers.get("retry-after")) > 0, "Missing Retry-After");
+      assert([429, 502, 503, 504].includes(response.status), "Gateway rejected qualification data");
+      if (response.status !== 502 && response.status !== 504) assert(Number(response.headers.get("retry-after")) > 0, "Missing Retry-After");
     }
     assert(!strict, "Direct replica replay failed");
-    await pause(response ? Math.min(10, Number(response.headers.get("retry-after"))) * 1000 : 50);
+    await pause(response?.headers.has("retry-after") ? Math.min(10, Number(response.headers.get("retry-after"))) * 1000 : 50);
   }
   throw Error("Gateway retry budget exhausted");
 }
@@ -159,7 +159,7 @@ async function probe(run, packet, attribute) {
 // full scan. Each exact distinct set covers at most 8,388,608 span ids.
 function verifier() {
   const database = qa("CH_DATABASE");
-  assert(/^qa_[a-z0-9_]{1,48}$/.test(database), "Use a disposable qa_ database");
+  assert(/^qa_[a-z0-9_]{1,48}$/.test(database) || (database === "pulserill" && qa("DEDICATED_LAB") === "1"), "Use a disposable qa_ database or an explicitly isolated PulseRill lab");
   assert(qa("CH_USER") && qa("CH_PASSWORD"), "Use a dedicated read-only QA verifier");
   const client = clickHouse("migrate", {
     HM_CLICKHOUSE_URL: origin(qa("CH_URL")), HM_CLICKHOUSE_DATABASE: database,

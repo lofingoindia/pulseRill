@@ -1,0 +1,32 @@
+<clickhouse>
+  <logger><console>1</console><level>warning</level></logger>
+  <listen_host>0.0.0.0</listen_host>
+  <keeper_server>
+    <tcp_port_secure>9281</tcp_port_secure>
+    <server_id from_env="KEEPER_ID"/>
+    <log_storage_path>/var/lib/clickhouse/coordination/log</log_storage_path>
+    <snapshot_storage_path>/var/lib/clickhouse/coordination/snapshots</snapshot_storage_path>
+    <raft_configuration>
+      <secure>true</secure>
+      <server><id>1</id><hostname>keeper1</hostname><port>9444</port></server>
+      <server><id>2</id><hostname>keeper2</hostname><port>9444</port></server>
+      <server><id>3</id><hostname>keeper3</hostname><port>9444</port></server>
+    </raft_configuration>
+  </keeper_server>
+  <openSSL>
+    <server>
+      <certificateFile>/tls/node.pem</certificateFile>
+      <privateKeyFile>/tls/node.key</privateKeyFile>
+      <caConfig>/tls/ca.pem</caConfig>
+      <verificationMode>strict</verificationMode>
+      <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1</disableProtocols>
+    </server>
+    <client>
+      <certificateFile>/tls/node.pem</certificateFile>
+      <privateKeyFile>/tls/node.key</privateKeyFile>
+      <caConfig>/tls/ca.pem</caConfig>
+      <verificationMode>strict</verificationMode>
+      <invalidCertificateHandler><name>RejectCertificateHandler</name></invalidCertificateHandler>
+    </client>
+  </openSSL>
+</clickhouse>

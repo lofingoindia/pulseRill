@@ -1,0 +1,19 @@
+{$PULSERILL_DOMAIN} {
+  request_body {
+    max_size 4MiB
+  }
+  @export {
+    method POST
+    path /v1/traces /v1/ingest/traces
+  }
+  handle @export {
+    reverse_proxy 127.0.0.1:4187
+  }
+  @status path /healthz /readyz
+  handle @status {
+    reverse_proxy 127.0.0.1:4187
+  }
+  handle {
+    respond 404
+  }
+}

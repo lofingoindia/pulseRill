@@ -61,7 +61,9 @@ export class TraceGateway {
     return counts;
   }
   private bytes = 0;
-  constructor(config: Configuration, write: TraceWriter) {
+  private readonly version: string;
+  constructor(config: Configuration, write: TraceWriter, version = "1") {
+    this.version = version;
     this.config = config;
     this.write = write;
   }
@@ -81,7 +83,7 @@ export class TraceGateway {
   }
   private token({body,credential,packet}: Pick<TraceInput,"body"|"credential"|"packet">) {
     const {scopes,service,services} = credential.spec;
-    return traceToken(body, scopes[0], packet, "1", service ?? (Array.isArray(services) ? [...services].sort() : services));
+    return traceToken(body, scopes[0], packet, this.version, service ?? (Array.isArray(services) ? [...services].sort() : services));
   }
   prepare({body,packet,encoding,credential,now}:TraceInput) {
     const {config, settings} = this;
@@ -96,7 +98,7 @@ export class TraceGateway {
           packet.start < now-300000 || Math.floor(packet.start/60000) !== Math.floor(Math.max(packet.start,packet.end-1)/60000))
         throw new MonitorError(422,"timestamp_window");
     } else {
-      try { decoded = decodeExport(Buffer.from(body),encoding!,credential,config.maxSpansPerSecond*10); }
+      try { decoded = decodeExport(Buffer.from(body),encoding!,credential,settings.maxSpansPerSecond*10); }
       catch (error) {
         if (error instanceof OtlpDecodeError) throw new MonitorError(400,"invalid_otlp");
         throw error;
@@ -147,9 +149,9 @@ export class TraceGateway {
         counts.set(row.t,(counts.get(row.t) ?? 0)+1);
       }
     }
-    const limit = Math.floor(config.maxSpansPerSecond*10/config.gatewayCount);
+    const limit = Math.floor(settings.maxSpansPerSecond*10/settings.gatewayCount);
     const ratio = Object.hasOwn(settings.ratios,scope.app) ? settings.ratios[scope.app] : 1;
-    const kept = config.gatewayCount === 1
+    const kept = settings.gatewayCount === 1
       ? this.quota.admit(scope.app,now,limit,counts,ratio)
       : new Set([...counts.keys()].filter(id=>keepTrace(id,ratio)));
     const rows = candidates.filter(row=>{
@@ -157,7 +159,7 @@ export class TraceGateway {
       reject(row,"span_quota",1,Number(counts.delete(row.t)));
       return false;
     });
-    if (config.gatewayCount > 1 && !this.quota.reserve(scope.app,now,limit,rows.length)) {
+    if (settings.gatewayCount > 1 && !this.quota.reserve(scope.app,now,limit,rows.length)) {
       this.overflow.set(scope.app,(this.overflow.get(scope.app)??0)+candidates.length);
       if (rows.length > limit) throw new MonitorError(413,"span_window");
       throw new MonitorError(429,"gateway_busy",undefined,10-Math.floor(now/1000)%10);

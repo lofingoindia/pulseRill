@@ -1,0 +1,142 @@
+# Select one profile per host. Combine with stage2.yaml or stage3.yaml.
+# The existing "fabric" network is an encrypted, attachable private overlay.
+name: pulserill-scale
+x-daemon: &daemon
+  restart: unless-stopped
+  logging:
+    driver: local
+    options: {max-size: 10m, max-file: "5"}
+x-app: &app
+  <<: *daemon
+  image: ${PULSERILL_IMAGE:-pulserill:local}
+  ports: ["80:80", "443:443"]
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  stop_grace_period: 15s
+x-common: &common
+  HM_HOST: "127.0.0.1"
+  HM_PORT: "4187"
+  HM_TLS_PROXY: "1"
+  HM_TRUSTED_PROXIES: "127.0.0.1"
+  NODE_EXTRA_CA_CERTS: /tls/ca.pem
+  HM_GATEWAY_SECRET: ${HM_GATEWAY_SECRET:-}
+  HM_GATEWAY_SETTINGS_TTL_S: ${HM_GATEWAY_SETTINGS_TTL_S:-3600}
+  HM_CLICKHOUSE_DATABASE: pulserill
+  HM_CLICKHOUSE_URL: https://ch1:8443
+  HM_CLICKHOUSE_WRITE_USER: pulserill_write
+  HM_CLICKHOUSE_WRITE_PASSWORD: ${HM_CLICKHOUSE_WRITE_PASSWORD:-}
+  HM_CLICKHOUSE_QUORUM: ${HM_CLICKHOUSE_QUORUM:-1}
+  HM_MAX_TRACE_BODY_BYTES: "4194304"
+  HM_MAX_OTLP_DECODED_BYTES: "4194304"
+x-proxy: &proxy
+  <<: *daemon
+  image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+  environment:
+    PULSERILL_DOMAIN: ${PULSERILL_DOMAIN:-localhost}
+services:
+  control:
+    <<: *app
+    profiles: [control]
+    networks:
+      fabric:
+        aliases: [control.internal]
+    environment:
+      <<: *common
+      HM_ROLE: all
+      HM_CONSOLE_ORIGIN: https://${PULSERILL_DOMAIN:-localhost}
+      HM_CLICKHOUSE_READ_USER: pulserill_read
+      HM_CLICKHOUSE_READ_PASSWORD: ${HM_CLICKHOUSE_READ_PASSWORD:-}
+      HM_CLICKHOUSE_MIGRATE_USER: pulserill_migrate
+      HM_CLICKHOUSE_MIGRATE_PASSWORD: ${HM_CLICKHOUSE_MIGRATE_PASSWORD:-}
+      HM_STORAGE_SOFT_MB: ${PULSERILL_STORAGE_SOFT_MB:-4096}
+      HM_STORAGE_HARD_MB: ${PULSERILL_STORAGE_HARD_MB:-6144}
+      HM_ALERT_FORMAT: ${HM_ALERT_FORMAT:-}
+      HM_ALERT_URL: ${HM_ALERT_URL:-}
+      HM_ALERT_TOKEN: ${HM_ALERT_TOKEN:-}
+      HM_ALERT_IPS: ${HM_ALERT_IPS:-}
+    volumes:
+      - control-data:/data
+      - ${PULSERILL_TLS_DIR:-/etc/pulserill/tls}/ca.pem:/tls/ca.pem:ro
+  console-tls:
+    <<: *proxy
+    profiles: [control]
+    network_mode: service:control
+    volumes:
+      - ./control.Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${PULSERILL_TLS_DIR:-/etc/pulserill/tls}:/tls:ro
+      - proxy-data:/data
+      - proxy-config:/config
+
+  gateway:
+    <<: *app
+    profiles: [gateway]
+    networks: [fabric]
+    environment:
+      <<: *common
+      HM_ROLE: ingest
+      HM_CONTROL_URL: https://control.internal:9443
+    volumes:
+      - ${PULSERILL_TLS_DIR:-/etc/pulserill/tls}/ca.pem:/tls/ca.pem:ro
+  gateway-tls:
+    <<: *proxy
+    profiles: [gateway]
+    network_mode: service:gateway
+    volumes:
+      - ./gateway.Caddyfile:/etc/caddy/Caddyfile:ro
+      - proxy-data:/data
+      - proxy-config:/config
+
+  replica:
+    <<: *daemon
+    profiles: [replica]
+    image: clickhouse/clickhouse-server:26.8
+    hostname: ${PULSERILL_NODE:-ch1}
+    environment:
+      CLICKHOUSE_SKIP_USER_SETUP: "1"
+      PULSERILL_NODE: ${PULSERILL_NODE:-ch1}
+      PULSERILL_SHARD: ${PULSERILL_SHARD:-1}
+      PULSERILL_REPLICATION_SECRET: ${PULSERILL_REPLICATION_SECRET:-}
+      HM_CLICKHOUSE_READ_PASSWORD: ${HM_CLICKHOUSE_READ_PASSWORD:-}
+      HM_CLICKHOUSE_READ_SHA256: ${HM_CLICKHOUSE_READ_SHA256:-}
+      HM_CLICKHOUSE_WRITE_SHA256: ${HM_CLICKHOUSE_WRITE_SHA256:-}
+      HM_CLICKHOUSE_MIGRATE_SHA256: ${HM_CLICKHOUSE_MIGRATE_SHA256:-}
+    networks:
+      fabric:
+        aliases: ["${PULSERILL_NODE:-ch1}"]
+    volumes:
+      - replica-data:/var/lib/clickhouse
+      - ../clickhouse-users.xml:/etc/clickhouse-server/users.d/pulserill.xml:ro
+      - ../clickhouse-config.xml:/etc/clickhouse-server/config.d/pulserill.xml:ro
+      - ./replica.xml:/etc/clickhouse-server/config.d/replica.xml:ro
+      - ./client.xml:/etc/clickhouse-client/config.xml:ro
+      - ./remote-user.xml:/etc/clickhouse-server/users.d/remote.xml:ro
+      - ${PULSERILL_TLS_DIR:-/etc/pulserill/tls}:/tls:ro
+    stop_grace_period: 90s
+
+  keeper:
+    <<: *daemon
+    profiles: [keeper]
+    image: clickhouse/clickhouse-keeper:26.8
+    hostname: keeper${KEEPER_ID:-1}
+    environment:
+      KEEPER_ID: ${KEEPER_ID:-1}
+    networks:
+      fabric:
+        aliases: ["keeper${KEEPER_ID:-1}"]
+    volumes:
+      - keeper-data:/var/lib/clickhouse
+      - ./keeper.xml:/etc/clickhouse-keeper/keeper_config.xml:ro
+      - ${PULSERILL_TLS_DIR:-/etc/pulserill/tls}:/tls:ro
+    stop_grace_period: 60s
+networks:
+  fabric:
+    name: ${PULSERILL_FABRIC:-pulserill-private}
+    external: true
+volumes:
+  control-data:
+  proxy-data:
+  proxy-config:
+  keeper-data:
+  replica-data:

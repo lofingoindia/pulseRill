@@ -1,3 +1,4 @@
+import { startGateway } from "../../src/gateway-server.js";
 import { configuration } from "../../src/config.js";
 import { createStorageRuntime } from "../../src/storage-runtime.js";
 import { readSecrets } from "./integration/secrets.js";
@@ -9,6 +10,7 @@ import { reportFailure } from "../../src/expected-error.js";
 
 async function start() {
   const initial = configuration();
+  if (initial.role === "ingest") return startGateway(initial);
   const secrets = readSecrets(initial.dataDir);
   const config = configuration({
     ...process.env,

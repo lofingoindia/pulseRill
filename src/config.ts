@@ -118,7 +118,10 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
     throw new ExpectedError(
       "Invalid HM_MAX_SSE_CLIENTS: must be at least 2 (one slot is reserved for direct readers, so 1 leaves the Console no live stream)",
     );
+  const role = read("HM_ROLE") ?? "all";
+  if (role !== "all" && role !== "ingest") throw new ExpectedError("Invalid HM_ROLE");
   return Object.freeze({
+    role,
     host,
     trustedProxies: Object.freeze(trustedProxies),
     port: integer("HM_PORT", 4187, 1, 65535),

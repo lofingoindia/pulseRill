@@ -1,3 +1,4 @@
+import { registerGatewayControl } from "./gateway-control.js";
 import { readMetrics } from "./trace-metrics.js";
 import { refreshTraceHealth } from "./trace-health.js";
 import { traceRuntime } from "./trace-runtime.js";
@@ -357,6 +358,7 @@ export async function createMonitor(
     reply.header("Cache-Control", "private, no-store");
     if (stopped) throw new MonitorError(503, "shutting_down");
     const path = request.routeOptions.url;
+    if (process.env.HM_GATEWAY_SECRET && path?.startsWith("/internal/gateway/")) return;
     if (path === "/healthz" || path === "/readyz") return;
     // No matched route: answer the fixed 404 here, before the body is read or
     // parsed, so a mistyped path is not reported as a credential error and an
@@ -1500,6 +1502,7 @@ export async function createMonitor(
       client.send("snapshot", { sequence: store.sequence(), at: Date.now() });
     },
   );
+  if (process.env.HM_GATEWAY_SECRET) await registerGatewayControl(app,store);
   app.get("/healthz", async () => ({ status: stopped ? "stopping" : "alive" }));
   app.get("/readyz", async (_request, reply) => {
     const storage = store.storage();

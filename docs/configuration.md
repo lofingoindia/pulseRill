@@ -30,6 +30,11 @@ Collector configuration is read at startup from environment; npm dev/start/opera
 | HM_MAX_CONNECTIONS                            | 256                | 10–1000 accepted sockets. A request must arrive whole, headers and body, within 10 s; one that has not is answered 408 and closed at most 2 s later, so a slow sender cannot keep a socket longer |
 | HM_MAX_SSE_CLIENTS                            | 50                 | 2–200 (1 is refused: the reserve below would leave the Console no stream); additionally ten per credential, except the installed Console's signed relay streams, which together may hold this total minus a one-fifth reserve (at least one) and are capped at eight per user and four per session |
 | HM_MAX_QUERY_DAYS / HM_MAX_QUERY_POINTS       | 180 / 1000         | 1–365 / 10–2000                                                       |
+| HM_ROLE | all | all or ingest. See [private cluster deployment](scale-out.md) |
+| HM_CONTROL_URL / HM_GATEWAY_SECRET | unset | HTTPS control origin for ingest, independent secret on both roles |
+| HM_GATEWAY_COUNT / HM_GATEWAY_SETTINGS_TTL_S | 1 / 3600 | 1–1024 senders, cache lifetime 5–86400 seconds. Revocations usually arrive in five seconds |
+| HM_CLICKHOUSE_SHARDS | unset | Ordered JSON array of groups of 2–8 HTTPS replica origins |
+| HM_CLICKHOUSE_DEDUP_WINDOW / HM_CLICKHOUSE_QUORUM | 100000 / 1 | Same count window on all trace tables. Quorum cannot exceed replica count |
 | HM_CLICKHOUSE_URL | required | [ClickHouse endpoint and credentials](clickhouse.md) |
 | HM_MAX_SPANS / HM_MAX_TRACE_DEPTH | 2000 / 128 | Trace detail row and depth bounds, applied on read |
 | HM_MAX_SPANS_PER_SECOND | 2000 | 100–10000000 per app across gateways, ten-second burst window |

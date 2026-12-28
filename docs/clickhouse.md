@@ -24,4 +24,6 @@ These are planning estimates at 100 bytes/span with merge headroom, not qualifie
 | 5 billion | 175,000 | Three 4-vCPU gateways, two 32-vCPU 128 GB replicas with 7.5 TB each, three Keeper nodes |
 | 20 billion | 700,000 | Ten or more gateways, four such replica pairs, three Keeper nodes, central Collector batches of 8,192 |
 
+See the [scale-out guide](scale-out.md) for the replica, gateway and Keeper overlays.
+
 Measure real redacted data with `HM_BENCH_ROWS=/private/sanitized.jsonl npm run bench:traces` against an isolated server. Increase HM_MAX_SPANS_PER_SECOND from its default of 2,000 per app when testing higher rates. Verify body size limits separately. Never point a crash or load qualification at production.

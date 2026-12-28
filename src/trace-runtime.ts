@@ -1,11 +1,11 @@
 import { Worker } from "node:worker_threads";
-import { clickHouse } from "./clickhouse.js";
-import { guardDisk } from "./trace-disk.js";
-import { migrate } from "./clickhouse-schema.js";
+import { clients } from "./trace-cluster.js";
+import { guardDisk, diskSpace } from "./trace-disk.js";
+import { migrateReplicas } from "./clickhouse-schema.js";
 import { MonitorError } from "./protocol.js";
 import type { Store } from "./store.js";
 import { gatewaySettings } from "./trace-settings.js";
-import { TraceGateway, unavailable, type TraceInput, type TraceResult } from "./trace-ingest.js";
+import { unavailable, type TraceInput, type TraceResult } from "./trace-ingest.js";
 
 export async function traceRuntime(store: Store) {
   const memory = store.memoryTraces;
@@ -22,14 +22,24 @@ export async function traceRuntime(store: Store) {
       async close() {},
     };
   }
-  const admin = clickHouse("migrate");
-  await migrate(admin);
+  const groups = clients("migrate");
+  await migrateReplicas(groups);
   let polling = false;
   async function diskCheck() {
     if (polling) return;
     polling = true;
     try {
-      const state = await guardDisk(admin);
+      const states = await Promise.all(groups.map(async group => {
+        if (group.length === 1) return guardDisk(group[0]);
+        // Replicated DROP is submitted once, by the replica with least space.
+        const checks = await Promise.all(group.map(async admin => ({
+          admin, free: await diskSpace(admin).catch(() => Infinity),
+        })));
+        const worst = checks.sort((a,b) => a.free-b.free)[0];
+        if (worst.free === Infinity) throw Error("disk_measurement_failed");
+        return guardDisk(worst.admin);
+      }));
+      const state = states.includes("disk_full") ? "disk_full" : states.includes("low_disk") ? "low_disk" : "normal";
       if (state !== "normal" && state !== store.diskStatus) store.warn({ state }, "clickhouse_disk_pressure");
       store.diskStatus = state;
     } catch { store.warn({}, "clickhouse_disk_check_failed"); }
@@ -37,7 +47,11 @@ export async function traceRuntime(store: Store) {
   }
   await diskCheck();
   const worker = new Worker(new URL(import.meta.url.endsWith(".ts") ? "./ingest-worker.ts" : "./ingest-worker.js",import.meta.url),
-    {workerData:store.config});
+    {
+      workerData: {...store.config,actorKey:undefined,alertToken:undefined,alertUrl:undefined},
+      env: Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+        /^(?:HM_CLICKHOUSE_(?:URL|SHARDS|DATABASE|QUORUM|WRITE_USER|WRITE_PASSWORD)|NODE_EXTRA_CA_CERTS)$/.test(name))),
+    });
   let id = 0, dead = false;
   const pending = new Map<number,{resolve:(r:TraceResult)=>void;reject:(e:Error)=>void}>();
   const counters: TraceResult[] = [];
@@ -64,7 +78,7 @@ export async function traceRuntime(store: Store) {
       p.resolve(m.result);
     }
   });
-  const refresh = () => worker.postMessage({settings:gatewaySettings(store)});
+  const refresh = () => worker.postMessage({settings:gatewaySettings(store,Date.now(),false)});
   refresh();
   const diskTimer = setInterval(diskCheck, 60000);
   const settingsTimer = setInterval(()=>{try {refresh();} catch {store.warn({},"gateway_refresh_failed");}},5000);

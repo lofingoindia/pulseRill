@@ -82,6 +82,7 @@ export function clickHouse(access: Access, env = process.env, timeoutMs = access
       if (!columns.length || columns.some(key => !/^[a-z_][a-z0-9_]*$/.test(key)) || !/^[a-f0-9]{64}$/.test(token))
         throw new ClickHouseError(true);
       const result = await send("INSERT INTO " + table + " (" + columns.join(",") + ") FORMAT JSONEachRow", {}, {
+        ...(env.HM_CLICKHOUSE_SHARDS ? { insert_quorum: Number(env.HM_CLICKHOUSE_QUORUM || 1) } : {}),
         async_insert: 1, wait_for_async_insert: 1, async_insert_deduplicate: 1,
         insert_deduplicate: 1, insert_deduplication_token: token,
         input_format_skip_unknown_fields: 0, date_time_input_format: "best_effort",

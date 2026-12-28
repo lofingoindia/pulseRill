@@ -1,3 +1,4 @@
+import { startGateway } from "./gateway-server.js";
 import { createStorageRuntime } from "./storage-runtime.js";
 import { configuration } from "./config.js";
 import { version } from "./version.js";
@@ -6,6 +7,7 @@ import { reportFailure } from "./expected-error.js";
 
 async function start() {
   const config = configuration();
+  if (config.role === "ingest") return startGateway(config);
   // Listens at once: /readyz reports a long migration while it runs.
   return createStorageRuntime({
     config,

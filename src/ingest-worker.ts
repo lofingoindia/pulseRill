@@ -1,12 +1,11 @@
 import { parentPort, workerData } from "node:worker_threads";
-import { clickHouse } from "./clickhouse.js";
-import { TraceGateway, type TraceInput } from "./trace-ingest.js";
+import { createTraceGateway } from "./trace-writer.js";
+import type { TraceInput } from "./trace-ingest.js";
 import type { GatewaySettings } from "./trace-settings.js";
 import { MonitorError } from "./protocol.js";
 
 const port = parentPort!;
-const writer = clickHouse("write");
-const gateway = new TraceGateway(workerData, (rows, token) => writer.insert("spans",rows,token));
+const gateway = createTraceGateway(workerData);
 port.on("message", async (message: { settings:GatewaySettings } | { id:number; input:TraceInput }) => {
   if ("settings" in message) {
     port.postMessage({overflow:gateway.takeOverflow()});

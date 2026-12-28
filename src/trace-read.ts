@@ -1,12 +1,22 @@
-import { clickHouse } from "./clickhouse.js";
+import { clients, onReplica } from "./trace-cluster.js";
+import type { ClickHouse } from "./clickhouse.js";
 import { engineFilterValues, labelKeys, MonitorError } from "./protocol.js";
 import type { Store } from "./store.js";
 import type { TraceListQuery } from "./traces.js";
 import { tracePage, type Slice, type SummaryRow } from "./trace-page.js";
 import type { TraceRow } from "./trace-row.js";
 
-export const traceTable = (name:"spans"|"trace_index"|"service_minute") => name;
-export const traceReader = () => clickHouse("read");
+export function traceTable(name: "spans" | "trace_index" | "service_minute") {
+  if (!process.env.HM_CLICKHOUSE_SHARDS) return name;
+  const database = process.env.HM_CLICKHOUSE_DATABASE || "pulserill";
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(database)) throw new MonitorError(503,"clickhouse_unavailable");
+  return "cluster('pulserill', '" + database + "', '" + name + "')";
+}
+export function traceReader(): Pick<ClickHouse,"query"> {
+  const group = clients("read")[0];
+  return { query: <T>(sql:string, params?:Record<string,string|number>) =>
+    onReplica(group, db => db.query<T>(sql,params)) };
+}
 let active = 0;
 
 export async function traceRead<T>(run:()=>Promise<T>) {

@@ -1,0 +1,110 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { gzipSync } from "node:zlib";
+import Fastify from "fastify";
+import { createGatewayServer, gatewayControl } from "../src/gateway-server.js";
+import { registerGatewayControl, type GatewayCounters } from "../src/gateway-control.js";
+import { gatewaySettings } from "../src/trace-settings.js";
+import { fixture, metricBatch } from "./fixture.js";
+import { otlpRequest, otlpSpan } from "./otlp-encode.js";
+
+const secret = randomBytes(32).toString("hex");
+test("the control endpoint requires TLS and independent credentials", () => {
+  for (const url of ["http://console", "https://username:password@console", "https://console?password"]) {
+    assert.throws(() => gatewayControl({ HM_GATEWAY_SECRET: secret, HM_CONTROL_URL: url }),
+      /^ExpectedError: HM_CONTROL_URL must be an HTTPS origin without credentials$/);
+  }
+  assert.throws(() => gatewayControl({ HM_GATEWAY_SECRET: "short" }), /HM_GATEWAY_SECRET requires/);
+});
+
+test("control snapshots expose only ingest verifiers and counters cannot forge another scope", async t => {
+  const f = fixture(), app = Fastify();
+  t.after(async () => { await app.close(); f.destroy(); });
+  registerGatewayControl(app, f.store, secret);
+  const url = "/internal/gateway/settings";
+  for (const authorization of ["", "Bearer " + f.ingest.token, "Bearer " + f.read.token, "Bearer " + secret + "0"]) {
+    const denied = await app.inject({ url, headers: { authorization } });
+    assert.equal(denied.statusCode, 401);
+    assert.equal(denied.body.includes(secret), false);
+  }
+  const headers = { authorization: "Bearer " + secret };
+  const settings = await app.inject({ url, headers });
+  assert.equal(settings.statusCode, 200);
+  assert.match(String(settings.headers["cache-control"]), /no-store/);
+  assert.equal(settings.body.includes(f.ingest.token), false);
+  assert.equal(settings.body.includes(f.read.id), false);
+  assert.equal(settings.json().keys[0].id, f.ingest.id);
+  const send = (environment: string) => app.inject({
+    method: "POST", url: "/internal/gateway/counters", headers,
+    payload: { reports: [{
+      app: f.scope.app, credential: f.ingest.id, stored: 0, rejectedSpans: 1,
+      drops: [{ ...f.scope, environment, service: "api", reason: "too_old", spans: 1, traces: 0 }],
+    }], overflow: [] },
+  });
+  assert.equal((await send("other")).statusCode, 400);
+  assert.equal(f.store.one("SELECT 1 FROM span_rejects"), undefined);
+  assert.equal((await send(f.scope.environment)).statusCode, 200);
+  assert.deepEqual(f.store.one("SELECT reason,spans FROM span_rejects"), { reason: "too_old", spans: 1 });
+});
+
+test("isolated ingest serves both trace formats, expires diagnostic sampling and fails closed after a control outage", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const f = fixture({ HM_ROLE: "ingest", HM_GATEWAY_SETTINGS_TTL_S: "30" });
+  const settings = gatewaySettings(f.store);
+  Object.assign(settings.sources[0].sampling, { diagnosticRate: .9, expiresAt: now + 1000 });
+  const reports: GatewayCounters[] = [];
+  let offline = false;
+  const gateway = await createGatewayServer(f.config, async body => {
+    if (offline) throw Error("offline");
+    if (body) return reports.push(body);
+    return settings;
+  }, f.store.memoryTraces.gateway);
+  t.after(async () => { await gateway.close(); f.destroy(); });
+  const { app } = gateway;
+  assert.equal((await app.inject("/readyz")).statusCode, 200);
+  assert.equal((await app.inject("/v1/settings")).statusCode, 404);
+  const headers = { authorization: "Bearer " + f.ingest.token, "content-type": "application/json" };
+  const { metrics, ...identity } = metricBatch(now);
+  void metrics;
+  const payload = {
+    ...identity, version: 2, resource: { attributes: {} },
+    spans: [{ traceId: "a".repeat(32), spanId: "b".repeat(16), name: "operation", kind: "server",
+      start: now - 50, durationMs: 10 }],
+  };
+  const sdk = () => app.inject({
+    method: "POST", url: "/v1/ingest/traces",
+    payload: gzipSync(JSON.stringify(payload)),
+    headers: { ...headers, "content-encoding": "gzip" },
+  });
+  assert.equal((await sdk()).json().data.sampling.diagnosticRate, .9);
+  offline = true;
+  now += 2000;
+  await gateway.refresh();
+  const repeat = (await sdk()).json().data;
+  assert.equal(repeat.duplicate, true);
+  assert.equal(repeat.sampling.diagnosticRate, null);
+  assert.equal(repeat.sampling.expiresAt, null);
+  const otlp = await app.inject({
+    url: "/v1/traces", method: "POST", headers,
+    payload: otlpRequest([{ resource: { "service.name": "api" }, spans: [otlpSpan(now)] }]),
+  });
+  assert.equal(otlp.statusCode, 200);
+  assert.equal(f.store.memoryTraces.rows.length, 2);
+  offline = false;
+  await gateway.flush();
+  assert.equal(reports[0].reports[0].stored, 2);
+  assert.equal(JSON.stringify(reports).includes(payload.spans[0].traceId), false);
+  f.store.revoke(f.ingest.id);
+  Object.assign(settings, gatewaySettings(f.store));
+  await gateway.refresh();
+  assert.equal((await sdk()).statusCode, 401, "revocation also rejects cached SDK acknowledgements");
+  offline = true;
+  now += 30000;
+  await gateway.refresh();
+  const expired = await sdk();
+  assert.equal(expired.statusCode, 503);
+  assert.equal(expired.headers["retry-after"], "1");
+  assert.equal((await app.inject("/readyz")).statusCode, 503);
+});

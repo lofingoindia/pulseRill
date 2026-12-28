@@ -1,0 +1,13 @@
+x-settings: &settings
+  HM_GATEWAY_COUNT: ${HM_GATEWAY_COUNT:-10}
+  HM_MAX_SPANS_PER_SECOND: ${HM_MAX_SPANS_PER_SECOND:-800000}
+  HM_CLICKHOUSE_DEDUP_WINDOW: ${HM_CLICKHOUSE_DEDUP_WINDOW:-105000}
+  HM_CLICKHOUSE_SHARDS: '[["https://ch1:8443","https://ch2:8443"],["https://ch3:8443","https://ch4:8443"],["https://ch5:8443","https://ch6:8443"],["https://ch7:8443","https://ch8:8443"]]'
+services:
+  control:
+    environment: *settings
+  gateway:
+    environment: *settings
+  replica:
+    volumes:
+      - ./stage3.xml:/etc/clickhouse-server/config.d/topology.xml:ro

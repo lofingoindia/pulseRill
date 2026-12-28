@@ -1,10 +1,24 @@
+import { topology } from "./trace-cluster.js";
 import type { ClickHouse } from "./clickhouse.js";
 import { ExpectedError } from "./expected-error.js";
 
 export function schema(env = process.env) {
   const window = Number(env.HM_CLICKHOUSE_DEDUP_WINDOW || 100000);
   if (!Number.isSafeInteger(window) || window < 100000 || window > 10000000) throw new ExpectedError("Invalid HM_CLICKHOUSE_DEDUP_WINDOW");
-  const settings = `ttl_only_drop_parts = 1, non_replicated_deduplication_window = ${window}, fsync_after_insert = 1, fsync_part_directory = 1`;
+  const { replicated } = topology(env);
+  const database = env.HM_CLICKHOUSE_DATABASE || "pulserill";
+  if (!/^[a-zA-Z_][a-zA-Z_0-9]*$/.test(database)) throw new ExpectedError("Invalid HM_CLICKHOUSE_DATABASE");
+  const engine = (name: string, aggregate = false) => {
+    const base = aggregate ? "AggregatingMergeTree" : "MergeTree";
+    return replicated
+      ? "Replicated" + base + "('/pulserill/" + database + "/{shard}/" + name + "', '{replica}')"
+      : base;
+  };
+  const dedup = replicated
+    ? "replicated_deduplication_window = " + window + ", replicated_deduplication_window_seconds = 600, " +
+      "replicated_deduplication_window_for_async_inserts = " + window + ", replicated_deduplication_window_seconds_for_async_inserts = 600"
+    : "non_replicated_deduplication_window = " + window;
+  const settings = `ttl_only_drop_parts = 1, ${dedup}, fsync_after_insert = 1, fsync_part_directory = 1`;
   return [
     `CREATE TABLE IF NOT EXISTS spans (
   t String EPHEMERAL, s String EPHEMERAL, p String EPHEMERAL,
@@ -36,7 +50,7 @@ export function schema(env = process.env) {
   dropped_resource_attributes UInt32,
   INDEX trace_bf trace_id TYPE bloom_filter(0.01) GRANULARITY 1,
   INDEX attribute_items arrayMap((k, v) -> concat(k, '=', v), mapKeys(attributes), mapValues(attributes)) TYPE text(tokenizer = 'array')
-) ENGINE = MergeTree
+) ENGINE = ${engine("spans")}
 PARTITION BY (toDate(start), retention_days)
 ORDER BY (app, environment, toStartOfFiveMinutes(start), service, name, start)
 TTL toDateTime(start) + toIntervalDay(retention_days)
@@ -47,7 +61,7 @@ SETTINGS ${settings}`,
   spans SimpleAggregateFunction(sum, UInt64), errors SimpleAggregateFunction(sum, UInt64),
   root AggregateFunction(argMin, Tuple(String, String), Tuple(DateTime64(6), FixedString(8))),
   services SimpleAggregateFunction(groupUniqArrayArray, Array(String))
-) ENGINE = AggregatingMergeTree
+) ENGINE = ${engine("trace_index",true)}
 PARTITION BY (day, retention_days) ORDER BY (app, environment, trace_id)
 TTL day + toIntervalDay(retention_days + 1)
 SETTINGS ${settings}`,
@@ -63,7 +77,7 @@ FROM spans AS s GROUP BY app, environment, trace_id, day, retention_days`,
   method LowCardinality(String), operation LowCardinality(String), outcome LowCardinality(String), minute DateTime,
   requests SimpleAggregateFunction(sum, UInt64), duration_us SimpleAggregateFunction(sum, UInt64),
   buckets AggregateFunction(sumForEach, Array(UInt64))
-) ENGINE = AggregatingMergeTree
+) ENGINE = ${engine("service_minute",true)}
 PARTITION BY toDate(minute) ORDER BY (app, environment, service, minute, instance, operation, method, outcome)
 TTL minute + toIntervalDay(180)
 SETTINGS ${settings}`,
@@ -98,4 +112,10 @@ export async function migrate(client: ClickHouse, env = process.env) {
     const match = /^CREATE TABLE IF NOT EXISTS (\w+).*SETTINGS (.*)$/s.exec(sql);
     if (match) await client.command(`ALTER TABLE ${match[1]} MODIFY SETTING ${match[2]}`);
   }
+}
+
+// Do not publish settings or start the embedded gateway with partially
+// provisioned targets. Failover is safe after this initial barrier.
+export async function migrateReplicas(groups: ClickHouse[][], env = process.env) {
+  for (const group of groups) for (const admin of group) await migrate(admin, env);
 }

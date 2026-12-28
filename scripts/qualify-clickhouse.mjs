@@ -13,6 +13,8 @@ import { fileURLToPath } from "node:url";
 import { clickHouse } from "../dist/src/clickhouse.js";
 import { migrate } from "../dist/src/clickhouse-schema.js";
 import { configuration } from "../dist/src/config.js";
+import { refreshTraceHealth } from "../dist/src/trace-health.js";
+import { evaluateHealth, serviceEvidence } from "../dist/src/health.js";
 import { Store } from "../dist/src/store.js";
 import { otlpRequest, nanos } from "../dist/tests/otlp-encode.js";
 import { qualificationDirectory, qualificationReport } from "./qualification-directory.mjs";
@@ -216,6 +218,58 @@ async function verify(label) {
   save();
 }
 
+// An independent SQLite control fixture uses the same real database process.
+// Walk the evaluation clock without waiting for minute boundaries.
+async function checkHealthOutage(env) {
+  const control = new Store(configuration({...env, HM_DATA_DIR:qualificationDirectory("health-outage")}));
+  const app = scope.app + "-health";
+  const base = Math.floor(Date.now()/60000)*60000 - 300000;
+  try {
+    const rows = [];
+    for (const service of ["healthy","failing"]) {
+      control.register({app,environment:scope.environment,service,type:"api",displayName:service,
+        metricNames:["http.requests","http.duration"],labels:{},dependencies:[],expectedCadenceSeconds:60});
+      for (let minute=0;minute<5;minute++) {
+        const start = String((base + minute*60000)/1000) + ".000";
+        for (let n=0;n<20;n++) rows.push({
+          app,environment:scope.environment,service,instance:"probe",t:randomBytes(16).toString("hex"),
+          s:randomBytes(8).toString("hex"),p:"0000000000000000",kind:"server",name:"probe",
+          status:service==="healthy" ? "ok" : "error",start,duration_us:7000,received:start,
+          request_outcome:service==="healthy" ? "success" : "server_error",
+          request_method:"GET",operation:"probe",retention_days:7,
+        });
+      }
+    }
+    await clickHouse("write",dbEnv).insert("spans",rows,randomBytes(32).toString("hex"));
+    const events = () => control.all("SELECT code FROM incident_events ORDER BY id").map(row=>row.code);
+    for (let tick=0;tick<20;tick++) {
+      const now = base + tick*15000;
+      await refreshTraceHealth(control,now);
+      assert.equal(control.clickhouseUnavailable,false);
+      evaluateHealth(control,now);
+    }
+    assert.deepEqual(events(),["opened"]);
+    assert.equal(control.one("SELECT service FROM incidents WHERE resolved IS NULL").service,"failing");
+    await kill(database);
+    for (let tick=20;tick<44;tick++) {
+      const now = base + tick*15000;
+      await refreshTraceHealth(control,now);
+      assert.equal(control.clickhouseUnavailable,true);
+      evaluateHealth(control,now);
+      for (const service of control.services()) {
+        const evidence = serviceEvidence(control,service,now);
+        assert.equal(evidence.candidate,"Unknown");
+        assert.equal(evidence.reason,"clickhouse_unavailable");
+      }
+    }
+    assert.deepEqual(events(),["opened"]);
+    assert.equal(control.one("SELECT count(*) AS n FROM incidents WHERE resolved IS NULL").n,1);
+    report.checks.push({label:"ClickHouse outage neither opens nor resolves incidents"});
+  } finally {
+    control.close();
+  }
+}
+
 let database, gateway;
 try {
   database = await startDb();
@@ -299,7 +353,7 @@ try {
   await accept(offline);
   await verify("database SIGKILL during insert and recovery");
 
-  await kill(database);
+  await checkHealthOutage(env);
   database = await startDb();
   await verify("acknowledged rows after database SIGKILL without replay");
   assert(report.ackP99Ms < 1000, "HTTP ack p99 exceeds the one-second target");

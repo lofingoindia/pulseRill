@@ -47,9 +47,10 @@ export function registerGatewayControl(app: FastifyInstance, store: Store, secre
   app.get("/internal/gateway/settings", { onRequest }, async () => gatewaySettings(store));
   const admission = z.object({
     token: z.string().regex(/^[0-9a-f]{64}$/),
+    sampling: z.object({app:code,bucket:z.number().int().nonnegative()}).strict().optional(),
     proposed: z.object({
       cutoff: z.number().int().nonnegative(),
-      denied: z.string().max(64000).regex(/^(?:[du][0-9]+(?:,[du][0-9]+)*)?$/),
+      denied: z.string().max(64000).regex(/^[A-Za-z0-9_-]*$/),
     }).strict().optional(),
   }).strict();
   app.post("/internal/gateway/admission", { onRequest, bodyLimit: 70000 }, async (request, reply) => {

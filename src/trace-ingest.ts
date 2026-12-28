@@ -1,4 +1,4 @@
-import type { CheckAdmission, Exclusions } from "./trace-admission.js";
+import { type CheckAdmission, type Exclusions, encodeDenials, deniedReason, maxAdmissionGroups } from "./trace-admission.js";
 import type { OperationNames } from "./trace-operations.js";
 import type { Configuration } from "./config.js";
 import { ClickHouseError } from "./clickhouse.js";
@@ -88,7 +88,10 @@ export class TraceGateway {
     const {scopes,service,services} = credential.spec;
     return traceToken(body, scopes[0], packet, this.version, service ?? (Array.isArray(services) ? [...services].sort() : services),encoding);
   }
-  prepare({body,packet,encoding,credential,now}:TraceInput, prior?: Exclusions) {
+  prepare(input:TraceInput) {
+    return this.validate(input).admit();
+  }
+  private validate({body,packet,encoding,credential,now}:TraceInput, prior?: Exclusions) {
     const {config, settings} = this;
     if (!settings || settings.blocked || now >= settings.at + config.gatewayTtlMs) throw unavailable();
     const scope = credential.spec.scopes[0];
@@ -124,26 +127,27 @@ export class TraceGateway {
       decoded?.outcome.reject(reason,count);
     };
     const cutoff = Math.min(now + config.traceClockSkewMs, prior?.cutoff ?? Infinity);
-    const denied = new Map<number,string>();
-    for (const code of prior?.denied.split(",") ?? []) {
-      if (code) denied.set(Number(code.slice(1)),code[0] === "d" ? "source_disabled" : "unknown_source");
-    }
-    const exclusions: string[] = [];
+    const exclusions: number[] = [];
     let future = false, earliest = Infinity, latest = -Infinity;
     const services = new Set<string>();
+    let firstTrace: string | undefined, multipleTraces = false;
     const batches = packet ? [packet] : decoded!.packets;
     for (const [index,batch] of batches.entries()) {
       services.add(sourceKey(batch));
+      for (const item of batch.spans) {
+        firstTrace ??= item.traceId;
+        if (firstTrace !== item.traceId) multipleTraces = true;
+      }
       let source;
       try {
         source = this.authorize(batch,credential);
-        const refusal = denied.get(index);
+        const refusal = deniedReason(prior?.denied,index);
         if (refusal) throw new MonitorError(403,refusal);
       }
       catch(error) {
         if (!("invalid" in batch) || !(error instanceof MonitorError)) throw error;
         if (error.code === "unknown_source" || error.code === "source_disabled")
-          exclusions.push((error.code === "source_disabled" ? "d" : "u")+index);
+          exclusions[index] = error.code === "source_disabled" ? 1 : 2;
         decoded!.outcome.reject(error.code,batch.spans.length+batch.invalid,batch.identity);
         continue;
       }
@@ -153,11 +157,11 @@ export class TraceGateway {
       const prepared = prepareResource(resource);
       for (const item of batch.spans) {
         const end = item.start+item.durationMs;
+        earliest = Math.min(earliest,end);
+        latest = Math.max(latest,end);
         if (!resource) checkV1(source.service,item as Span,now,service=>this.sources.has(sourceKey({...scope,service})));
         else if (end > cutoff) {future = true; reject(batch,"clock_skew"); continue;}
         else if (end < now-(decoded ? config.otlpMaxSpanAgeSeconds*1000 : 300000)) {reject(batch,"too_old"); continue;}
-        earliest = Math.min(earliest,end);
-        latest = Math.max(latest,end);
         const days = source.days;
         const row = traceRow(batch,item,resource,now,days,!!decoded,prepared);
         bytes += traceRowBytes(row);
@@ -166,38 +170,47 @@ export class TraceGateway {
         counts.set(row.t,(counts.get(row.t) ?? 0)+1);
       }
     }
-    const limit = Math.floor(settings.maxSpansPerSecond*10/settings.gatewayCount);
-    const ratio = samplingRatio(settings.ratios,scope.app,sent);
-    const kept = settings.gatewayCount === 1
-      ? this.quota.admit(scope.app,now,limit,counts,ratio)
-      : new Set([...counts.keys()].filter(id=>keepTrace(id,ratio)));
-    const rows = candidates.filter(row=>{
-      if (kept.has(row.t)) return true;
-      reject(row,"span_quota",1,Number(counts.delete(row.t)));
-      return false;
-    });
-    if (settings.gatewayCount > 1 && !this.quota.reserve(scope.app,now,limit,rows.length)) {
-      this.overflow.set(scope.app,(this.overflow.get(scope.app)??0)+candidates.length);
-      if (rows.length > limit) throw new MonitorError(413,"span_window");
-      throw new MonitorError(429,"gateway_busy",undefined,10-Math.floor(now/1000)%10);
-    }
-    const reasons = new Map<string,number>();
-    for (const drop of drops.values()) reasons.set(drop.reason,(reasons.get(drop.reason)??0)+drop.spans);
-    const rejectedSpans = decoded?.outcome.rejected ?? [...reasons.values()].reduce((a,b)=>a+b,0);
-    const result = {
-      duplicate:false, rejectedSpans, rejectReasons:Object.fromEntries(reasons),
-      message:decoded && rejectedSpans ? decoded.outcome.message(decoded.total) : "",
-      drops:[...drops.values()], app:scope.app, stored:rows.length, credential:credential.id,
+    if (exclusions.length > maxAdmissionGroups) throw new MonitorError(413,"body_limit");
+    const proposed = future || exclusions.length ? {cutoff,denied:encodeDenials(exclusions)} : undefined;
+    // Even two timestamps newer than a stale snapshot can straddle a
+    // previous attempt's skew limit. Equal end times cannot straddle it.
+    const boundary = settings.at + config.traceClockSkewMs - 5000;
+    // The controller can still schedule the interval two buckets ahead.
+    // A stale receiver must not infer a 100% ratio from a missing bucket.
+    const bucket = Math.floor(sent / 10000);
+    const sampling = multipleTraces && (proposed || bucket > Math.floor(settings.at/10000)+1)
+      ? {app:scope.app, bucket} : undefined;
+    const check = candidates.length > 0 && (!!proposed || !!sampling || this.partial.has(token) ||
+      services.size > 1 || (earliest < latest && latest > boundary));
+    // Reserve capacity only for the original selection, never the larger
+    // set that a different gateway might provisionally accept on retry.
+    const admit = (selectedRatio?:number | null) => {
+      const limit = Math.floor(settings.maxSpansPerSecond*10/settings.gatewayCount);
+      const ratio = selectedRatio ?? samplingRatio(settings.ratios,scope.app,sent);
+      const kept = settings.gatewayCount === 1
+        ? this.quota.admit(scope.app,now,limit,counts,ratio)
+        : new Set([...counts.keys()].filter(id=>keepTrace(id,ratio)));
+      const rows = candidates.filter(row=>{
+        if (kept.has(row.t)) return true;
+        reject(row,"span_quota",1,Number(counts.delete(row.t)));
+        return false;
+      });
+      if (settings.gatewayCount > 1 && !this.quota.reserve(scope.app,now,limit,rows.length)) {
+        this.overflow.set(scope.app,(this.overflow.get(scope.app)??0)+candidates.length);
+        if (rows.length > limit) throw new MonitorError(413,"span_window");
+        throw new MonitorError(429,"gateway_busy",undefined,10-Math.floor(now/1000)%10);
+      }
+      const reasons = new Map<string,number>();
+      for (const drop of drops.values()) reasons.set(drop.reason,(reasons.get(drop.reason)??0)+drop.spans);
+      const rejectedSpans = decoded?.outcome.rejected ?? [...reasons.values()].reduce((a,b)=>a+b,0);
+      const result = {
+        duplicate:false, rejectedSpans, rejectReasons:Object.fromEntries(reasons),
+        message:decoded && rejectedSpans ? decoded.outcome.message(decoded.total) : "",
+        drops:[...drops.values()], app:scope.app, stored:rows.length, credential:credential.id,
+      };
+      return {rows,token,result,bytes};
     };
-    const proposed = future || exclusions.length ? {cutoff,denied:exclusions.join(",")} : undefined;
-    // A span may have crossed the skew threshold since the last snapshot.
-    // Multi-source exports can also span a source-policy change.
-    const boundary = settings.at + config.traceClockSkewMs;
-    // Ordinary traffic newer than the cached settings stays available
-    // during a control outage. A mixed-age packet needs a decision.
-    const check = !!proposed || this.partial.has(token) ||
-      (earliest <= boundary + 5000 && (services.size > 1 || latest > boundary - 5000));
-    return {rows,token,result,bytes,proposed,check};
+    return {admit,token,bytes,proposed,check,sampling};
   }
   private receipts = new Map<string,{token:string; until:number; result:Promise<PreparedResult>}>();
   async send(input:TraceInput):Promise<PreparedResult> {
@@ -225,28 +238,29 @@ export class TraceGateway {
   }
   private async commit(input:TraceInput) {
     if (this.active >= 64 || this.bytes >= 64*1024*1024) throw unavailable();
-    let prepared = this.prepare(input);
+    let prepared = this.validate(input);
+    let reserved = 0;
+    let ratio: number | null | undefined;
     const {token,bytes} = prepared;
     this.active++;
     this.bytes += bytes;
     try {
-      if (prepared.rows.length && prepared.check) {
-        const original = await this.admission({token,proposed:prepared.proposed});
-        if (original && (original.cutoff !== prepared.proposed?.cutoff ||
-            original.denied !== prepared.proposed?.denied)) {
-          this.quota.release(prepared.result.app,input.now,prepared.rows.length);
-          prepared.rows = [];
-          prepared = this.prepare(input,original);
+      if (prepared.check) {
+        const original = await this.admission({token,proposed:prepared.proposed,sampling:prepared.sampling});
+        ratio = original?.ratio;
+        if (original && (original.cutoff < input.now + this.config.traceClockSkewMs || original.denied)) {
+          prepared = this.validate(input,original);
         }
       }
-      const {rows,result} = prepared;
+      const {rows,result} = prepared.admit(ratio);
+      reserved = rows.length;
       if (rows.length) {
         await this.operations?.apply(rows);
         await this.write(rows,token);
       }
       return result;
     } catch(error) {
-      this.quota.release(prepared.result.app,input.now,prepared.rows.length);
+      if (reserved) this.quota.release(input.credential.spec.scopes[0].app,input.now,reserved);
       if (error instanceof MonitorError) throw error;
       if (error instanceof ClickHouseError && error.invalid) throw new MonitorError(400,"invalid_row");
       throw unavailable();

@@ -151,7 +151,7 @@ export async function createGatewayServer(
   }, async input => {
     const response = await control(undefined, input);
     return z.object({
-      original: z.object({cutoff:integer,denied:z.string().max(64000)}).nullable(),
+      original: z.object({cutoff:integer,denied:z.string().max(64000),ratio:rate.nullish()}).nullable(),
     }).parse(response).original;
   }),
 ) {

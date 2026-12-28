@@ -9,7 +9,7 @@ import Fastify from "fastify";
 import { createGatewayServer, gatewayControl } from "../src/gateway-server.js";
 import { registerGatewayControl, type GatewayCounters } from "../src/gateway-control.js";
 import { Store } from "../src/store.js";
-import { samplingRatio } from "../src/trace-policy.js";
+import { keepTrace, samplingRatio } from "../src/trace-policy.js";
 import { gatewaySettings } from "../src/trace-settings.js";
 import { fixture, metricBatch } from "./fixture.js";
 import { otlpRequest, otlpSpan } from "./otlp-encode.js";
@@ -225,4 +225,49 @@ test("a fresh gateway consults a prior clock-skew decision even after the whole 
     assert.deepEqual(result.rejectReasons,{clock_skew:1});
   }
   assert.equal(writer.rows.length,1);
+});
+
+test("a stale gateway verifies both mixed clocks and unannounced sampling before spending quota", async t => {
+  const f = fixture({HM_GATEWAY_COUNT:"2",HM_MAX_SPANS_PER_SECOND:"100"});
+  t.after(f.destroy);
+  const start = Math.floor(Date.now()/10000)*10000;
+  const stale = gatewaySettings(f.store,start);
+  const at = start + 75000;
+  const make = (spans: ReturnType<typeof otlpSpan>[]) => ({
+    body:Buffer.from(JSON.stringify(otlpRequest([{resource:{"service.name":"api"},spans}]))),
+    encoding:"json" as const,credential:f.credential,
+  });
+  const traceId = "a".repeat(32);
+  const packet = make([
+    ...Array.from({length:500},()=>otlpSpan(at,{traceId})),
+    otlpSpan(at+65000,{traceId}),
+  ]);
+  const send = async (data:ReturnType<typeof make>, now:number, online:boolean, snapshot=stale) => {
+    const gateway = new TraceGateway(f.config,async (rows,token)=>{
+      await f.store.memoryTraces.insert(rows,token);
+      if (now===at) throw Error("ack lost");
+    },async request=>{
+      if (!online) throw Error("offline");
+      return checkAdmission(f.store,request,now);
+    });
+    gateway.refresh(snapshot);
+    return gateway.send({...data,now});
+  };
+  await assert.rejects(send(packet,at,true,gatewaySettings(f.store,at)),{statusCode:503});
+  const later = at+10000;
+  await assert.rejects(send(packet,later,false),{statusCode:503,retryAfter:1});
+  const retry = await send(packet,later,true);
+  assert.deepEqual(retry.rejectReasons,{clock_skew:1});
+  assert.equal(retry.stored,500,"original selection fits before quota is reserved");
+  assert.equal(f.store.memoryTraces.rows.length,500);
+  assert.equal((await send(make([otlpSpan(later)]),later,false)).stored,1);
+  f.store.run("INSERT INTO gateway_sampling VALUES(?,?)",Math.floor(at/10000),JSON.stringify({restaurant:.5}));
+  const ids = Array.from({length:100},(_,i)=>(i+1).toString(16).padStart(32,"0"));
+  const pair = make([true,false].map(selected=>otlpSpan(at,{traceId:ids.find(id=>keepTrace(id,.5)===selected)!})));
+  await assert.rejects(send(pair,at,true,gatewaySettings(f.store,at)),{statusCode:503});
+  await assert.rejects(send(pair,later,false),{statusCode:503,retryAfter:1});
+  const sampled = await send(pair,later,true);
+  assert.equal(sampled.stored,1);
+  assert.deepEqual(sampled.rejectReasons,{span_quota:1});
+  assert.equal(f.store.memoryTraces.rows.length,502);
 });

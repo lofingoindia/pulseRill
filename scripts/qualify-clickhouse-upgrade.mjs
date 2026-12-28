@@ -13,7 +13,7 @@ const { status } = spawnSync("bash", ["scripts/qualify-clickhouse-upgrade.sh"], 
   env: { ...process.env, RESULTS: log, TMPDIR: dir },
   stdio: ["ignore", "ignore", "inherit"],
 });
-const checks = readFileSync(log, "utf8").split("\n").filter(line => /^\d\d:\d\d:\d\d (PASS|FAIL) /.test(line));
+const checks = readFileSync(log, "utf8").split("\n").filter(line => /^[0-9]{2}:[0-9]{2}:[0-9]{2} (PASS|FAIL) /.test(line));
 const completed = status === 0 && checks.length > 0 && !checks.some(line => line.includes(" FAIL "));
 writeFileSync(qualificationReport(), JSON.stringify({ completed, checks }, null, 2));
 if (!completed) process.exitCode = 1;

@@ -105,6 +105,14 @@ check "old release refuses the newer schema" grep -q "Database schema is newer t
 dc up -d --wait --wait-timeout 120 >/dev/null 2>&1
 check "migrated volume still at the new schema after the refusal" equals "$(schema)" "$NEW_SCHEMA"
 
+# Exercise SQLite-only recovery against an empty history store, not newer
+# versions of the same SDK rollups. Preserve both old volumes.
+fresh_history() {
+  sed -i '/^PULSERILL_CLICKHOUSE_VOLUME=/d' "$DEPLOY/.env"
+  printf '\nPULSERILL_CLICKHOUSE_VOLUME=%s-%s\n' "$ID" "$1" >> "$DEPLOY/.env"
+}
+dc stop pulserill >/dev/null 2>&1
+fresh_history rollback
 # --- Rollback: the pre-update backup with the old release, in a new volume ---
 check "rollback restore of the pre-update backup with the RC, with leftover shell variables" leftover restore "$BK1" "$RC"
 check "the running container uses the restored volume" bash -c "docker inspect -f '{{range .Mounts}}{{.Name}} {{end}}' \"\$1\" | grep -q -- '-data-restored-'" _ "$(dc ps -q pulserill)"
@@ -184,6 +192,7 @@ docker run --rm -v "$DEPLOY/backups:/b" --user 0 --entrypoint sh "$RC" -c \
 dc down --timeout 20 >/dev/null 2>&1
 mkdir -p "$WORK/other-disk" && mv "$DEPLOY/backups" "$WORK/other-disk/backups" && ln -s "$WORK/other-disk/backups" "$DEPLOY/backups"
 ln -s "$DEPLOY" "$WORK/deploy-link"
+fresh_history newhost
 sed -i "s/^PULSERILL_DATA_VOLUME=.*/PULSERILL_DATA_VOLUME=$ID-newhost/" "$DEPLOY/.env"
 out="$(cd "$WORK/deploy-link" && ./pulserill.sh restore backups/copied-in "$BROKEN" 2>&1)"; code=$?
 echo "$out" >> "$RESULTS"

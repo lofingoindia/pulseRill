@@ -57,7 +57,8 @@ import {
   type Registration,
   type Scope,
 } from "./protocol.js";
-import { traceList } from "./traces.js";
+import { traceList, traceRead } from "./trace-read.js";
+import { traceDetail } from "./trace-detail.js";
 import { decodedBody, otlpOperation, registerOtlp } from "./otlp.js";
 import { isOtlpExport, otlpFailure, otlpRetryAfter } from "./otlp-wire.js";
 
@@ -1195,11 +1196,11 @@ export async function createMonitor(
     "/v1/traces",
     "read",
     { querystring: z.toJSONSchema(traceQuerySchema, { target: "draft-7" }) },
-    (request) => {
+    async (request) => {
       const input = traceQuerySchema.parse(request.query);
       const { status, rootName, minDurationMs, spanKind, ...shared } = input;
       const q = query(request, shared);
-      const page = traceList(store, {
+      const page = await traceRead(()=>traceList(store, {
         ...q,
         limit: Math.min(q.limit, 100),
         status,
@@ -1207,7 +1208,7 @@ export async function createMonitor(
         minDurationMs:
           minDurationMs === undefined ? undefined : Number(minDurationMs),
         spanKind,
-      });
+      }));
       return result(page.data, page.nextCursor);
     },
   );
@@ -1216,13 +1217,13 @@ export async function createMonitor(
     "/v1/traces/:id",
     "read",
     { querystring: queryJson, params: paramsJson },
-    (request) => {
+    async (request) => {
       const q = query(request),
         id = paramSchema.parse(request.params).id;
       if (!/^[a-f0-9]{32}$/.test(id))
         throw new MonitorError(422, "invalid_trace_id");
-      const trace = store.traces(q, id);
-      if (!trace.spans.length) throw new MonitorError(404, "trace_not_found");
+      const trace = await traceRead(()=>traceDetail(store,q,id));
+      if (!trace.spans.length && !trace.partial) throw new MonitorError(404, "trace_not_found");
       return result(trace);
     },
   );

@@ -5,6 +5,28 @@ import { formatAttribute, maskAttribute } from "./attributes.js";
 import { filterValueLabel } from "./labels.js";
 import { num } from "./metrics.js";
 
+// The Console's relative clock keeps moving while a user pages. Carry the
+// first page's bounds with its opaque continuation, including on empty pages.
+// Filter changes and First page already clear the cursor and resume live time.
+export function nextTraceCursor(
+  cursor: string | null | undefined,
+  url: string | undefined,
+) {
+  if (!cursor || !url) return;
+  const query = new URLSearchParams(url.slice(url.indexOf("?") + 1));
+  const from = query.get("from"),
+    to = query.get("to");
+  return from && to ? `${from},${to},${cursor}` : cursor;
+}
+
+export function traceSelection(cursor: string | null): Record<string, string> {
+  if (!cursor) return {};
+  const bounds = /^(\d{1,13}),(\d{1,13}),(.+)$/.exec(cursor);
+  return bounds
+    ? { from: bounds[1], to: bounds[2], cursor: bounds[3] }
+    : { cursor };
+}
+
 /** How far back failed traces go, when that is further than the others. */
 export const failedTraceHours = ({
   effectiveHours,

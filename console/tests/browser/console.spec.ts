@@ -450,7 +450,7 @@ test("D: actual database/worker/queue measurements and retained partial waterfal
     `/traces/${"a".repeat(32)}?app=restaurant&environment=production`,
   );
   await expect(
-    page.getByText(/Partial trace: some parent spans weren.t stored/),
+    page.getByText(/Some parent spans are missing from this view/),
   ).toBeVisible();
   await expect(page.getByRole("row", { name: /worker.run/ })).toBeVisible();
   await page.screenshot({

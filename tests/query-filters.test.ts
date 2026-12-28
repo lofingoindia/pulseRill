@@ -29,7 +29,7 @@ function queueFixture() {
     scopes: [f.scope],
     service: "consumer",
   });
-  return { ...f, credential: f.store.authenticate("Bearer " + source.token) };
+  return { ...f, source, credential: f.store.authenticate("Bearer " + source.token) };
 }
 
 test("historical queue label filters preserve engine/vhost identity and merge histogram buckets only after selection", async () => {
@@ -211,7 +211,10 @@ test("trace search matches combined filters on one span, preserves selected trac
         },
       ];
     });
-    f.store.ingestTraces({ ...batch, spans }, f.credential);
+    const {metrics,...identity} = batch;
+    const stored = await monitor.app.inject({method:"POST",url:"/v1/ingest/traces",
+      headers:{authorization:"Bearer "+f.source.token},payload:{...identity,spans}});
+    assert.equal(stored.statusCode,200,stored.body);
     const headers = { authorization: "Bearer " + f.read.token },
       query = new URLSearchParams({
         ...f.scope,

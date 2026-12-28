@@ -119,6 +119,7 @@ export class Gateway {
     { at: number; value: unknown; bytes: number }
   >();
   private readonly inFlight = new Map<string, Promise<unknown>>();
+  private readonly traceReads = new Map<string, Promise<unknown>>();
   private readGeneration = 0;
   private readSequence = -1;
   private readBytes = 0;
@@ -185,8 +186,9 @@ export class Gateway {
     const cached = method === "GET" ? this.reads.get(requestKey) : undefined;
     if (cached && Date.now() - cached.at < (path === "/v1/apps" ? 30000 : 1000))
       return structuredClone(cached.value);
-    const pending =
-      method === "GET" ? this.inFlight.get(requestKey) : undefined;
+    const traces = /^\/v1\/traces(?:[/?]|$)/.test(path);
+    const inFlight = traces ? this.traceReads : this.inFlight;
+    const pending = method === "GET" ? inFlight.get(requestKey) : undefined;
     if (pending) return structuredClone(await pending);
     const send = async () => {
       const response = await this.app.inject({
@@ -213,10 +215,10 @@ export class Gateway {
       this.invalidateReads();
       return value;
     }
-    if (this.inFlight.size >= 32)
+    if (inFlight.size >= (traces ? 4 : 32))
       throw new MonitorError(429, "console_read_capacity");
     const operation = send();
-    this.inFlight.set(requestKey, operation);
+    inFlight.set(requestKey, operation);
     try {
       const value = await operation;
       const bytes = Buffer.byteLength(JSON.stringify(value));
@@ -236,7 +238,7 @@ export class Gateway {
       }
       return structuredClone(value);
     } finally {
-      this.inFlight.delete(requestKey);
+      inFlight.delete(requestKey);
     }
   }
   selection(request: FastifyRequest, user: User, schema = query) {

@@ -5,6 +5,7 @@ import type { TestContext } from "node:test";
 import type { FastifyInstance } from "fastify";
 import { configuration } from "../../src/config.js";
 import { Store } from "../../src/store.js";
+import { MemoryTraces } from "../../src/memory-traces.js";
 import { createMonitor } from "../../src/server.js";
 import { mountConsole } from "../server/integration/mount.js";
 import { migrateConsole } from "../server/integration/schema.js";
@@ -94,7 +95,11 @@ async function createHarness(
     HM_MAX_DIAGNOSTIC_SAMPLE_RATE: "0.1",
     ...environment,
   });
-  let store = new Store(config);
+  // The demo and browser fixtures also run outside node:test. Keep their
+  // telemetry isolated from any ClickHouse installation on the host.
+  const traces = new MemoryTraces(config);
+  const openStore = () => Object.assign(new Store(config), { memoryTraces: traces });
+  let store = openStore();
   opened(store);
   migrateConsole(store);
   const scopes = [{ app: "restaurant", environment: "production" }];
@@ -133,7 +138,7 @@ async function createHarness(
   };
   const restart = async () => {
     if (!stopped) throw new Error("Stop test collector before restart");
-    store = new Store(config);
+    store = openStore();
     opened(store);
     monitor = await runtime();
     stopped = false;

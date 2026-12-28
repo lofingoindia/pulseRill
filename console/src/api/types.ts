@@ -253,7 +253,7 @@ export type Trace = {
   rootName: string | null;
   rootService: string | null;
   services: string[];
-  /** A parent span is missing, or the collector cut spans (cycle or depth). */
+  /** The trace list has no root for this trace. Detail checks the span tree. */
   partial: boolean;
 };
 export type SpanEvent = {
@@ -316,6 +316,7 @@ export type SpanResource = {
 };
 export type TraceDetail = {
   id: string;
+  /** Missing parents, loops, depth limits or a truncated result. */
   partial: boolean;
   coverage: "retained_only";
   spans: Span[];

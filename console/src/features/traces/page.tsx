@@ -50,9 +50,11 @@ import { filterLabel, filterValueLabel } from "../../lib/labels";
 import {
   durationPresets,
   failedTraceHours,
+  nextTraceCursor,
   parseTraceId,
   serviceSlots,
   spanTime,
+  traceSelection,
 } from "../../lib/traces";
 import "../../styles/pages/traces.css";
 import { Tooltip } from "../../components/tooltip";
@@ -100,16 +102,19 @@ function TraceList({
 }) {
   const { params, update, service, query } = useScope(),
     selected = Object.fromEntries(
-      [...filterKeys, "cursor"]
+      filterKeys
         .filter((key) => params.has(key))
         .map((key) => [key, params.get(key)!]),
     ),
-    traces = useResource<Trace[]>("traces", { ...selected, limit: 50 }),
+    traces = useResource<Trace[]>("traces", {
+      ...selected,
+      ...traceSelection(params.get("cursor")),
+      limit: 50,
+    }),
     services = useServices(),
     registry = useResource<Registry>("registrations"),
     capacity = useResource<Capacity>("capacity");
-  // A search stops after a bounded number of traces; older ones may match.
-  const older = traces.value?.nextCursor;
+  const older = nextTraceCursor(traces.value?.nextCursor, traces.url);
   // Size-based trace retention (#213): the oldest traces were removed to keep
   // the app within its storage share, so less history than configured is kept.
   const kept = capacity.value?.data.traces;
@@ -184,7 +189,6 @@ function TraceList({
   const longest = Math.max(1, ...rows.map((value) => value.duration));
   const failedOnly = params.get("status") === "error";
   // The range of an older incident can start before the traces still kept.
-  // Failed ones can go back further than the others.
   const keptHours =
       (kept && failedOnly && failedTraceHours(kept)) || kept?.effectiveHours,
     expired =
@@ -355,7 +359,7 @@ function TraceList({
                   render: (value) =>
                     value.partial ? (
                       <Tooltip
-                        content="Partial: some spans of this trace weren't stored"
+                        content="The trace has no root span. Open it to check for missing parents or display limits."
                         focusable
                       >
                         <span className="span-count partial">
@@ -386,12 +390,14 @@ function TraceList({
             <Empty
               title={
                 older
-                  ? "No matches among the newest traces searched"
-                  : failedOnly && active.length === 1
-                    ? "No failed traces in this time range"
-                    : active.length
-                      ? "No traces match these filters"
-                      : "No traces yet"
+                  ? "No matches on this page"
+                  : params.has("cursor")
+                    ? "No more matches in this time range"
+                    : failedOnly && active.length === 1
+                      ? "No failed traces in this time range"
+                      : active.length
+                        ? "No traces match these filters"
+                        : "No traces yet"
               }
               icon={<Route size={20} />}
               action={
@@ -412,12 +418,14 @@ function TraceList({
               }
             >
               {older
-                ? "One search reads up to 100,000 traces. Older ones in this time range have not been searched yet."
-                : failedOnly && active.length === 1
-                  ? "A service can also be slow or stop reporting without a failed request, and sampling leaves some requests out."
-                  : active.length
-                    ? "Try a longer time range or fewer filters."
-                    : "Traces appear when an instrumented service samples a request or job. Sampling means some operations are never recorded."}
+                ? "Only part of this time range has been searched. Continue to check older traces."
+                : params.has("cursor")
+                  ? "Return to the first page to see the newest results."
+                  : failedOnly && active.length === 1
+                    ? "A service can also be slow or stop reporting without a failed request, and sampling leaves some requests out."
+                    : active.length
+                      ? "Try a longer time range or fewer filters."
+                      : "Traces appear when an instrumented service samples a request or job. Sampling means some operations are never recorded."}
               {active.length > 0 &&
                 expired &&
                 // The oldest failed trace may just be the first failure.
@@ -427,9 +435,9 @@ function TraceList({
             </Empty>
           )}
         </DataState>
-        {(params.has("cursor") || traces.value?.nextCursor) && (
+        {(params.has("cursor") || older) && (
           <Pager
-            cursor={traces.value?.nextCursor}
+            cursor={older}
             onNext={(value) => update({ cursor: value })}
             onReset={() => update({ cursor: "" })}
           />
@@ -438,16 +446,17 @@ function TraceList({
       <EvidenceNote title="How trace search works">
         <p>
           Failed only, Slower than and Root operation look at the whole trace.
-          The other filters must all match the same span. A trace's detail can
-          still include other spans you are allowed to see. Sampling means a
-          trace can be incomplete.
+          The other filters must match the same span within the first hour of
+          the trace. A page may end early, even with no matches. Use Next page
+          to continue in the same time range. The list marks a trace partial
+          when its root is missing. Open it to check the span tree.
         </p>
       </EvidenceNote>
     </div>
   );
 }
 
-/** Coloured dots and names of a trace's services, the root's colour first. */
+/** Coloured dots and names of a trace's services. */
 function ServiceChips({ services }: { services: string[] }) {
   const slots = serviceSlots(services),
     shown = services.slice(0, 3);

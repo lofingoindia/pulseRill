@@ -346,8 +346,8 @@ export default function Waterfall({ trace }: { trace: TraceDetail }) {
       {trace.partial && (
         <Notice tone="warning">
           {missing
-            ? "Partial trace: some parent spans weren't stored, so their children sit under a missing-parent marker."
-            : "Partial trace: the collector dropped spans that formed a loop or went past its depth limit."}
+            ? "Some parent spans are missing from this view. Their children appear under a missing-parent marker."
+            : "Only part of this trace is shown. The span tree may contain a loop or exceed the depth or span limit."}
         </Notice>
       )}
       <Panel
@@ -481,9 +481,9 @@ export default function Waterfall({ trace }: { trace: TraceDetail }) {
       </Panel>
       <EvidenceNote title="Why a trace can be incomplete">
         <p>
-          Sampling, dropped data at the source and retention limits can all
-          leave out spans that really ran. A complete-looking timeline does not
-          prove every step was recorded. Up and Down move between spans, Left
+          Sampling, dropped data and retention can leave out spans. The
+          timeline shows the earliest spans up to the configured limit and
+          shows each span ID once. Up and Down move between spans, Left
           and Right fold and unfold them, and Enter opens one.
         </p>
       </EvidenceNote>

@@ -54,6 +54,7 @@ import CredentialPanel from "../credentials/panel";
 import ServiceSettings from "./settings";
 import { connectionState } from "./connection";
 import { queryWith } from "../../lib/navigation";
+import { nextTraceCursor, traceSelection } from "../../lib/traces";
 import { sdkSnippet, envSnippet, installation } from "../integrations/snippets";
 import "../../styles/pages/services.css";
 import "../../styles/pages/service-detail.css";
@@ -155,7 +156,7 @@ export default function ServiceDetail() {
   );
   const traces = useResource<Trace[]>(
       "traces",
-      { service: id, limit: 50 },
+      { service: id, limit: 50, ...traceSelection(params.get("cursor")) },
       tab === "traces",
     ),
     audit = useResource<Audit[]>("audit", { limit: 50 }, tab === "settings");
@@ -798,7 +799,7 @@ export default function ServiceDetail() {
                             render: (value) => (
                               <Link
                                 className="mono"
-                                to={`/traces/${value.id}?${params.toString()}`}
+                                to={`/traces/${value.id}?${queryWith(params, { service: id, cursor: params.get("cursor") ?? undefined })}`}
                               >
                                 {/* Ids start with their second; the end tells traces apart. */}
                                 …{value.id.slice(-16)}
@@ -832,17 +833,26 @@ export default function ServiceDetail() {
                       <Empty
                         title={
                           traces.value?.nextCursor
-                            ? "No traces among the newest searched"
-                            : "No traces sampled"
+                            ? "No traces on this page"
+                            : params.has("cursor")
+                              ? "No more traces in this time range"
+                              : "No traces sampled"
                         }
                         icon={<Route size={20} />}
                       >
                         {traces.value?.nextCursor
-                          ? "Older traces have not been searched yet. Use Search traces to continue."
+                          ? "Use Next page to search older traces in this time range."
                           : "Traces appear when this service samples requests. Sampling and retention can leave gaps; no spans are invented."}
                       </Empty>
                     )}
                   </DataState>
+                  {(params.has("cursor") || traces.value?.nextCursor) && (
+                    <Pager
+                      cursor={nextTraceCursor(traces.value?.nextCursor, traces.url)}
+                      onNext={(cursor) => update({ cursor })}
+                      onReset={() => update({ cursor: "" })}
+                    />
+                  )}
                 </Panel>
               )}
               {tab === "credentials" &&

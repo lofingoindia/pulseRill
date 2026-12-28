@@ -5,6 +5,7 @@ import {
   buildTraceTree,
   errorReason,
   firstUsefulError,
+  nextTraceCursor,
   slowestSpan,
   pageShift,
   parseTraceId,
@@ -12,11 +13,28 @@ import {
   serviceSlots,
   spanTime,
   traceTicks,
+  traceSelection,
   visibleRows,
   windowRange,
   type TraceNode,
 } from "../src/lib/traces.js";
 import type { Span } from "../src/api/types.js";
+
+test("trace continuations preserve the original moving range and exact collector cursor", () => {
+  const opaque = "1735574400000.123:" + "a".repeat(32);
+  const cursor = nextTraceCursor(
+    opaque,
+    "/console/api/traces?from=1735574300000&to=1735574500000&limit=50",
+  );
+  assert.deepEqual(traceSelection(cursor!), {
+    cursor: opaque,
+    from: "1735574300000",
+    to: "1735574500000",
+  });
+  assert.deepEqual(traceSelection(opaque), { cursor: opaque });
+  assert.equal(nextTraceCursor(null, "/console/api/traces"), undefined);
+  assert.deepEqual(traceSelection(null), {});
+});
 
 function span(id: string, parent: string | null, start: number): Span {
   return {

@@ -90,7 +90,7 @@ export class TraceGateway {
           packet.start < now-300000 || Math.floor(packet.start/60000) !== Math.floor(Math.max(packet.start,packet.end-1)/60000))
         throw new MonitorError(422,"timestamp_window");
     } else {
-      try { decoded = decodeExport(Buffer.from(body),encoding,credential,config.maxSpansPerSecond*10); }
+      try { decoded = decodeExport(Buffer.from(body),encoding!,credential,config.maxSpansPerSecond*10); }
       catch (error) {
         if (error instanceof OtlpDecodeError) throw new MonitorError(400,"invalid_otlp");
         throw error;

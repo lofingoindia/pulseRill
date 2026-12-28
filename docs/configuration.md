@@ -11,10 +11,10 @@ Collector configuration is read at startup from environment; npm dev/start/opera
 | HM_DISK_HEADROOM_MB                           | 128                | 0–65536; zero only for isolated tests. Free disk kept on the data volume: ingest stops before it, and schema upgrades check for their space above it ([disk for schema upgrades](upgrade-and-recovery.md#disk-for-schema-upgrades)). Do not lower it to get an upgrade through; free the space the message names |
 | HM_STORAGE_STARTUP_TIMEOUT_S                  | 3600               | 10–86400 seconds for startup storage work: a schema migration, and the integrity check after an unclean shutdown. Ordinary initialisation keeps a fixed 10 s. Past it, start-up fails and the migration is rolled back; see [upgrade and recovery](upgrade-and-recovery.md#start-up-time-on-a-large-database) |
 | HM_PRE_MIGRATION_SNAPSHOT                     | 1                  | 0 starts a schema upgrade without first keeping a [copy of the database](upgrade-and-recovery.md#the-copy-made-before-an-upgrade); only for installations that take a verified backup before every upgrade |
-| HM_MAX_APPS / HM_MAX_SERVICES                 | 10 / 100           | 1–100 / 1–1000; total registered identities                           |
-| HM_MAX_INSTANCES                              | 8                  | 1–100 instance identities per service active in the last five minutes, however often each restarts; trace instances are counted apart |
+| HM_MAX_APPS / HM_MAX_SERVICES                 | 10 / 1000          | 1–100 / 1–5000 total registered identities                           |
+| HM_MAX_INSTANCES                              | 8                  | 1–100 instance identities per service active in the last five minutes, however often each restarts; trace senders are exempt |
 | HM_MAX_ENVIRONMENTS_PER_APP                   | 10                 | 1–50 environments registered per application                          |
-| HM_MAX_SERIES / HM_MAX_APP_SERIES             | 200 / 2000         | 1–1000 / 1–10000 series written in the last hour per service / per application; an entry that would add one more is dropped with `series_limit` |
+| HM_MAX_SERIES / HM_MAX_APP_SERIES             | 200 / 2000         | 1–1000 / 1–500000 series written in the last hour per service / per application; an entry that would add one more is dropped with `series_limit` |
 | HM_MAX_CUSTOM_DEFINITIONS / HM_MAX_APP_CUSTOM_DEFINITIONS | 32 / 128 | 1–32 / 1–128 [custom metric](custom-metrics.md) definitions per service / per application |
 | HM_MAX_CUSTOM_SERIES                          | 32                 | 1–200 reserved series per custom metric, also capped by HM_MAX_SERIES |
 | HM_MAX_CUSTOM_SAMPLES_PER_MINUTE              | 10000              | 1–100000 accepted samples per minute declared by one custom metric    |
@@ -22,11 +22,11 @@ Collector configuration is read at startup from environment; npm dev/start/opera
 | HM_MAX_BODY_BYTES / HM_MAX_BATCH_METRICS      | 262144 / 200       | 4096–1048576 / 1–1000                                                 |
 | HM_MAX_TRACE_BODY_BYTES                       | 1048576            | 4096–4194304; `POST /v1/ingest/traces` body as sent and after gzip decompression, never below HM_MAX_BODY_BYTES |
 | HM_MAX_OTLP_DECODED_BYTES                     | 4194304            | 4096–4194304; [OTLP](otlp.md) `POST /v1/traces` body as sent and after gzip decompression, never below HM_MAX_TRACE_BODY_BYTES |
-| HM_REQUESTS_PER_MINUTE                        | 120                | 10–1000 per credential, before body parsing, in calendar-minute windows; past it a request gets `429 rate_limit` with `Retry-After` to the next minute. Every SDK packet is one request: the SDK sends trace packets full (1000 spans or 1 MiB, the default `HM_MAX_TRACE_BODY_BYTES`), so one process recording 1350 spans a second needs about 85 a minute with its metrics, with typical HTTP spans or with spans of about 1 KB, and processes that share a credential share this budget. Lowering `HM_MAX_TRACE_BODY_BYTES` below 1 MiB makes the SDK fall back to 256 KiB trace packets after its first refused one, up to four times the requests for large spans. Failed authentication (missing, invalid or revoked token) is also limited to 10× this per client address (IPv6 grouped by /64); valid credentials are never limited by address. The installed Console's in-process reads are not counted here; the Console limits each signed-in user to 600 API requests a minute (see [Console authentication](../console/docs/authentication.md)) |
-| HM_MAX_INGEST_BATCHES_PER_MINUTE              | 1200               | 60–6000 globally, durable accepted batches                            |
-| HM_MAX_INGEST_POINTS_PER_MINUTE               | 30000              | 1000–100000 globally                                                  |
-| HM_MAX_APP_BATCHES_PER_MINUTE                 | 600                | 30–3000 per app                                                       |
-| HM_MAX_APP_POINTS_PER_MINUTE                  | 10000              | 500–50000 per app                                                     |
+| HM_REQUESTS_PER_MINUTE                        | 120                | 10–1000 per credential, before body parsing, in calendar-minute windows; past it a request gets `429 rate_limit` with `Retry-After` to the next minute. Authenticated trace exports are exempt. SDK metrics, events and heartbeats sharing a credential share this budget. Failed authentication (missing, invalid or revoked token) is also limited to 10× this per client address (IPv6 grouped by /64); valid credentials are never limited by address. The installed Console's in-process reads are not counted here; the Console limits each signed-in user to 600 API requests a minute (see [Console authentication](../console/docs/authentication.md)) |
+| HM_MAX_INGEST_BATCHES_PER_MINUTE              | 1200               | 60–300000 globally, durable accepted batches                            |
+| HM_MAX_INGEST_POINTS_PER_MINUTE               | 30000              | 1000–10000000 globally                                                  |
+| HM_MAX_APP_BATCHES_PER_MINUTE                 | 600                | 30–150000 per app                                                       |
+| HM_MAX_APP_POINTS_PER_MINUTE                  | 10000              | 500–5000000 per app                                                     |
 | HM_MAX_CONNECTIONS                            | 256                | 10–1000 accepted sockets. A request must arrive whole, headers and body, within 10 s; one that has not is answered 408 and closed at most 2 s later, so a slow sender cannot keep a socket longer |
 | HM_MAX_SSE_CLIENTS                            | 50                 | 2–200 (1 is refused: the reserve below would leave the Console no stream); additionally ten per credential, except the installed Console's signed relay streams, which together may hold this total minus a one-fifth reserve (at least one) and are capped at eight per user and four per session |
 | HM_MAX_QUERY_DAYS / HM_MAX_QUERY_POINTS       | 180 / 1000         | 1–365 / 10–2000                                                       |
@@ -51,6 +51,19 @@ Collector configuration is read at startup from environment; npm dev/start/opera
 | HM_ALERT_URL / HM_ALERT_IPS / HM_ALERT_TOKEN  | unset              | HTTPS receiver, 1–8 approved socket IPs, >=32-char bearer secret. With `HM_ALERT_FORMAT=slack` and a `hooks.slack.com` URL, or `discord` and a `discord.com` or `discordapp.com` URL, only the URL is needed. Such a URL is itself a secret |
 | HM_ALERT_ALLOW_LOOPBACK                       | 0                  | 1 only for deliberately isolated test receivers                       |
 | HM_DEBUG                                      | unset              | 1 adds the stack trace when the collector or an operator command fails to start or run |
+
+## Sizing a service fleet
+
+The 1,000-service registry default controls identities. Size non-trace admission separately. For example, 1,000 services sending from five instances each once a minute, with one metric batch, one heartbeat and one event per instance, need at least 15,000 batches per minute. Reserve headroom for clock boundaries and reconnects. Per-app allowance is capped at the global limit divided by the number of registered apps. Per-service policy remains capped at 50,000 points and 1,000 batches per minute. Keep each credential scoped to one source.
+
+The disposable service gate uses one app, a 60,000 global and per-app batch ceiling, a 500,000 global and per-app point ceiling, 100,000 active series per app, and 1,000 requests per credential per minute. It drives the SDK over loopback HTTP for three one-minute rounds, restarts the storage runtime, verifies heartbeat coverage, event pagination and chart totals, and checks the three ClickHouse resolutions. It requires a fresh, empty, dedicated ClickHouse 26.8 database with a name starting with `qa_`. Supply the three account credentials through the private environment, including migration access to `system.tables`. The gate keeps the database for inspection.
+
+```sh
+npm run build
+PULSERILL_QA_DISPOSABLE=1 HM_CLICKHOUSE_URL=https://qa-db.internal:8443 HM_CLICKHOUSE_DATABASE=qa_services npm run qualify:clickhouse-services
+```
+
+## Console settings
 
 The Console server (`console/server/main.ts`, the Docker image's entry point) also reads the following; an empty value counts as unset here too:
 

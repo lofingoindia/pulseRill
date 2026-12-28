@@ -27,3 +27,9 @@ These are planning estimates at 100 bytes/span with merge headroom, not qualifie
 See the [scale-out guide](scale-out.md) for the replica, gateway and Keeper overlays.
 
 Measure real redacted data with `HM_BENCH_ROWS=/private/sanitized.jsonl npm run bench:traces` against an isolated server. Increase HM_MAX_SPANS_PER_SECOND from its default of 2,000 per app when testing higher rates. Verify body size limits separately. Never point a crash or load qualification at production.
+
+## SDK metrics and events
+
+The control plane commits validation, receipt, local rollups or events, and a pending history record in one SQLite transaction. The HTTP handler waits for the ClickHouse insert before acknowledging a metric or event packet. Replays reuse the saved version until delivery. Transient failures retry in the background. Invalid rows leave a terminal receipt. Local health, quotas, coverage and retention accounting continue to use SQLite. The history tables on the first shard store replacement versions of complete rollups and events. Queries use FINAL for the latest version. Keep that shard first when expanding.
+
+Startup copies existing SDK metrics and events in resumable pages. Legacy OTLP rollups and SQLite spans are excluded. Set HM_STORAGE_STARTUP_TIMEOUT_S to cover this copy. Keep the local database and all ClickHouse backups from the same point in time. Restoring an earlier SQLite sequence against newer ClickHouse tables can produce conflicting versions. On a SQLite-only restore to an empty history target, startup automatically rebuilds SDK history from retained SQLite rows.

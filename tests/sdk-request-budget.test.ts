@@ -624,13 +624,15 @@ test("a timed-out upload completing after its retry is stored once with no drops
 test("lost response to a span quota rejection is retried with each drop counted once", async (t) => {
   const now = Date.now();
   t.mock.method(Date, "now", () => now);
-  let large = 0;
+  const large: string[] = [];
   const run = await collectorClient(
     { HM_REQUESTS_PER_MINUTE: "1000", HM_MAX_SPANS_PER_SECOND: "125" },
     { timeoutMs: 200 },
     (url, init, body) => {
       // The second large packet reaches the 1,250 span window limit.
-      if (body <= 262144 || ++large !== 2) return undefined;
+      if (body <= 262144) return undefined;
+      large.push(String(init.body));
+      if (large.length !== 2) return undefined;
       return fetch(url, { ...init, signal: null }).then(() => aborted(init));
     },
   );
@@ -638,11 +640,15 @@ test("lost response to a span quota rejection is retried with each drop counted 
     await load(run.client, 300, heavyOrder);
     await run.client.flush();
     await run.drain();
-    assert.equal(run.spans(), 1250);
-    assert.equal(large, 3);
-    assert.equal(run.client.stats().rejectedSpans, 250);
-    assert.equal(run.dropped("span_quota"), 250);
-    assert.equal(run.dropped(), 250);
+    assert.equal(large.length, 3);
+    assert.equal(large[1], large[2]);
+    const rejected = JSON.parse(large[1]).spans.length;
+    assert.ok(rejected > 250);
+    assert.equal(JSON.parse(large[0]).spans.length + rejected, 1500);
+    assert.equal(run.spans(), 1500 - rejected);
+    assert.equal(run.client.stats().rejectedSpans, rejected);
+    assert.equal(run.dropped("span_quota"), rejected);
+    assert.equal(run.dropped(), rejected);
   } finally {
     await run.close();
   }

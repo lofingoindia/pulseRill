@@ -1,0 +1,201 @@
+import type { Configuration } from "./config.js";
+import { ClickHouseError } from "./clickhouse.js";
+import type { Credential, OtlpTraces } from "./store.js";
+import type { GatewaySettings } from "./trace-settings.js";
+import { TraceQuota, traceToken } from "./trace-policy.js";
+import { decodeExport } from "./otlp.js";
+import { OtlpDecodeError, type OtlpEncoding } from "./otlp-wire.js";
+import { defaultDiagnostics, mayIngest, MonitorError, type Registration, type Scope,
+  type Span, type TracesPacket, type TracesBatchV2 } from "./protocol.js";
+import { traceRow, traceRowBytes, prepareResource, type TraceRow } from "./trace-row.js";
+
+export type TraceInput = {
+  body: Uint8Array; credential: Credential; now: number;
+} & ({ packet: TracesPacket; encoding?: never } | { encoding: OtlpEncoding; packet?: never });
+type Source = Scope & {service:string};
+const sourceKey = (s:Source) => [s.app,s.environment,s.service].join("/");
+export type TraceWriter = (rows:TraceRow[], token:string) => Promise<void>;
+export type Drop = Source & {reason:string; spans:number; traces:number};
+export const unavailable = () => new MonitorError(503,"clickhouse_unavailable",undefined,1);
+
+function checkV1(service: Registration, span: Span, now: number, registered: (name:string)=>boolean) {
+  if (!(service.diagnostics ?? defaultDiagnostics).spans.includes(span.name))
+    throw new MonitorError(422,"diagnostic_not_registered");
+  if (span.start < now-300000 || span.start > now+5000 || span.start+span.durationMs > now+5000 ||
+      Buffer.byteLength(JSON.stringify(span.attributes)) > 1024) throw new MonitorError(422,"invalid_span");
+  for (const [label,value] of Object.entries(span.attributes))
+    if (!service.labels[label as keyof Registration["labels"]]?.includes(value!))
+      throw new MonitorError(422,"attribute_not_registered");
+  if (span.producer || span.job) {
+    if (span.kind !== "worker" || span.parentId || !service.queues?.some(q =>
+      q.engine === span.attributes.engine && q.queue === span.attributes.queue &&
+      (q.vhost ?? "") === (span.attributes.vhost ?? ""))) throw new MonitorError(422,"invalid_job_span");
+    if (span.producer && (span.boundary !== "internal" || span.link !== span.producer.traceId ||
+      span.traceId === span.producer.traceId || !registered(span.producer.service)))
+      throw new MonitorError(422,"invalid_producer_link");
+  }
+}
+
+function checkResource(batch: OtlpTraces | TracesBatchV2) {
+  const attrs = batch.resource.attributes;
+  if (attrs["service.name"] !== undefined && attrs["service.name"] !== batch.service)
+    throw new MonitorError(422,"resource_service_mismatch");
+  for (const [key,value] of [["service.namespace",batch.app],["deployment.environment.name",batch.environment],
+    ["service.instance.id",batch.instance]]) {
+    if (Object.hasOwn(attrs,key) && attrs[key] !== value) throw new MonitorError(422,"resource_identity_mismatch");
+  }
+}
+
+export class TraceGateway {
+  private sources = new Map<string, GatewaySettings["sources"][number]>();
+  private settings!: GatewaySettings;
+  private names = new Map<string, Set<string>>();
+  private quota = new TraceQuota();
+  private config: Configuration;
+  private write: TraceWriter;
+  private active = 0;
+  private bytes = 0;
+  constructor(config: Configuration, write: TraceWriter) {
+    this.config = config;
+    this.write = write;
+  }
+  refresh(settings: GatewaySettings) {
+    this.settings = settings;
+    this.sources = new Map(settings.sources.map(s=>[sourceKey(s.service),s]));
+    for (const key of this.names.keys()) if (!this.sources.has(key)) this.names.delete(key);
+  }
+  private authorize(batch:Source, credential:Credential) {
+    if (credential.spec.role !== "ingest" || !credential.spec.scopes.some(s =>
+      s.app === batch.app && s.environment === batch.environment)) throw new MonitorError(403,"scope_denied");
+    if (!mayIngest(credential.spec,batch.service,"traces")) throw new MonitorError(403,"source_denied");
+    const source = this.sources.get(sourceKey(batch));
+    if (!source) throw new MonitorError(404,"unknown_source");
+    if (!source.enabled) throw new MonitorError(403,"source_disabled");
+    return source;
+  }
+  private token({body,credential,packet}: Pick<TraceInput,"body"|"credential"|"packet">) {
+    const {scopes,service,services} = credential.spec;
+    return traceToken(body, scopes[0], packet, "1", service ?? (Array.isArray(services) ? [...services].sort() : services));
+  }
+  prepare({body,packet,encoding,credential,now}:TraceInput) {
+    const {config, settings} = this;
+    if (!settings || settings.blocked || now >= settings.at + config.gatewayTtlMs) throw unavailable();
+    const scope = credential.spec.scopes[0];
+    const token = this.token({body,credential,packet});
+    let decoded: ReturnType<typeof decodeExport> | undefined;
+    if (packet) {
+      this.authorize(packet,credential);
+      if (packet.end < packet.start || packet.end-packet.start > 60000 ||
+          packet.end > now+(packet.version===2 ? config.traceClockSkewMs : 5000) ||
+          packet.start < now-300000 || Math.floor(packet.start/60000) !== Math.floor(Math.max(packet.start,packet.end-1)/60000))
+        throw new MonitorError(422,"timestamp_window");
+    } else {
+      try { decoded = decodeExport(Buffer.from(body),encoding,credential,config.maxSpansPerSecond*10); }
+      catch (error) {
+        if (error instanceof OtlpDecodeError) throw new MonitorError(400,"invalid_otlp");
+        throw error;
+      }
+    }
+    const candidates: TraceRow[] = [];
+    const counts = new Map<string,number>();
+    let bytes = 0;
+    const drops = new Map<string,Drop>();
+    const reject = (source:Source,reason:string,count=1,traces=0) => {
+      const key = sourceKey(source)+"/"+reason;
+      const {app,environment,service} = source;
+      const drop = drops.get(key) ?? {app,environment,service,reason,spans:0,traces:0};
+      drop.spans += count;
+      drop.traces += traces;
+      drops.set(key,drop);
+      decoded?.outcome.reject(reason,count);
+    };
+    for (const batch of packet ? [packet] : decoded!.packets) {
+      let source;
+      try { source = this.authorize(batch,credential); }
+      catch(error) {
+        if (!("invalid" in batch) || !(error instanceof MonitorError)) throw error;
+        decoded!.outcome.reject(error.code,batch.spans.length+batch.invalid,batch.identity);
+        continue;
+      }
+      if ("invalid" in batch && batch.invalid) reject(batch,"invalid_span",batch.invalid);
+      if ("resource" in batch) checkResource(batch);
+      const resource = "resource" in batch ? batch.resource : undefined;
+      const prepared = prepareResource(resource);
+      const key = sourceKey(batch);
+      let names = this.names.get(key);
+      if (!names) this.names.set(key,names=new Set());
+      for (const item of batch.spans) {
+        const end = item.start+item.durationMs;
+        if (!resource) checkV1(source.service,item as Span,now,service=>this.sources.has(sourceKey({...scope,service})));
+        else if (end > now+config.traceClockSkewMs) {reject(batch,"clock_skew"); continue;}
+        else if (end < now-(decoded ? config.otlpMaxSpanAgeSeconds*1000 : 300000)) {reject(batch,"too_old"); continue;}
+        const days = [1,2,3,7,14,30,60,90].filter(d=>d<=source.days).at(-1) ?? 1;
+        const row = traceRow(batch,item,resource,now,days,!!decoded,prepared);
+        if (row.request_outcome) {
+          if (names.size < 1000) names.add(row.operation);
+          else if (!names.has(row.operation)) row.operation = "(other)";
+        }
+        bytes += traceRowBytes(row);
+        if (bytes > 32*1024*1024) throw new MonitorError(413,"body_limit");
+        candidates.push(row);
+        counts.set(row.t,(counts.get(row.t) ?? 0)+1);
+      }
+    }
+    const limit = Math.floor(config.maxSpansPerSecond*10/config.gatewayCount);
+    const kept = this.quota.admit(scope.app,now,limit,counts,
+      Object.hasOwn(settings.ratios,scope.app) ? settings.ratios[scope.app] : 1);
+    const rows = candidates.filter(row=>{
+      if (kept.has(row.t)) return true;
+      reject(row,"span_quota",1,Number(counts.delete(row.t)));
+      return false;
+    });
+    const reasons = new Map<string,number>();
+    for (const drop of drops.values()) reasons.set(drop.reason,(reasons.get(drop.reason)??0)+drop.spans);
+    const rejectedSpans = decoded?.outcome.rejected ?? [...reasons.values()].reduce((a,b)=>a+b,0);
+    const result = {
+      duplicate:false, rejectedSpans, rejectReasons:Object.fromEntries(reasons),
+      message:decoded && rejectedSpans ? decoded.outcome.message(decoded.total) : "",
+      drops:[...drops.values()], app:scope.app, stored:rows.length, credential:credential.id,
+    };
+    return {rows,token,result,bytes};
+  }
+  private receipts = new Map<string,{token:string; until:number; result:Promise<PreparedResult>}>();
+  async send(input:TraceInput):Promise<PreparedResult> {
+    const {packet,credential,now} = input;
+    if (!this.settings || now >= this.settings.at + this.config.gatewayTtlMs) throw unavailable();
+    if (packet) this.authorize(packet,credential);
+    const token = this.token(input);
+    const key = packet ? JSON.stringify([packet.app,packet.environment,packet.service,packet.instance,packet.boot,packet.sequence]) : token;
+    const old = this.receipts.get(key);
+    if (old && old.until > now) {
+      if (old.token !== token) throw new MonitorError(409,"batch_conflict");
+      return {...await old.result,duplicate:true,drops:[],stored:0};
+    }
+    if (this.settings.blocked) throw unavailable();
+    const result = this.commit(input);
+    this.receipts.delete(key);
+    this.receipts.set(key,{token,until:now+600000,result});
+    if (this.receipts.size > 100000) this.receipts.delete(this.receipts.keys().next().value!);
+    try { return await result; }
+    catch (error) { this.receipts.delete(key); throw error; }
+  }
+  private async commit(input:TraceInput) {
+    if (this.active >= 64 || this.bytes >= 64*1024*1024) throw unavailable();
+    const {rows,token,result,bytes} = this.prepare(input);
+    this.active++;
+    this.bytes += bytes;
+    try {
+      if (rows.length) await this.write(rows,token);
+      return result;
+    } catch(error) {
+      this.quota.release(result.app,input.now,rows.length);
+      if (error instanceof ClickHouseError && error.invalid) throw new MonitorError(400,"invalid_row");
+      throw unavailable();
+    } finally {
+      this.active--;
+      this.bytes -= bytes;
+    }
+  }
+}
+type PreparedResult = ReturnType<TraceGateway["prepare"]>["result"];
+export type TraceResult = Awaited<ReturnType<TraceGateway["send"]>>;

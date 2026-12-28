@@ -1,3 +1,5 @@
+import { MemoryTraces } from "./memory-traces.js";
+import type { TraceResult } from "./trace-ingest.js";
 import Database from "better-sqlite3";
 import {
   chmodSync,
@@ -444,6 +446,19 @@ export function storageUse(config: Configuration) {
   };
 }
 export class Store {
+  readonly memoryTraces?: MemoryTraces;
+  recordTraces(results: TraceResult[], now = Date.now()) {
+    this.transaction(() => {
+      for (const id of new Set(results.map(r=>r.credential)))
+        this.run("UPDATE credentials SET last_used=? WHERE id=?", now, id);
+      for (const result of results) for (const d of result.drops) {
+        this.run("INSERT INTO span_rejects(app,environment,service,bucket,reason,spans,traces) VALUES(?,?,?,?,?,?,?) ON CONFLICT(app,environment,service,bucket,reason) DO UPDATE SET spans=spans+excluded.spans,traces=traces+excluded.traces",
+          d.app,d.environment,d.service,Math.floor(now/3600000)*3600000,d.reason,d.spans,d.traces);
+        if (d.reason === "span_quota") this.withTransaction(()=>this.quotaDropped(d,d.reason,d.spans,d.traces,now));
+      }
+      this.bump();
+    });
+  }
   readonly db: Database.Database;
   readonly pageBytes: number;
   readonly filename: string;
@@ -507,6 +522,7 @@ export class Store {
     readonly config: Configuration,
     startupWork?: (work: StartupWork) => void,
   ) {
+    if (process.env.NODE_TEST_CONTEXT) this.memoryTraces = new MemoryTraces(config);
     this.lock = ownDataDirectory(config.dataDir);
     this.filename = join(config.dataDir, "monitor.sqlite");
     let copied = false;

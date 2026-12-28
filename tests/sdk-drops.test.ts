@@ -109,22 +109,24 @@ test("every recorded span is accounted for exactly once, whatever the collector 
 });
 
 for (const stored of [true, false])
-  test(`spans cut from a packet that timed out are not counted as dropped if the collector ${stored ? "had" : "had not"} stored it`, async () => {
-    let calls = 0;
-    let accepted = 0;
+  test(`timed-out packet stays intact even with one queue slot if the collector ${stored ? "had" : "had not"} stored it`, async () => {
+    const bodies: string[] = [];
+    const accepted = new Set<string>();
     const client = new MonitorClient({
       ...options,
       timeoutMs: 100,
-      maxPending: 4, // One place for a trace packet: most parts find none.
+      maxPending: 4, // Just one place for a trace packet.
       maxSpansPerTrace: 1000,
       transport: async (url, init) => {
         if (!url.endsWith("/traces")) return new Response("{}");
-        if (++calls === 1) return new Promise<never>(() => {});
-        if (stored && calls === 2) {
-          accepted += 301;
-          return Response.json({ error: "batch_conflict" }, { status: 409 });
+        bodies.push(init.body);
+        if (bodies.length === 1) {
+          if (stored) accepted.add(init.body);
+          return new Promise<never>(() => {});
         }
-        accepted += (JSON.parse(init.body) as Packet).spans.length;
+        // The original 100 ms budget would also have aborted this upload.
+        await new Promise((resolve) => setTimeout(resolve, 175));
+        accepted.add(init.body);
         return new Response("{}");
       },
     });
@@ -134,16 +136,42 @@ for (const stored of [true, false])
       attributes: Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`k${i}`, "\u0001".repeat(2000)])),
     });
     await client.flush();
-    assert.equal(client.stats().droppedSpans.too_large, 1);
-    const during = client.stats().droppedSpans.queue_full;
-    for (let i = 0; i < 5 && client.stats().pending; i++) await client.flush();
+    assert.equal(client.stats().pendingSpans, 301);
+    assert.equal(total(client.stats().droppedSpans), 0);
+    await client.flush();
     const { droppedSpans, spans, pending } = client.stats();
     assert.equal(pending + spans, 0);
-    assert.equal(accepted + total(droppedSpans), 301);
-    if (stored) assert.equal(total(droppedSpans), 0);
-    else assert.ok(during > 0 && droppedSpans.queue_full === during);
+    assert.equal(bodies.length, 2);
+    assert.equal(bodies[0], bodies[1]);
+    assert.equal(accepted.size, 1);
+    assert.equal((JSON.parse(bodies[0]) as Packet).spans.length, 301);
+    assert.equal(total(droppedSpans), 0);
+    assert.equal(client.stats().transportTimeouts, 1);
     await client.shutdown();
   });
+
+test("a 413 after a trace timeout cannot turn an uncertain write into new packets", async () => {
+  const bodies: string[] = [];
+  const client = new MonitorClient({
+    ...options,
+    timeoutMs: 100,
+    transport: async (_url, init) => {
+      bodies.push(init.body);
+      if (bodies.length === 1) return new Promise<never>(() => {});
+      return new Response(null, { status: 413 });
+    },
+  });
+  for (let i = 0; i < 250; i++)
+    await client.span("big", "internal", async () => {}, { attributes: { note: "x".repeat(1500) } });
+  await client.flush();
+  await client.flush();
+  assert.equal(bodies.length, 2);
+  assert.ok(Buffer.byteLength(bodies[0]) > 262144);
+  assert.equal(bodies[0], bodies[1]);
+  assert.equal(client.stats().pending, 0);
+  assert.equal(client.stats().droppedSpans.rejected, 250);
+  await client.shutdown();
+});
 
 test("a full queue is reported once, through onError or one warning", async (t) => {
   const warnings: string[] = [];

@@ -1,0 +1,73 @@
+import { Worker } from "node:worker_threads";
+import { clickHouse } from "./clickhouse.js";
+import { migrate } from "./clickhouse-schema.js";
+import { MonitorError } from "./protocol.js";
+import type { Store } from "./store.js";
+import { gatewaySettings } from "./trace-settings.js";
+import { TraceGateway, unavailable, type TraceInput, type TraceResult } from "./trace-ingest.js";
+
+export async function traceRuntime(store: Store) {
+  const memory = store.memoryTraces;
+  if (memory) {
+    const gateway = memory.gateway;
+    return {
+      async send(input:TraceInput) {
+        store.currentCredential(input.credential,input.now);
+        gateway.refresh(gatewaySettings(store,input.now));
+        const result = await gateway.send(input);
+        if (!result.duplicate) store.recordTraces([result]);
+        return result;
+      },
+      async close() {},
+    };
+  }
+  await migrate(clickHouse("migrate"));
+  const worker = new Worker(new URL(import.meta.url.endsWith(".ts") ? "./ingest-worker.ts" : "./ingest-worker.js",import.meta.url),
+    {workerData:store.config});
+  let id = 0, dead = false;
+  const pending = new Map<number,{resolve:(r:TraceResult)=>void;reject:(e:Error)=>void}>();
+  const counters: TraceResult[] = [];
+  const flush = () => {
+    if (counters.length) {
+      store.recordTraces(counters);
+      counters.length = 0;
+    }
+  };
+  const fail = () => {
+    dead = true;
+    for (const p of pending.values()) p.reject(unavailable());
+    pending.clear();
+  };
+  worker.on("error",fail).on("exit",fail);
+  worker.on("message", (m) => {
+    const p = pending.get(m.id);
+    if (!p) return;
+    pending.delete(m.id);
+    if (m.error) p.reject(new MonitorError(m.error.status,m.error.code,undefined,m.error.status===503 ? 1 : undefined));
+    else {
+      if (!m.result.duplicate) counters.push(m.result);
+      p.resolve(m.result);
+    }
+  });
+  const refresh = () => worker.postMessage({settings:gatewaySettings(store)});
+  refresh();
+  const settingsTimer = setInterval(()=>{try {refresh();} catch {store.warn({},"gateway_refresh_failed");}},5000);
+  const countersTimer = setInterval(()=>{try {flush();} catch {store.warn({},"gateway_counters_failed");}},10000);
+  return {
+    send(input:TraceInput) {
+      if (dead || pending.size >= 64 || counters.length >= 100000) throw unavailable();
+      store.currentCredential(input.credential,input.now);
+      return new Promise<TraceResult>((resolve,reject)=>{
+        pending.set(++id,{resolve,reject});
+        worker.postMessage({id,input});
+      });
+    },
+    async close() {
+      clearInterval(settingsTimer);
+      clearInterval(countersTimer);
+      fail();
+      await worker.terminate();
+      flush();
+    },
+  };
+}

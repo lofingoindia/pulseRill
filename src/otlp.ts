@@ -1,20 +1,9 @@
-// POST /v1/traces: OTLP/HTTP trace ingest (binary protobuf or OTLP JSON).
-//
-// Each ResourceSpans becomes groups of protocol v2 spans; its identity comes
-// from the resource (OpenTelemetry service resource conventions) and the
-// credential fills what the resource leaves out. Storage is the v2 path
-// (Store.ingestOtlpTraces), so v2 and OTLP spans share every admission check,
-// span check and limit.
-//
-// Work per request is bounded: the request is framed once (scanOtlpTraces),
-// then stored in chunks of at most otlpChunkSpans spans, each decoded just
-// before its own group commit, so the storage thread serves other requests
-// between chunks and never holds more than one chunk of decoded spans.
+// OTLP/HTTP framing and validation. One insert per export.
 import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Configuration } from "./config.js";
-import type { Credential, OtlpRequest, OtlpTraces, Store } from "./store.js";
+import type { Credential, OtlpTraces } from "./store.js";
 import {
   MonitorError,
   spanV2Schema,
@@ -36,15 +25,10 @@ import {
   otlpContentTypes,
   otlpEncoding,
   otlpFailure,
-  otlpRetryAfter,
+  type OtlpEncoding,
 } from "./otlp-wire.js";
 
 const gunzipAsync = promisify(gunzip);
-/**
- * Spans stored per group commit. A chunk costs the storage thread about as
- * much as half a full protocol v2 packet (1000 spans), so a large export
- * never blocks reads for longer than native ingest does.
- */
 export const otlpChunkSpans = 500;
 
 /**
@@ -149,19 +133,13 @@ const reasonDetails: Record<string, string> = {
   span_quota: "over HM_MAX_SPANS_PER_SECOND",
   span_window:
     "more spans in one request than HM_MAX_SPANS_PER_SECOND allows in 10 seconds",
-  trace_quota: "over HM_MAX_TRACES_PER_MINUTE",
+
 };
 /** The outcome of one export request, across its chunks. */
 class Outcome {
   readonly rejects = new Map<string, number>();
   /** The sources named in a group refusal, per reason (a few, for the message). */
   readonly sources = new Map<string, Set<string>>();
-  /** Retryable refusals (HTTP 429 or 503) by code. */
-  readonly retryable = new Map<string, number>();
-  /** The longest Retry-After a refusal gave, by code (see retryAfter). */
-  private readonly waits = new Map<string, number>();
-  /** A refusal that applies to the rest of the request. */
-  stop?: MonitorError;
   reject(reason: string, count: number, source?: Identity) {
     if (!count) return;
     this.rejects.set(reason, (this.rejects.get(reason) ?? 0) + count);
@@ -171,20 +149,6 @@ class Outcome {
         names.add(`${source.app}/${source.environment}/${source.service}`);
       this.sources.set(reason, names);
     }
-  }
-  refuse(error: MonitorError, count: number, source?: Identity) {
-    this.reject(error.code, count, source);
-    if (error.statusCode === 429 || error.statusCode === 503)
-      this.retryable.set(error.code, error.statusCode);
-    if (error.retryAfter)
-      this.waits.set(
-        error.code,
-        Math.max(error.retryAfter, this.waits.get(error.code) ?? 0),
-      );
-  }
-  /** Seconds until a retry of a request refused with `code` can succeed. */
-  retryAfter(code: string, now: number) {
-    return this.waits.get(code) ?? otlpRetryAfter(code, now);
   }
   get rejected() {
     return [...this.rejects.values()].reduce((sum, count) => sum + count, 0);
@@ -203,9 +167,6 @@ class Outcome {
     return `${this.rejected} of ${total} spans rejected: ${reasons.join("; ")}`;
   }
 }
-/** Refusals after which no later group of the request can be stored. */
-const requestWide = new Set(["ingest_quota", "storage_pressure"]);
-
 type Piece = { resource: OtlpResource; scope: OtlpScope; spans: unknown[] };
 /** The request's spans in chunks of at most `size` spans, in request order. */
 function* chunks(scan: OtlpScan, size: number) {
@@ -230,25 +191,10 @@ function* chunks(scan: OtlpScan, size: number) {
       }
   if (chunk.length) yield chunk;
 }
-/**
- * Stores a scanned request chunk by chunk. A group refusal (admission, a
- * quota) rejects that group's spans and the request goes on; a request-wide
- * refusal rejects every later span; a 401 (the credential was revoked) or a
- * storage failure ends the request.
- */
-async function ingestScan(
-  scan: OtlpScan,
-  credential: Credential,
-  store: Store,
-  groupCommit: <T>(run: () => T) => Promise<T>,
-  now: number,
-) {
+export function decodeExport(body: Buffer, encoding: OtlpEncoding, credential: Credential, limit: number) {
+  const scan = scanOtlpTraces(body, encoding, limit);
   const outcome = new Outcome();
-  const request: OtlpRequest = {
-    charged: new Set(),
-    stored: 0,
-    inserted: new Set(),
-  };
+  const packets: (OtlpTraces & {identity:Identity;invalid:number})[] = [];
   const identities = new Map<
     OtlpResource,
     ReturnType<typeof resourceIdentity>
@@ -256,11 +202,6 @@ async function ingestScan(
   // Never storable by retrying the same request, so not retryable.
   outcome.reject("span_window", scan.excess);
   for (const chunk of chunks(scan, otlpChunkSpans)) {
-    if (outcome.stop) {
-      for (const piece of chunk)
-        outcome.refuse(outcome.stop, piece.spans.length);
-      continue;
-    }
     const groups = new Map<
       OtlpResource,
       OtlpTraces & { identity: Identity; invalid: number }
@@ -305,41 +246,9 @@ async function ingestScan(
         else group.invalid++;
       }
     }
-    // A group of invalid spans only is still admitted, so its source
-    // counts them (diagnostics); a group refusal covers all its spans.
-    const stored = [...groups.values()];
-    if (!stored.length) continue;
-    const results = await groupCommit(() =>
-      stored.map(({ identity: _, invalid, ...group }) => {
-        try {
-          return store.ingestOtlpTraces(group, credential, request, now, invalid);
-        } catch (error) {
-          if (error instanceof MonitorError && error.statusCode !== 401)
-            return error;
-          throw error;
-        }
-      }),
-    );
-    results.forEach((result, index) => {
-      const group = stored[index],
-        count = group.spans.length + group.invalid;
-      if (result instanceof MonitorError) {
-        if (outcome.stop) outcome.refuse(outcome.stop, count);
-        else {
-          // A source-specific refusal names its source.
-          outcome.refuse(
-            result,
-            count,
-            requestWide.has(result.code) ? undefined : group.identity,
-          );
-          if (requestWide.has(result.code)) outcome.stop = result;
-        }
-      } else
-        for (const [reason, count] of Object.entries(result.rejectReasons))
-          outcome.reject(reason, count);
-    });
+    packets.push(...groups.values());
   }
-  return { outcome, stored: request.stored };
+  return { packets, outcome, total: scan.spans };
 }
 
 /**
@@ -372,14 +281,14 @@ export async function decodedBody(
 export async function registerOtlp(
   app: FastifyInstance,
   options: {
-    store: Store;
+    ingest: (body:Buffer, encoding:OtlpEncoding, credential:Credential, now:number) => Promise<{rejectedSpans:number; message:string}>;
     config: Configuration;
     authorize: (request: FastifyRequest) => Credential;
-    groupCommit: <T>(run: () => T) => Promise<T>;
+
     failed: (statusCode: number) => void;
   },
 ) {
-  const { store, config } = options;
+  const { config } = options;
   await app.register(async (otlp) => {
     otlp.removeAllContentTypeParsers();
     otlp.addContentTypeParser(
@@ -425,52 +334,15 @@ export async function registerOtlp(
           request.headers["content-encoding"],
           config.otlpDecodedBytes,
         );
-        // No request can store more than one span window holds; spans past
-        // it are counted (span_window), not decoded.
-        const scan = scanOtlpTraces(
-          body,
-          encoding,
-          config.maxSpansPerSecond * 10,
-        );
-        const { outcome, stored } = await ingestScan(
-          scan,
-          credential,
-          store,
-          options.groupCommit,
-          now,
-        );
-        // Nothing stored, and part of it would fit later: refuse the whole
-        // request as retryable, so the exporter retries instead of dropping.
-        if (!stored && outcome.retryable.size) {
-          const statusCode = [...outcome.retryable.values()].includes(503)
-            ? 503
-            : 429;
-          // The longest wait, so a retry finds every refusal over.
-          const at = Date.now();
-          const [code] = [...outcome.retryable.keys()].sort(
-            (a, b) => outcome.retryAfter(b, at) - outcome.retryAfter(a, at),
-          );
-          options.failed(statusCode);
-          const failure = otlpFailure(
-            request.headers["content-type"],
-            statusCode,
-            code,
-            outcome.message(scan.spans),
-            outcome.retryAfter(code, at),
-          );
-          return reply
-            .code(failure.statusCode)
-            .headers(failure.headers)
-            .send(failure.body);
-        }
+        const result = await options.ingest(body, encoding, credential, now);
         return reply
           .code(200)
           .header("content-type", otlpContentTypes[encoding])
           .send(
             exportResponse(
               encoding,
-              outcome.rejected,
-              outcome.rejected ? outcome.message(scan.spans) : "",
+              result.rejectedSpans,
+              result.message,
             ),
           );
       },
@@ -482,7 +354,7 @@ export const otlpOperation = {
   operationId: "post_v1_traces",
   summary: "OTLP/HTTP trace export",
   description:
-    "OpenTelemetry OTLP/HTTP ExportTraceServiceRequest (opentelemetry-proto collector/trace/v1). Content-Type application/x-protobuf or application/json (OTLP JSON: lowerCamelCase keys, hex ids, integer enums); Content-Encoding gzip or identity. The response uses the request's Content-Type: 200 ExportTraceServiceResponse (empty on full success, partial_success with rejected_spans and error_message otherwise); every failure is a google.rpc.Status. Spans that cannot be stored (a malformed span, a resource the credential does not cover, a quota) are rejected one by one in partial_success; a trace past HM_MAX_TRACES_PER_MINUTE or a full HM_MAX_SPANS_PER_SECOND window is refused whole (trace_quota, span_quota), with its later spans, and never answered with a retryable status. When nothing could be stored and a retry can succeed (an ingest quota, storage), the request is refused with 429 or 503 and Retry-After.",
+    "OpenTelemetry OTLP/HTTP ExportTraceServiceRequest (opentelemetry-proto collector/trace/v1). Content-Type application/x-protobuf or application/json (OTLP JSON: lowerCamelCase keys, hex ids, integer enums); Content-Encoding gzip or identity. The response uses the request's Content-Type: 200 ExportTraceServiceResponse (empty on full success, partial_success with rejected_spans and error_message otherwise); every failure is a google.rpc.Status. Spans that cannot be stored (a malformed span, a resource the credential does not cover, a quota) are rejected one by one in partial_success; span quotas are applied per trace. An unavailable or overloaded store returns 503 and Retry-After.",
   security: [{ bearerAuth: [] }],
   "x-credential-role": "ingest",
   parameters: [],

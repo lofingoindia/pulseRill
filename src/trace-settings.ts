@@ -1,0 +1,24 @@
+import type { Store, Credential } from "./store.js";
+import { samplingAcknowledgment } from "./diagnostics.js";
+import type { GatewayKey } from "./trace-policy.js";
+
+export function gatewaySettings(store: Store, at = Date.now()) {
+  const keys: GatewayKey[] = [];
+  for (const row of store.all<{id:string; verifier:string; spec:string; expires_at:number|null}>(
+    "SELECT id,verifier,spec,expires_at FROM credentials WHERE revoked_at IS NULL AND disabled_at IS NULL AND hidden_at IS NULL AND (expires_at IS NULL OR expires_at>?) AND json_extract(spec,'$.role')='ingest'", at)) {
+    const spec: Credential["spec"] = JSON.parse(row.spec);
+    keys.push({ id:row.id, verifier:row.verifier, spec, expires:row.expires_at, revoked_at:null });
+  }
+  return {
+    at, keys, sequence:store.sequence(),
+    blocked:false,
+    ratios:{} as Record<string,number>,
+    sources:store.services().map(service => ({
+      service,
+      enabled:store.sourcePolicy(service).policy.enabled,
+      days:store.policy(service).policy.traceHours / 24,
+      sampling:samplingAcknowledgment(store, service, at),
+    })),
+  };
+}
+export type GatewaySettings = ReturnType<typeof gatewaySettings>;

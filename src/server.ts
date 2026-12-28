@@ -1,3 +1,4 @@
+import { traceRuntime } from "./trace-runtime.js";
 import Fastify, {
   LogController,
   type FastifyRequest,
@@ -191,6 +192,7 @@ export async function createMonitor(
 ) {
   const config = options.config ?? configuration(),
     store = options.store ?? new Store(config);
+  const gateway = await traceRuntime(store).catch(error=>{store.close();throw error;});
   const app = Fastify<Server>({
     ...(options.transport
       ? {
@@ -431,6 +433,11 @@ export async function createMonitor(
       }
       rateKey += ":" + assertion.actor;
     }
+    if (request.method === "POST" && credential.spec.role === "ingest" &&
+        (path === "/v1/traces" || path === "/v1/ingest/traces")) {
+      credentials.set(request, credential);
+      return;
+    }
     if (credentialRates.hit(rateKey) > config.requestsPerMinute)
       throw new MonitorError(429, "rate_limit");
     credentials.set(request, credential);
@@ -451,6 +458,7 @@ export async function createMonitor(
       safe?.statusCode ??
       ((error as { statusCode?: number }).statusCode ||
         (error instanceof z.ZodError ? 422 : 503));
+    if (statusCode === 503 && !reply.hasHeader("Retry-After")) reply.header("Retry-After","1");
     if (statusCode >= 500 && Date.now() - lastWarning >= 60000) {
       lastWarning = Date.now();
       app.log.warn({ code: "collector_operation_failed" });
@@ -667,6 +675,7 @@ export async function createMonitor(
   }
   // Trace packets may be gzip-compressed (about tenfold smaller). The body is
   // inflated after authentication, and never past the trace body limit.
+  const bodies = new WeakMap<FastifyRequest,Buffer>();
   let traceContext!: FastifyInstance;
   await app.register(async (context) => {
     traceContext = context;
@@ -681,7 +690,7 @@ export async function createMonitor(
           request.headers["content-encoding"],
           config.traceBodyBytes,
         ).then(
-          (decoded) => parse(request, decoded.toString("utf8"), done),
+          (decoded) => { bodies.set(request,decoded); parse(request, decoded.toString("utf8"), done); },
           (error) =>
             done(
               error instanceof MonitorError
@@ -716,13 +725,6 @@ export async function createMonitor(
       (body: unknown, credential: Credential) =>
         store.ingestEvents(eventsSchema.parse(body), credential),
     ],
-    [
-      "traces",
-      // Protocol v1 or v2, selected by `version`; see tracesV2Schema.
-      tracesPacketSchema,
-      (body: unknown, credential: Credential) =>
-        store.ingestTraces(tracesPacketSchema.parse(body), credential),
-    ],
   ] as const)
     route(
       "POST",
@@ -746,18 +748,24 @@ export async function createMonitor(
           sampling,
         });
       },
-      // A v2 trace packet holds up to 1000 spans, more than the generic body
-      // limit allows; only this route gets the larger trace body limit.
-      kind === "traces"
-        ? { app: traceContext, bodyLimit: config.traceBodyBytes }
-        : undefined,
     );
 
+  route("POST","/v1/ingest/traces","ingest",
+    {body:z.toJSONSchema(tracesPacketSchema,{target:"draft-7"})},
+    async request=>{
+      const packet = tracesPacketSchema.parse(request.body);
+      const {duplicate,rejectedSpans,rejectReasons} = await gateway.send({
+        packet, credential:auth(request,"ingest"),now:Date.now(),body:bodies.get(request)!,
+      });
+      const sampling = samplingAcknowledgment(store,packet);
+      return result({duplicate,sequence:store.sequence(),rejectedSpans,rejectReasons,
+        sampleRate:sampling.ordinaryRate,traceMetadataVersion:1,traceProtocolVersions:[1,2],sampling});
+    },{app:traceContext,bodyLimit:config.traceBodyBytes});
+
   await registerOtlp(app, {
-    store,
     config,
     authorize: (request) => auth(request, "ingest"),
-    groupCommit,
+    ingest: (body,encoding,credential,now) => gateway.send({body,encoding,credential,now}),
     failed: (statusCode) => {
       if (statusCode >= 500 && Date.now() - lastWarning >= 60000) {
         lastWarning = Date.now();
@@ -1695,7 +1703,7 @@ export async function createMonitor(
     for (const timer of timers) clearInterval(timer);
     for (const client of clients) client.close();
   });
-  app.addHook("onClose", async () => store.close());
+  app.addHook("onClose", async () => {try {await gateway.close();} finally { store.close(); }});
   try {
     if (options.mountConsole) await options.mountConsole(app, store);
     await app.ready();

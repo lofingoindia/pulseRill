@@ -60,7 +60,8 @@ check "a 5 MB body is stopped at Caddy (413 without the collector's JSON)" bash 
 # --- Backup, then a real schema-migrating update ---
 dc stop pulserill >/dev/null 2>&1
 check "digest of every table at the RC schema ($OLD_SCHEMA)" digest old-schema.json
-check "the seed holds metrics, events and traces" has_rows old-schema.json rollups events spans
+check "SQLite retains metrics and events" has_rows old-schema.json rollups events
+check "ClickHouse stores the traces" test "$(dc exec -T clickhouse clickhouse-client --query 'SELECT count() FROM pulserill.spans')" -gt 0
 cp -p "$DEPLOY/.env" "$WORK/env.plain"
 # Every form of a line Compose accepts names the same image and volume.
 for form in 's/^(PULSERILL_(IMAGE|DATA_VOLUME)=.*)/\1 # pinned/' 's/^(PULSERILL_(IMAGE|DATA_VOLUME))=/ \1 = /' \

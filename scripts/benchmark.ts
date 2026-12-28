@@ -21,7 +21,6 @@ const f = fixture({
   HM_MAX_APP_BATCHES_PER_MINUTE: "3000",
   HM_MAX_INGEST_BATCHES_PER_MINUTE: "6000",
   HM_REQUESTS_PER_MINUTE: "1000",
-  HM_MAX_TRACES_PER_MINUTE: "600",
 });
 const monitor = await createMonitor({
   config: f.config,

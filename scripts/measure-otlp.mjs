@@ -19,7 +19,7 @@ process.chdir(fileURLToPath(new URL("..", import.meta.url)));
 //   realistic batches and for a 4 MiB body of minimal spans, default limits;
 // - throughput and latency of 512-span exports (a BatchSpanProcessor's
 //   default batch) through the network front and the storage worker, both
-//   content types, with the span and trace quotas raised so they measure
+//   content types, with the span quota raised so they measure
 //   the collector and not the limits;
 // - GET /v1/traces latency while an 8192-span export is stored;
 // - peak RSS of a fresh collector process taking 4 MiB bodies (in a child
@@ -27,7 +27,6 @@ process.chdir(fileURLToPath(new URL("..", import.meta.url)));
 const raised = {
   NODE_ENV: "test",
   HM_MAX_SPANS_PER_SECOND: "100000",
-  HM_MAX_TRACES_PER_MINUTE: "60000",
   HM_REQUESTS_PER_MINUTE: "1000",
   HM_MAX_APP_BATCHES_PER_MINUTE: "3000",
   HM_MAX_INGEST_BATCHES_PER_MINUTE: "6000",
@@ -89,7 +88,7 @@ if (process.argv[2] === "rss") {
   // A fresh collector process: peak RSS before and after 4 MiB bodies, built
   // by the parent so that building them does not count.
   const [protobufFile, jsonFile] = process.argv.slice(3);
-  const f = fixture({ NODE_ENV: "test", HM_MAX_SPANS_PER_SECOND: "100000", HM_MAX_TRACES_PER_MINUTE: "60000" });
+  const f = fixture({ NODE_ENV: "test", HM_MAX_SPANS_PER_SECOND: "100000" });
   f.store.close();
   const runtime = await createStorageRuntime({ config: f.config, timers: false, background: false });
   const endpoint = await runtime.app.listen({ host: "127.0.0.1", port: 0 });

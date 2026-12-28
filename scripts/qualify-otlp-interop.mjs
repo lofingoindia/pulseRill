@@ -155,7 +155,7 @@ const startCollector = async () => {
   const name = `pulserill-interop-${process.pid}-${port}`;
   const child = spawn(
     "docker",
-    ["run", "--rm", "--name", name, "--network", "host", "-e", "PULSERILL_INGEST_TOKEN", "-v", `${file}:/etc/otelcol.yaml:ro`,
+    ["run", "--rm", "--name", name, "--network", "host", "--tmpfs", "/var/lib/otelcol/queue:rw,noexec,nosuid,size=64m,mode=1777", "-e", "PULSERILL_INGEST_TOKEN", "-v", `${file}:/etc/otelcol.yaml:ro`,
       // Its own metrics listener would take a fixed host port.
       collectorImage, "--config", "/etc/otelcol.yaml", "--config", "yaml:service::telemetry::metrics::level: none"],
     { env: { ...process.env, PULSERILL_INGEST_TOKEN: tokens.collector }, stdio: ["ignore", "pipe", "pipe"] },
@@ -171,7 +171,7 @@ const startCollector = async () => {
   for (const deadline = Date.now() + 60000; !(await listening()); await pause(250))
     if (child.exitCode !== null || Date.now() > deadline) {
       await stop();
-      throw new Error("the OpenTelemetry Collector did not start:\n" + log);
+      throw new Error("the OpenTelemetry Collector did not start");
     }
   return { endpoint: `http://127.0.0.1:${port}`, stop, log: () => log };
 };

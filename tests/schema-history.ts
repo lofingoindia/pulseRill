@@ -2,10 +2,15 @@
 // that need an installation created by an earlier release. Each constant
 // undoes a migration plus any later additive history tables.
 
-/** Undo migration 19 (failed traces kept beyond the ordinary history). */
-export const revertSchema19 = `
+/** Undo migration 20 (pending metric and event history). */
+export const revertSchema20 = `
 DROP TABLE IF EXISTS history_pending;
 DELETE FROM metadata WHERE key IN ('history_rollups_cursor','history_events_cursor');
+PRAGMA user_version = 19;
+`;
+
+/** Undo migration 19 (failed traces kept beyond the ordinary history). */
+export const revertSchema19 = revertSchema20 + `
 DROP INDEX trace_summaries_expiry;
 ALTER TABLE trace_summaries DROP COLUMN kept;
 ALTER TABLE trace_storage DROP COLUMN kept_bytes;

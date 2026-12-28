@@ -122,6 +122,7 @@ export class Gateway {
     { at: number; value: unknown; bytes: number }
   >();
   private readonly inFlight = new Map<string, Promise<unknown>>();
+  private readonly historyReads = new Map<string, Promise<unknown>>();
   private readonly traceReads = new Map<string, Promise<unknown>>();
   private readGeneration = 0;
   private readSequence = -1;
@@ -190,7 +191,8 @@ export class Gateway {
     if (cached && Date.now() - cached.at < (path === "/v1/apps" ? 30000 : 1000))
       return structuredClone(cached.value);
     const traces = /^\/v1\/(?:traces|service-map)(?:[/?]|$)/.test(path);
-    const inFlight = traces ? this.traceReads : this.inFlight;
+    const history = /^\/v1\/(?:metrics|events)(?:[/?]|$)/.test(path);
+    const inFlight = traces ? this.traceReads : history ? this.historyReads : this.inFlight;
     const pending = method === "GET" ? inFlight.get(requestKey) : undefined;
     if (pending) return structuredClone(await pending);
     const send = async () => {
@@ -218,7 +220,7 @@ export class Gateway {
       this.invalidateReads();
       return value;
     }
-    if (inFlight.size >= (traces ? 4 : 32))
+    if (inFlight.size >= (traces ? 4 : history ? 12 : 32))
       throw new MonitorError(429, "console_read_capacity");
     const operation = send();
     inFlight.set(requestKey, operation);

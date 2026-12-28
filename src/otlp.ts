@@ -194,7 +194,8 @@ function* chunks(scan: OtlpScan, size: number) {
 export function decodeExport(body: Buffer, encoding: OtlpEncoding, credential: Credential, limit: number) {
   const scan = scanOtlpTraces(body, encoding, limit);
   const outcome = new Outcome();
-  const packets: (OtlpTraces & {identity:Identity;invalid:number})[] = [];
+  type Group = OtlpTraces & { identity: Identity; invalid: number };
+  const packets: Group[] = [];
   const identities = new Map<
     OtlpResource,
     ReturnType<typeof resourceIdentity>
@@ -202,10 +203,7 @@ export function decodeExport(body: Buffer, encoding: OtlpEncoding, credential: C
   // Never storable by retrying the same request, so not retryable.
   outcome.reject("span_window", scan.excess);
   for (const chunk of chunks(scan, otlpChunkSpans)) {
-    const groups = new Map<
-      OtlpResource,
-      OtlpTraces & { identity: Identity; invalid: number }
-    >();
+    const groups = new Map<OtlpResource, Group>();
     for (const { resource, scope, spans } of chunk) {
       if (!resource.valid) {
         outcome.reject("invalid_resource", spans.length);
@@ -226,20 +224,20 @@ export function decodeExport(body: Buffer, encoding: OtlpEncoding, credential: C
         continue;
       }
       let group = groups.get(resource);
-      if (!group)
-        groups.set(
-          resource,
-          (group = {
-            ...resolved.identity,
-            identity: resolved.identity,
-            invalid: 0,
-            resource: {
-              attributes: resolved.attributes,
-              droppedAttributesCount: resource.droppedAttributesCount,
-            },
-            spans: [],
-          }),
-        );
+      if (!group) {
+        const created: Group = {
+          ...resolved.identity,
+          identity: resolved.identity,
+          invalid: 0,
+          resource: {
+            attributes: resolved.attributes,
+            droppedAttributesCount: resource.droppedAttributesCount,
+          },
+          spans: [],
+        };
+        groups.set(resource, created);
+        group = created;
+      }
       for (const source of spans) {
         const span = validSpan(decodeOtlpSpan(scan.encoding, source), scope);
         if (span) group.spans.push(span);

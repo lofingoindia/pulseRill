@@ -37,7 +37,7 @@ type Work = {
   otlp: boolean;
   /** A native trace packet; see limits.traces. */
   traces: boolean;
-  traceRead: boolean;
+  readPool?: "traces" | "history";
   /** A console password check; see limits.auth. */
   auth: boolean;
   timer: ReturnType<typeof setTimeout>;
@@ -371,6 +371,7 @@ export async function createStorageRuntime(
       timer: ReturnType<typeof setTimeout>;
     }
   >();
+  const activeReads = { traces: 0, history: 0 };
   let nextId = 0,
     queuedBytes = 0,
     unreadBytes = 0,
@@ -378,7 +379,6 @@ export async function createStorageRuntime(
     active = 0,
     otlpActive = 0,
     tracesActive = 0,
-    readingTraces = 0,
     authActive = 0,
     nextClass = 0;
   let backendPort = 0,
@@ -399,7 +399,7 @@ export async function createStorageRuntime(
     code: string,
   ) => {
     reply.header("Cache-Control", "no-store");
-    if (statusCode === 503) reply.header("Retry-After","1");
+    if (statusCode === 503 && !reply.hasHeader("Retry-After")) reply.header("Retry-After","1");
     if (!isExport(request))
       return reply.code(statusCode).send({ error: code });
     const failure = otlpFailure(request.headers["content-type"], statusCode, code);
@@ -502,7 +502,7 @@ export async function createStorageRuntime(
       }
     }
     if (item.state === "running" && item.auth) authActive--;
-    else if (item.state === "running" && item.traceRead) readingTraces--;
+    else if (item.state === "running" && item.readPool) activeReads[item.readPool]--;
     else if (item.state === "running") {
       active--;
       otlpActive -= Number(item.otlp);
@@ -627,7 +627,7 @@ export async function createStorageRuntime(
     answering.add(item);
     item.reply.raw.once("close", () => answering.delete(item));
     if (item.auth) authPeak = Math.max(authPeak, ++authActive);
-    else if (item.traceRead) readingTraces++;
+    else if (item.readPool) activeReads[item.readPool]++;
     else {
       active++;
       otlpActive += Number(item.otlp);
@@ -800,10 +800,17 @@ export async function createStorageRuntime(
         .header("Retry-After", "1")
         .send({ error: "storage_capacity" });
     }
-    const traceRead = request.method === "GET" && /^\/(?:v1|console\/api)\/(?:traces|service-map|metrics)(?:[/?]|$)/.test(request.url);
-    if (traceRead && readingTraces >= 4) return refuse(request,reply,503,"trace_busy");
+    // Keep history fan-out (five parallel charts in Performance) independent
+    // of trace detail, password checks and ordinary storage transactions.
+    const resource = request.method === "GET" || request.method === "HEAD"
+      ? /^\/(?:v1|console\/api)\/(traces|service-map|metrics|events)(?:[/?]|$)/.exec(request.url)?.[1]
+      : undefined;
+    const readPool = !resource ? undefined :
+      resource === "traces" || resource === "service-map" ? "traces" : "history";
+    if (readPool && activeReads[readPool] >= (readPool === "traces" ? 4 : 12))
+      return refuse(request, reply, 503, "trace_busy");
     const item = {
-      traceRead,
+      readPool,
       id: String(++nextId),
       request,
       reply,
@@ -816,7 +823,7 @@ export async function createStorageRuntime(
       traces: request.routeOptions.url === "/v1/ingest/traces",
       auth,
     } as Work;
-    if (auth || traceRead) {
+    if (auth || readPool) {
       queuedBytes += bytes;
       work.set(item.id, item);
       reply.raw.once("close", () => {

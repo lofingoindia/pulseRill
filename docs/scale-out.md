@@ -43,6 +43,8 @@ dc up -d
 
 ## Growth and recovery
 
+Each gateway keeps the first 1,000 operation names it sees per service in memory and groups further names as `(other)` for request aggregates. A restart resets that set. Multiple gateways can retain different names, so the combined cardinality may exceed 1,000. Raw span names are unaffected.
+
 Keep stable node and shard names. Stage 2 uses a 410,000-entry deduplication window. Stage 3 assumes a central Collector tier batching 8,192 spans per request, with at least 105,000 entries per shard. Size the window for twice the peak request rate times 600 seconds. Increase it for smaller batches or requests touching more partitions. Never lower it during a transition.
 
 Provision new nodes and their databases first. Update the read topology XML on all replicas to include existing and new shards and verify `system.clusters`. Upgrade the control overlay to initialize the new replicas. Confirm all tables are ready before rolling gateways one at a time to the new shard list. For a planned transition drain senders and let outstanding retries finish. During an online transition retries crossing the layout boundary can duplicate spans. Old shards must stay readable through retention. A replica reordering within a shard preserves retry identity. Back up the SQLite control volume and snapshots of every shard at a coordinated cut.

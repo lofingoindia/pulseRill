@@ -200,7 +200,7 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
     maxTraceDepth: integer("HM_MAX_TRACE_DEPTH", 128, 1, 256),
     maxSpansPerSecond: integer("HM_MAX_SPANS_PER_SECOND", 2000, 100, 10000000),
     gatewayCount: integer("HM_GATEWAY_COUNT", 1, 1, 1024),
-    gatewayTtlMs: integer("HM_GATEWAY_SETTINGS_TTL_S", 3600, 5, 86400) * 1000,
+    gatewayTtlMs: integer("HM_GATEWAY_SETTINGS_TTL_S", 3600, 5, 3600) * 1000,
     // How far in the future a protocol v2 span may end (sender clock ahead).
     traceClockSkewMs: integer("HM_TRACE_CLOCK_SKEW_MS", 60000, 5000, 300000),
     // How long ago an OTLP span may have ended. Collectors retry and queue

@@ -525,6 +525,30 @@ simulated("the SQLite metric series ceiling cannot suppress requests from ClickH
   assert.deepEqual(warnings, []);
 });
 
+simulated("heartbeat reason text cannot suppress a failure", s => {
+  s.minutes(5, () => s.beat("Down", "clickhouse_unavailable"));
+  assert.deepEqual(s.events(), ["opened"]);
+});
+
+simulated("worker heartbeats cannot clear an open trace incident during an outage", s => {
+  s.store.run("UPDATE services SET config=json_set(config,'$.type','worker')");
+  s.minutes(5, () => { s.beat(); s.requests(100, 100); });
+  assert.deepEqual(s.events(), ["opened"]);
+  s.store.clickhouseUnavailable = true;
+  s.minutes(10, s.beat);
+  assert.deepEqual(s.events(), ["opened"]);
+  assert.equal(s.state(), "Unknown clickhouse_unavailable");
+});
+
+simulated("SDK evidence can still open and resolve an incident during a trace outage", s => {
+  s.store.clickhouseUnavailable = true;
+  s.minutes(6, () => { s.beat(); s.own(100, 100); });
+  assert.equal(s.state(), "Degraded api_error_rate");
+  assert.deepEqual(s.events(), ["opened"]);
+  s.minutes(12, () => { s.beat(); s.own(100); });
+  assert.deepEqual(s.events(), ["opened", "resolved"]);
+});
+
 simulated("an unavailable trace store alone opens no incident and cannot resolve an existing one", s => {
   s.minutes(3, () => s.requests(10));
   s.store.clickhouseUnavailable = true;

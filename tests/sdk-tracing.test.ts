@@ -341,9 +341,9 @@ test("a three-service HTTP chain is complete in the collector at ratio 1.0 and n
         assert.equal(client.stats().traceBudgetDropped, 0);
         assert.equal(client.stats().pending, 0);
       }
-      const all = f.store.memoryTraces.rows;
-      const grouped = new Map<string, typeof all>();
-      for (const row of all) {
+      const retained = f.store.memoryTraces.rows;
+      const grouped = new Map<string, typeof retained>();
+      for (const row of retained) {
         if (row.app !== app || row.environment !== "integration") continue;
         if (!grouped.has(row.t)) grouped.set(row.t, []);
         grouped.get(row.t)!.push(row);

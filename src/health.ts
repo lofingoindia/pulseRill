@@ -276,8 +276,12 @@ export function serviceEvidence(
   // A working heartbeat alone cannot demonstrate recovery from a trace
   // error rate or latency incident when ClickHouse has lost visibility.
   if (enabled && traces && store.clickhouseStatus === "unavailable" &&
-      (service.type === "api" || service.type === "http" || !fresh.length) &&
-      status !== "Down" && status !== "Degraded") {
+      status !== "Down" && status !== "Degraded" &&
+      (service.type === "api" || service.type === "http" || !fresh.length ||
+        store.one(
+          "SELECT 1 FROM incidents WHERE app=? AND environment=? AND service=? AND resolved IS NULL AND reason IN ('api_error_rate','api_latency')",
+          service.app, service.environment, service.service,
+        ))) {
     status = "Unknown";
     reason = "clickhouse_unavailable";
   }
@@ -372,7 +376,7 @@ export function evaluateHealth(store: Store, now = Date.now()) {
       if (evidence.candidate === "Unknown") status = "Unknown";
       else if (confirmed && settled) status = evidence.candidate;
       if (status !== previous?.status) changed = true;
-      const changedAt = status === previous?.status ? previous.changed : now;
+      const changedAt = previous && status === previous.status ? previous.changed : now;
       store.run(
         "INSERT OR REPLACE INTO service_state VALUES(?,?,?,?,?,?,?,?,?)",
         service.app,
@@ -422,7 +426,8 @@ export function evaluateHealth(store: Store, now = Date.now()) {
           : undefined;
       // Keep occupancy and Unknown visible during an outage, but no
       // incident transition can be inferred from unavailable telemetry.
-      const paused = store.clickhouseStatus === "unavailable";
+      const paused = store.clickhouseStatus === "unavailable" &&
+        evidence.candidate === "Unknown" && evidence.reason === "clickhouse_unavailable";
       if (!paused && (status === "Down" || status === "Degraded" || stopped)) {
         if (!incident) {
           const id = Number(

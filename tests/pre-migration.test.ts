@@ -28,6 +28,7 @@ import {
   revertSchema17,
   revertSchema18,
   revertSchema19,
+  revertSchema20,
 } from "./schema-history.js";
 import { migrations } from "../src/migrations.js";
 import { Store, type StartupWork } from "../src/store.js";
@@ -62,7 +63,7 @@ function read(filename: string) {
 }
 
 test("an upgrade keeps a complete copy of the old database for a week, outside the storage budget", () => {
-  const f = installation(revertSchema19);
+  const f = installation(revertSchema20);
   try {
     // An unclean stop: the last commit is only in the WAL.
     const db = new Database(f.store.filename);
@@ -179,7 +180,7 @@ test("an upgrade that continues at schema 12 never replaces the copy of the orig
 });
 
 test("without disk for the copy the upgrade is refused with the database unchanged, unless the copy is switched off", () => {
-  const f = installation(revertSchema19);
+  const f = installation(revertSchema20);
   const statfs = fs.statfsSync;
   try {
     const before = readFileSync(f.store.filename);
@@ -203,7 +204,7 @@ test("without disk for the copy the upgrade is refused with the database unchang
 });
 
 test("an older copy outlives a refused upgrade, and goes only when the new copy or the database is known to be good", () => {
-  const f = installation(revertSchema19);
+  const f = installation(revertSchema20);
   const { statfsSync, copyFileSync: copyFile } = fs;
   const older = join(f.copies, "schema-9-to-12.sqlite");
   const free = (bytes?: number) => {
@@ -256,7 +257,7 @@ test("an older copy outlives a refused upgrade, and goes only when the new copy 
 });
 
 test("operator check reads an older database without migrating or copying it", () => {
-  const f = installation(revertSchema19);
+  const f = installation(revertSchema20);
   const check = (directory: string) =>
     execFileSync(
       process.execPath,

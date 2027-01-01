@@ -52,9 +52,23 @@ function matches(metric: string, outcome: string) {
 // An SDK request counter takes precedence for the service's reported
 // minutes and an hour after receipt, independently of method, outcome and
 // instance filters. Compact overlapping intervals before sending them.
-function ownRequests(store: Store, q: Query, from: number, to: number) {
+async function ownRequests(store: Store, q: Query, from: number, to: number, sdk: Store | MetricHistory) {
+  const rows = sdk instanceof MetricHistory
+    ? await sdk.ownRequests(q, from, to, 10001) : memoryOwnRequests(store, q, from, to);
+  if (rows.length > 10000) throw new MonitorError(413, "query_series_too_large");
+  const owned = new Map<string, [number, number][]>();
+  for (const { service, start, stop } of rows) {
+    const periods = owned.get(service) ?? [];
+    periods.push([start, stop]);
+    owned.set(service, periods);
+  }
+  return owned;
+}
+
+// Mirror MetricHistory.ownRequests for node:test fixtures.
+function memoryOwnRequests(store: Store, q: Query, from: number, to: number) {
   const step = store.retainedResolution(q, from, minute);
-  const rows = store.all<{ service: string; start: number; stop: number }>(
+  return store.all<{ service: string; start: number; stop: number }>(
     `WITH reported AS (
       SELECT service, bucket, MAX(bucket + ?, (MAX(received)/60000)*60000 + 3600000) AS stop
       FROM rollups WHERE app=? AND environment=?
@@ -73,19 +87,10 @@ function ownRequests(store: Store, q: Query, from: number, to: number) {
     step, q.app, q.environment, step, floor(from - hour - 300000, step), to,
     ...(q.service ? [q.service] : []),
   );
-  if (rows.length > 10000) throw new MonitorError(413, "query_series_too_large");
-  const owned = new Map<string, [number, number][]>();
-  for (const { service, start, stop } of rows) {
-    const periods = owned.get(service) ?? [];
-    periods.push([start, stop]);
-    owned.set(service, periods);
-  }
-  return owned;
 }
 
-async function samples(store: Store, q: Query, edges: number[]) {
+async function samples(store: Store, q: Query, edges: number[], owned: Awaited<ReturnType<typeof ownRequests>>) {
   const from = Math.min(...edges), to = Math.max(...edges);
-  const owned = ownRequests(store, q, from, to);
   if (q.service && owned.get(q.service)?.some(([a, b]) => a <= from && b >= to)) return [];
   if (store.memoryTraces) {
     const result: Sample[] = [];
@@ -178,25 +183,33 @@ function compare(a: string | null, b: string | null) {
   return (a ?? "") < (b ?? "") ? -1 : (a ?? "") > (b ?? "") ? 1 : 0;
 }
 
-async function withTraces(store: Store, q: Query & { compare?: string }, answer: Answer, sdk: Store | MetricHistory) {
+type Compared = Query & { compare?: string };
+/** The windows to read from traces; undefined when traces cannot answer the query. */
+function traceWindows(q: Compared, periods: ReturnType<Store["comparedPeriods"]>) {
   if ((q.metric && !names.includes(q.metric)) ||
       (q.outcome && q.metric && q.metric !== "http.requests") ||
       labelKeys.some(key => key !== "method" && key !== "outcome" &&
-        q[key] !== undefined && !(key === "vhost" && q[key] === ""))) return answer;
+        q[key] !== undefined && !(key === "vhost" && q[key] === ""))) return;
   const route = q.aggregate === "route";
   const now = Date.now(), stored = Math.min(q.resolution, hour);
   const from = floor(q.from), to = Math.min(ceil(q.to), now);
   const chartFrom = route ? from : (q.downsample ? floor : ceil)(q.from, stored);
   const chartTo = route ? to : ceil(q.to, stored);
   // As for SDK metrics, omit the unfinished slot and allow 20s for reports.
-  const length = floor(q.to - q.from);
-  const end = answer.comparison?.current.to ?? floor(Math.min(q.to, now - 20000));
-  const mid = answer.comparison?.current.from ?? end - length;
-  const begin = answer.comparison?.previous.from ?? mid - length;
-  const comparing = q.compare && q.metric && length && !route;
-  const rows = await samples(store, q, [
-    chartFrom, chartTo, from, to, ...(comparing ? [begin, mid, end] : []),
-  ]);
+  const length = periods?.length ?? floor(q.to - q.from);
+  const end = periods?.to ?? floor(Math.min(q.to, now - 20000));
+  const mid = end - length, begin = mid - length;
+  const comparing = !!(q.compare && q.metric && length && !route);
+  const edges = [chartFrom, chartTo, from, to, ...(comparing ? [begin, mid, end] : [])];
+  return { route, from, to, chartFrom, chartTo, begin, mid, end, comparing, edges };
+}
+
+async function withTraces(
+  store: Store, q: Compared, answer: Answer, sdk: Store | MetricHistory,
+  windows: NonNullable<ReturnType<typeof traceWindows>>, owned: Awaited<ReturnType<typeof ownRequests>>,
+) {
+  const { route, from, to, chartFrom, chartTo, begin, mid, end, comparing, edges } = windows;
+  const rows = await samples(store, q, edges, owned);
   if (!rows.length) return answer;
 
   const sums = (start: number, stop: number, base?: Total) => {
@@ -271,23 +284,29 @@ async function withTraces(store: Store, q: Query & { compare?: string }, answer:
 
 export async function readMetrics(
   store: Store,
-  q: Query & { compare?: string },
+  q: Compared,
   coarsen: () => boolean,
 ): Promise<Answer> {
   const sdk = store.memoryTraces ? store : new MetricHistory(store);
-  if (q.aggregate === "route") return withTraces(store, q, await sdk.routeTotals(q), sdk);
+  // The chart of the previous period is drawn next to this one.
+  q.resolution = await sdk.retainedResolution(q, q.compare ? 2 * q.from - q.to : q.from, q.resolution);
+  const periods = q.compare ? await sdk.comparedPeriods(q) : undefined;
+  const read = async (): Promise<Answer> => {
+    if (q.aggregate === "route") return sdk.routeTotals(q);
+    const [points, total, comparison] = await Promise.all([
+      sdk.metrics(q), sdk.metricTotal(q), periods && sdk.metricComparison(q),
+    ]);
+    return { points, total, comparison };
+  };
   while (true) {
     try {
-      // Settle chart size before reading totals. A downsample retry changes
-      // only the point resolution, never the original range.
-      const points = await sdk.metrics(q);
-      const [total, comparison] = await Promise.all([
-        sdk.metricTotal(q), q.compare ? sdk.metricComparison(q) : undefined,
-      ]);
-      return await withTraces(store, q, { points, total, comparison }, sdk);
+      const windows = traceWindows(q, periods);
+      const [answer, owned] = await Promise.all([read(), windows &&
+        ownRequests(store, q, Math.min(...windows.edges), Math.max(...windows.edges), sdk)]);
+      return windows ? await withTraces(store, q, answer, sdk, windows, owned!) : answer;
     } catch (error) {
-      if (!(error instanceof MonitorError && error.code === "query_series_too_large" && coarsen()))
-        throw error;
+      if (!(error instanceof MonitorError && error.code === "query_series_too_large" &&
+          q.aggregate !== "route" && coarsen())) throw error;
     }
   }
 }

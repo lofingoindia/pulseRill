@@ -3,7 +3,7 @@ import { ClickHouseError, type ClickHouse } from "./clickhouse.js";
 import { clients, onReplica } from "./trace-cluster.js";
 import { HistoryDelivery, packetKey, type Delivery, type HistoryTarget } from "./history-delivery.js";
 import { MonitorError, type Scope, type Identity } from "./protocol.js";
-import type { Store } from "./store.js";
+import type { HistoryStart, Store } from "./store.js";
 import type { Policy } from "./config.js";
 
 export function historyReader(): Pick<ClickHouse,"query"> {
@@ -15,11 +15,41 @@ export function historyReader(): Pick<ClickHouse,"query"> {
 /** Metric and event packets that may wait in SQLite for ClickHouse. */
 const maxPending = 50000;
 
-type Snapshot = Scope & { resolution?: number };
+type Snapshot = Scope & { resolution?: number; buckets?: string };
 export function retention(policy:Policy, row: Snapshot) {
   return row.resolution === 60000 ? policy.minuteDays :
     row.resolution === 300000 ? policy.fiveMinuteDays :
     row.resolution ? policy.hourlyDays : policy.eventDays;
+}
+/** A SQLite row as ClickHouse stores it. */
+const historyRow = (policy:Policy, {buckets,...row}: Snapshot) => ({
+  ...row, ...(buckets === undefined ? {} : {buckets:JSON.parse(buckets) as number[]}),
+  retention_days:retention(policy,row),
+});
+
+const starts = new WeakMap<Store, Map<string, { at: number; oldest: Map<number, number> }>>();
+/**
+ * Where each resolution's history starts: at its oldest stored bucket, but not
+ * before the current retention. Expiry only moves the stored start forward,
+ * which the retention already covers, so a start once found holds for a while.
+ */
+export async function historyStart(store: Store, scope: Scope, reader = historyReader()): Promise<HistoryStart> {
+  let known = starts.get(store);
+  if (!known) starts.set(store, (known = new Map()));
+  const key = JSON.stringify([scope.app, scope.environment]);
+  let found = known.get(key);
+  if (!found || found.at < Date.now() - 600000) {
+    const rows = await reader.query<{ resolution: number; start: number }>(
+      `SELECT resolution, min(bucket) AS start FROM metric_rollups
+       WHERE app={app:String} AND environment={env:String} GROUP BY resolution`,
+      { app: scope.app, env: scope.environment });
+    found = { at: Date.now(), oldest: new Map(rows.map(row => [row.resolution, row.start])) };
+    // The first rows of a new app must show at once.
+    if (rows.length === 3) known.set(key, found);
+  }
+  const { policy } = store.policy(scope), { oldest } = found, now = Date.now();
+  return resolution => Math.max(oldest.get(resolution) ?? Infinity, Math.ceil((now -
+    retention(policy, { ...scope, resolution }) * 86400000) / resolution) * resolution);
 }
 
 // Called inside the same savepoint as admission, receipt and rollup updates.
@@ -29,7 +59,7 @@ export function enqueueHistory(store:Store, target:HistoryTarget, batch:Identity
   // Bound what an outage can add to the control database.
   if (store.one<{waiting:number}>("SELECT count(*) AS waiting FROM (SELECT 1 FROM history_pending LIMIT ?)",maxPending)!.waiting >= maxPending)
     throw new MonitorError(503,"clickhouse_unavailable",undefined,30);
-  const payload = JSON.stringify(rows.map(row => ({...row,retention_days:retention(policy,row)})));
+  const payload = JSON.stringify(rows.map(row => historyRow(policy,row)));
   const packet = packetKey(target,batch);
   store.run("INSERT INTO history_pending(packet,target,payload,created) VALUES(?,?,?,?)",
     packet,target,payload,now);
@@ -79,13 +109,14 @@ export async function historyRuntime(store: Store) {
             void pos;
             const name = JSON.stringify([row.app,row.environment]);
             if (!policies.has(name)) policies.set(name,store.policy(row).policy);
-            return {...row, version:0, retention_days:retention(policies.get(name)!,row)};
+            return {...historyRow(policies.get(name)!,row), version:0};
           });
           const token = createHash("sha256").update(target).update(JSON.stringify(rows)).digest("hex");
           await onReplica(group, db => db.insert(target,rows,token));
         }
         cursor = page.length === 2000 ? page[page.length-1].pos : -1;
         store.run("UPDATE metadata SET value=? WHERE key=?",cursor,key);
+        starts.delete(store);
       }
     }
     ready = true;

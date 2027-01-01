@@ -13,14 +13,22 @@ const zeros = Array<number>(13).fill(0);
 function setup(t: TestContext) {
   const f = fixture();
   t.after(() => f.destroy());
+  // The oldest stored bucket of each resolution, which ClickHouse answers.
+  const starts = new Map([minute, 5 * minute, hour].map(step => [step, yesterday - step]));
+  let startReads = 0;
   const calls: { sql: string; params: Record<string, string | number> }[] = [];
   const answers: object[][] = [];
   const history = new MetricHistory(f.store, {
     async query<T>(sql: string, params: Record<string, string | number> = {}) {
-      assert.match(sql, /FROM metric_rollups AS r FINAL/);
-      assert.match(sql, /r.app=\{app:String\} AND r.environment=\{env:String\} AND r.instance!=''/);
       assert.equal(params.app, f.scope.app);
       assert.equal(params.env, f.scope.environment);
+      if (sql.startsWith("SELECT resolution, min(bucket) AS start")) {
+        assert.match(sql, /WHERE app=\{app:String\} AND environment=\{env:String\} GROUP BY resolution/);
+        startReads++;
+        return [...starts].map(([resolution, start]) => ({ resolution, start })) as T[];
+      }
+      assert.match(sql, /FROM metric_rollups AS r FINAL/);
+      assert.match(sql, /r.app=\{app:String\} AND r.environment=\{env:String\}/);
       calls.push({ sql, params });
       return (answers.shift() ?? []) as T[];
     },
@@ -32,12 +40,11 @@ function setup(t: TestContext) {
     count: 0, sum: 0, buckets: "[]", measured: now - 200, received: now - 100,
     estimated_bytes: 42,
   };
-  return { ...f, history, query, row, calls, answers };
+  return { ...f, history, query, row, calls, answers, starts, startReads: () => startReads };
 }
 
 test("history gauge charts select the last measurement of each instance in its display slot", async t => {
-  const { history, query, row, calls, answers, store } = setup(t);
-  t.mock.method(store,"historyStart",()=>yesterday);
+  const { history, query, row, calls, answers } = setup(t);
   const chart = { ...query, from: now - hour - minute, metric: row.metric,
     resolution: 2 * hour, downsample: "1" };
   answers.push([row, { ...row, instance: "pod-2", value: 13 }]);
@@ -56,8 +63,7 @@ test("history gauge charts select the last measurement of each instance in its d
 });
 
 test("history filters bind labels including punctuation, aggregate histograms and report missing vhosts", async t => {
-  const { history, query, row, calls, answers, store } = setup(t);
-  t.mock.method(store,"historyStart",()=>yesterday);
+  const { history, query, row, calls, answers } = setup(t);
   const route = "/orders/':item";
   const chart = { ...query, metric: "http.duration", route, aggregate: "all", vhost: "" };
   const { estimated_bytes, ...fields } = row;
@@ -73,7 +79,7 @@ test("history filters bind labels including punctuation, aggregate histograms an
   assert.equal(calls[0].params.route, route);
   assert.equal(calls[0].sql.includes(route), false);
   assert.match(calls[0].sql, /NOT JSONHas\(r.labels,'vhost'\)/);
-  assert.match(calls[0].sql, /sumForEach\(JSONExtract\(r.buckets/);
+  assert.match(calls[0].sql, /toJSONString\(sumForEach\(r.buckets\)\)/);
 });
 
 test("history totals and previous periods follow the SQLite coverage plan with disjoint bound time slices", async t => {
@@ -115,9 +121,9 @@ test("history route totals retain the full route count while returning only the 
 });
 
 test("a shorter current policy excludes expired ClickHouse events and points before TTL merges", async t => {
-  const { history, query, calls, store } = setup(t);
+  const { history, query, calls, store, starts } = setup(t);
   t.mock.method(Date,"now",()=>now);
-  t.mock.method(store,"historyStart",()=>now-30*24*hour);
+  for (const step of starts.keys()) starts.set(step, now - 30 * 24 * hour);
   const q = {...query,from:now-20*24*hour,metric:"http.requests"};
   await history.metrics(q);
   assert.equal(calls[0].params.from,now-7*24*hour);
@@ -126,6 +132,22 @@ test("a shorter current policy excludes expired ClickHouse events and points bef
     assert.equal(params.retained,now-14*24*hour);
     return [] as T[];
   }});
+});
+
+test("where history starts comes from ClickHouse, is kept once complete, and picks the resolution", async t => {
+  const { history, query, starts, startReads } = setup(t);
+  // Older minutes were evicted or expired: a longer range needs coarser rows.
+  starts.set(minute, now - 2 * hour);
+  assert.equal(await history.retainedResolution(query, now - hour, minute), minute);
+  assert.equal(await history.retainedResolution(query, now - 6 * hour, minute), 5 * minute);
+  assert.equal(startReads(), 1);
+  const fresh = setup(t);
+  fresh.starts.clear();
+  assert.deepEqual(await fresh.history.metrics({ ...query, metric: "http.requests" }), []);
+  fresh.starts.set(minute, now - minute);
+  assert.equal(await fresh.history.retainedResolution(query, now - 6 * hour, minute), minute);
+  // Nothing is kept until every resolution has rows.
+  assert.equal(fresh.startReads(), 2);
 });
 
 test("a SQLite-only restore recomputes completed cursors for empty ClickHouse history", async t => {

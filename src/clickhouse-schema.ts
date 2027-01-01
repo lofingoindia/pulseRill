@@ -166,6 +166,7 @@ export async function migrateReplicas(groups: ClickHouse[][], env = process.env,
 
 // SDK history belongs to the control shard. A complete rollup supersedes
 // its previous value. FINAL also resolves retries before background merges.
+// A chart reads one metric over a time range, so those two lead the order.
 export function historySchema(env = process.env) {
   const database = env.HM_CLICKHOUSE_DATABASE || "pulserill";
   if (!/^[a-zA-Z_][a-zA-Z_0-9]*$/.test(database)) throw new ExpectedError("Invalid HM_CLICKHOUSE_DATABASE");
@@ -179,10 +180,10 @@ export function historySchema(env = process.env) {
   return [
     `CREATE TABLE IF NOT EXISTS metric_rollups (
       ${common}, instance String, metric LowCardinality(String), labels String, resolution UInt32,
-      bucket Int64, value Float64, count UInt64, sum Float64, buckets String, estimated_bytes UInt64
+      bucket Int64, value Float64, count UInt64, sum Float64, buckets Array(UInt64), estimated_bytes UInt64
     ) ENGINE = ${engine("metric_rollups")}
     PARTITION BY toYYYYMM(fromUnixTimestamp64Milli(bucket))
-    ORDER BY (app,environment,resolution,bucket,service,metric,instance,labels) ${ttl}`,
+    ORDER BY (app,environment,resolution,metric,bucket,service,instance,labels) ${ttl}`,
     `CREATE TABLE IF NOT EXISTS events (
       ${common}, id UInt64, code LowCardinality(String), severity LowCardinality(String), duration Nullable(Float64)
     ) ENGINE = ${engine("events")}

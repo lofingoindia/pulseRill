@@ -134,6 +134,8 @@ export type Incident = {
   acknowledged: number | null;
   actor: string | null;
 };
+/** The oldest bucket of a resolution, Infinity without rows. */
+export type HistoryStart = (resolution: number) => number;
 export type Query = Scope &
   Labels & {
     service?: string;
@@ -2288,16 +2290,18 @@ export class Store {
    * to `from`, give or take one slot: a full share evicts the finest rows
    * first. When none does, the one that reaches back furthest.
    */
-  retainedResolution(scope: Scope, from: number, resolution: number) {
+  retainedResolution(
+    scope: Scope,
+    from: number,
+    resolution: number,
+    startOf: HistoryStart = (step) => this.historyStart(scope, step),
+  ) {
     for (const coarser of [300000, 3600000]) {
       if (coarser <= resolution) continue;
-      const start = this.historyStart(scope, resolution);
+      const start = startOf(resolution);
       if (start <= from + resolution) break;
       // In whole coarser slots, so a new installation stays at one minute.
-      if (
-        this.historyStart(scope, coarser) <
-        Math.floor(start / coarser) * coarser
-      )
+      if (startOf(coarser) < Math.floor(start / coarser) * coarser)
         resolution = coarser;
     }
     return resolution;
@@ -2311,12 +2315,14 @@ export class Store {
   rangeSums(
     query: Query,
     kind: MetricKind,
-    finest = this.retainedResolution(query, query.from, 60000),
+    finest?: number,
+    startOf: HistoryStart = (step) => this.historyStart(query, step),
   ) {
+    finest ??= this.retainedResolution(query, query.from, 60000, startOf);
     const now = Date.now(),
       from = Math.max(
         Math.floor(query.from / finest) * finest,
-        this.historyStart(query, finest),
+        startOf(finest),
       ),
       end = Math.ceil(query.to / finest) * finest;
     // [resolution, from, to) spans; the last one is the middle of the range.
@@ -2340,9 +2346,7 @@ export class Store {
       const [resolution, start, stop] = spans.pop()!,
         first = Math.min(
           stop,
-          Math.ceil(
-            Math.max(start, this.historyStart(query, coarser)) / coarser,
-          ) * coarser,
+          Math.ceil(Math.max(start, startOf(coarser)) / coarser) * coarser,
         ),
         last = Math.max(first, Math.floor(stop / coarser) * coarser);
       spans.push(
@@ -2402,27 +2406,37 @@ export class Store {
         };
   }
   /**
-   * The totals of two periods of equal length, one after the other, that end
-   * with the last whole slot of the range. The slot being filled would read as
-   * a fall, and so would one whose last reports, sent every 15 seconds, are
-   * still on their way. Uses the finest slot whose history reaches back to the
-   * start of both; undefined when none does, or when either recorded nothing.
+   * Two periods of equal length, one after the other, that end with the last
+   * whole slot of the range. The slot being filled would read as a fall, and
+   * so would one whose last reports, sent every 15 seconds, are still on
+   * their way. Uses the finest slot whose history reaches back to the start of
+   * both; undefined when none does.
    */
-  metricComparison(query: Query) {
+  comparedPeriods(
+    query: Query,
+    startOf: HistoryStart = (step) => this.historyStart(query, step),
+  ) {
     const reported = Math.min(query.to, Date.now() - 20000);
     for (const slot of [60000, 300000, 3600000]) {
       const length = Math.floor((query.to - query.from) / slot) * slot,
         to = Math.floor(reported / slot) * slot,
         from = to - length;
-      if (!length || this.historyStart(query, slot) > from - length) continue;
-      const current = this.metricTotal({ ...query, from, to }, slot),
-        previous = this.metricTotal(
-          { ...query, from: from - length, to: from },
-          slot,
-        );
-      return current && previous && { current, previous };
+      if (length && startOf(slot) <= from - length)
+        return { slot, from, to, length };
     }
     return undefined;
+  }
+  /** The totals of both; undefined when either recorded nothing. */
+  metricComparison(query: Query) {
+    const periods = this.comparedPeriods(query);
+    if (!periods) return undefined;
+    const { slot, from, to, length } = periods,
+      current = this.metricTotal({ ...query, from, to }, slot),
+      previous = this.metricTotal(
+        { ...query, from: from - length, to: from },
+        slot,
+      );
+    return current && previous && { current, previous };
   }
   /**
    * The same per service and route: the `limit` busiest, and how many there

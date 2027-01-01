@@ -965,12 +965,6 @@ export async function createMonitor(
     q.limit = Number(
       (request.query as InputQuery).limit ?? config.maxQueryPoints,
     );
-    q.resolution = store.retainedResolution(
-      q,
-      // The chart of the previous period is drawn next to this one.
-      q.compare ? 2 * q.from - q.to : q.from,
-      q.resolution,
-    );
     const answer = await readMetrics(store,q,()=>coarsen(q));
     return result({
       resolution: q.resolution,

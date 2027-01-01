@@ -1,6 +1,6 @@
 import type { ClickHouse } from "./clickhouse.js";
-import { historyReader, retention } from "./history.js";
-import { labelKeys, MonitorError } from "./protocol.js";
+import { historyReader, historyStart } from "./history.js";
+import { labelKeys, MonitorError, type Scope } from "./protocol.js";
 import type { Query, Rollup, Store } from "./store.js";
 
 type Params = Record<string, string | number>;
@@ -12,7 +12,7 @@ const hour = 3600000;
 // resolutions and limits all travel separately as typed query parameters.
 function filter(query: Query) {
   const params: Params = { app: query.app, env: query.environment };
-  const where = ["r.app={app:String}", "r.environment={env:String}", "r.instance!=''"];
+  const where = ["r.app={app:String}", "r.environment={env:String}"];
   for (const key of ["service", "instance", "metric"] as const) {
     if (!query[key]) continue;
     params[key] = query[key]!;
@@ -32,10 +32,9 @@ function filter(query: Query) {
 }
 
 function sums(kind: Kind, width: number) {
-  // Buckets are a JSON string at both ends, with non-cumulative UInt64s.
-  // Explicitly avoid quoted 64-bit integers in the reconstructed JSON.
+  // The point merges shared with SQLite take buckets as a JSON string.
   const buckets = kind === "histogram"
-    ? "toJSONString(sumForEach(JSONExtract(r.buckets,'Array(UInt64)')))"
+    ? "toJSONString(sumForEach(r.buckets))"
     : "'" + JSON.stringify(Array<number>(width).fill(0)) + "'";
   return `sum(r.value) AS value, sum(r.count) AS count, sum(r.sum) AS sum, ${buckets} AS buckets`;
 }
@@ -53,10 +52,35 @@ export class MetricHistory {
     this.reader = reader;
   }
 
-  private earliest(query:Query, resolution:number) {
-    const policy = this.store.policy(query).policy;
-    const cutoff = Date.now() - retention(policy, {...query,resolution}) * 86400000;
-    return Math.max(cutoff, this.store.historyStart(query,resolution));
+  private history(scope: Scope) {
+    return historyStart(this.store, scope, this.reader);
+  }
+
+  async retainedResolution(scope: Scope, from: number, resolution: number) {
+    return this.store.retainedResolution(scope, from, resolution, await this.history(scope));
+  }
+
+  /** The periods in which a service counted its requests itself: [service, start, stop]. */
+  async ownRequests(query: Query, from: number, to: number, limit: number) {
+    const step = await this.retainedResolution(query, from, 60000);
+    const params: Params = { app: query.app, env: query.environment, step, to, limit,
+      from: Math.floor((from - hour - 300000) / step) * step };
+    if (query.service) params.service = query.service;
+    return this.reader.query<{ service: string; start: number; stop: number }>(
+      `WITH reported AS (
+        SELECT service, bucket, greatest(bucket + {step:Int64}, intDiv(max(received), 60000) * 60000 + 3600000) AS until
+        FROM metric_rollups WHERE app={app:String} AND environment={env:String} AND resolution={step:Int64}
+          AND metric='http.requests' AND bucket>={from:Int64} AND bucket<{to:Int64}
+          ${query.service ? "AND service={service:String}" : ""}
+        GROUP BY service, bucket
+      ), coverage AS (
+        SELECT *, max(until) OVER (PARTITION BY service ORDER BY bucket
+          ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prior FROM reported
+      ), contiguous AS (
+        SELECT *, countIf(prior < bucket) OVER (PARTITION BY service ORDER BY bucket) AS run FROM coverage
+      )
+      SELECT service, min(bucket) AS start, max(until) AS stop
+      FROM contiguous GROUP BY service, run LIMIT {limit:UInt32}`, params);
   }
 
   async metrics(query: Query): Promise<ReturnType<Store["metrics"]>> {
@@ -66,7 +90,7 @@ export class MetricHistory {
     if (query.aggregate && kind !== "counter" && kind !== "histogram")
       throw new MonitorError(422, "aggregation_requires_counter_or_histogram");
     const stored = Math.min(query.resolution, hour);
-    const from = Math.max(this.earliest(query,stored),
+    const from = Math.max((await this.history(query))(stored),
       query.downsample ? Math.floor(query.from / stored) * stored : query.from);
     if (from >= query.to) return [];
     const selected = filter(query);
@@ -105,7 +129,7 @@ export class MetricHistory {
     const latest = query.resolution > hour;
     const rows = await this.reader.query<Rollup>(
       `SELECT ${dimensions}, r.service, r.instance, r.labels, {step:Int64} AS resolution,
-          ${slot} AS bucket, r.value, r.count, r.sum, r.buckets, r.measured, r.received, r.estimated_bytes
+          ${slot} AS bucket, r.value, r.count, r.sum, toJSONString(r.buckets) AS buckets, r.measured, r.received, r.estimated_bytes
        FROM ${table} WHERE ${where}
        ORDER BY ${slot}, service, metric, labels, instance, measured DESC, received DESC, r.bucket DESC
        ${latest ? `LIMIT 1 BY ${slot}, service, metric, labels, instance` : ""} LIMIT {cap:UInt32}`, params,
@@ -114,11 +138,12 @@ export class MetricHistory {
     return this.store.mergePoints(query, rows);
   }
 
-  private range(query: Query, kind: Kind, finest?: number) {
-    const { from, to, spans, boundaries } = this.store.rangeSums(query, kind, finest);
+  private async range(query: Query, kind: Kind, finest?: number) {
+    const start = await this.history(query);
+    const { from, to, spans, boundaries } = this.store.rangeSums(query, kind, finest, start);
     const { params, where } = filter(query);
-    // A missing SQLite coverage bound is Infinity. Never send it as an Int64.
-    const ranges = spans.map(([step,a,b]) => [step,Math.max(a,this.earliest(query,step)),b]).filter(([, a, b]) => a < b && Number.isFinite(a) && Number.isFinite(b))
+    // Without history a bound is Infinity. Never send it as an Int64.
+    const ranges = spans.map(([step,a,b]) => [step,Math.max(a,start(step)),b]).filter(([, a, b]) => a < b && Number.isFinite(a) && Number.isFinite(b))
       .map(([step, a, b], i) => {
         params["step" + i] = step;
         params["lo" + i] = a;
@@ -135,7 +160,7 @@ export class MetricHistory {
   async metricTotal(query: Query, finest?: number): Promise<ReturnType<Store["metricTotal"]>> {
     const kind = this.store.queriedKind(query);
     if (kind !== "counter" && kind !== "histogram") return;
-    const range = this.range(query, kind, finest);
+    const range = await this.range(query, kind, finest);
     if (!range) return;
     const { columns, source, params, from, to } = range;
     const [total] = await this.reader.query<Pick<Rollup, "value" | "count" | "sum" | "buckets">>(
@@ -144,26 +169,26 @@ export class MetricHistory {
     if (total) return { ...total, from, to, buckets: JSON.parse(total.buckets) as number[] };
   }
 
+  async comparedPeriods(query: Query) {
+    return this.store.comparedPeriods(query, await this.history(query));
+  }
+
   async metricComparison(query: Query): Promise<ReturnType<Store["metricComparison"]>> {
-    const reported = Math.min(query.to, Date.now() - 20000);
-    for (const slot of [60000, 300000, hour]) {
-      const length = Math.floor((query.to - query.from) / slot) * slot;
-      const to = Math.floor(reported / slot) * slot, from = to - length;
-      if (!length || this.store.historyStart(query, slot) > from - length) continue;
-      const [current, previous] = await Promise.all([
-        this.metricTotal({ ...query, from, to }, slot),
-        this.metricTotal({ ...query, from: from - length, to: from }, slot),
-      ]);
-      return current && previous && { current, previous };
-    }
-    return;
+    const periods = await this.comparedPeriods(query);
+    if (!periods) return;
+    const { slot, from, to, length } = periods;
+    const [current, previous] = await Promise.all([
+      this.metricTotal({ ...query, from, to }, slot),
+      this.metricTotal({ ...query, from: from - length, to: from }, slot),
+    ]);
+    return current && previous && { current, previous };
   }
 
   async routeTotals(query: Query): Promise<ReturnType<Store["routeTotals"]>> {
     const kind = this.store.queriedKind(query);
     if (kind !== "counter" && kind !== "histogram")
       throw new MonitorError(422, "aggregation_requires_counter_or_histogram");
-    const range = this.range(query, kind);
+    const range = await this.range(query, kind);
     if (!range) return { routes: 0, points: [] };
     const { params, columns, source, from, to, boundaries } = range;
     const route = "JSONExtractString(r.labels,'route')";

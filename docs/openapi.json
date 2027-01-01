@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "PulseRill",
-    "version": "1.0.0"
+    "version": "2.0.0"
   },
   "components": {
     "securitySchemes": {
@@ -20768,6 +20768,40 @@
                               ],
                               "additionalProperties": false
                             },
+                            "delivery": {
+                              "type": "object",
+                              "properties": {
+                                "pendingPackets": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "pendingBytes": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "oldestPendingAt": {
+                                  "type": [
+                                    "null",
+                                    "number"
+                                  ]
+                                },
+                                "refusedPackets": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "pendingPackets",
+                                "pendingBytes",
+                                "oldestPendingAt",
+                                "refusedPackets"
+                              ],
+                              "additionalProperties": false,
+                              "description": "Accepted metric and event packets of all apps that ClickHouse does not hold yet; refusedPackets of them were refused and are tried again for 7 days."
+                            },
                             "gaps": {
                               "type": "object",
                               "properties": {
@@ -20933,6 +20967,7 @@
                             "custom",
                             "accounting",
                             "traces",
+                            "delivery",
                             "gaps",
                             "projection"
                           ],
@@ -21978,6 +22013,40 @@
                           ],
                           "additionalProperties": false
                         },
+                        "delivery": {
+                          "type": "object",
+                          "properties": {
+                            "pendingPackets": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "pendingBytes": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "oldestPendingAt": {
+                              "type": [
+                                "null",
+                                "number"
+                              ]
+                            },
+                            "refusedPackets": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "pendingPackets",
+                            "pendingBytes",
+                            "oldestPendingAt",
+                            "refusedPackets"
+                          ],
+                          "additionalProperties": false,
+                          "description": "Accepted metric and event packets of all apps that ClickHouse does not hold yet; refusedPackets of them were refused and are tried again for 7 days."
+                        },
                         "gaps": {
                           "type": "object",
                           "properties": {
@@ -22143,6 +22212,7 @@
                         "custom",
                         "accounting",
                         "traces",
+                        "delivery",
                         "gaps",
                         "projection"
                       ],

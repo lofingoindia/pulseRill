@@ -1634,7 +1634,7 @@ export async function createMonitor(
     };
     return {
       openapi: "3.1.0",
-      info: { title: "PulseRill", version: "1.0.0" },
+      info: { title: "PulseRill", version: "2.0.0" },
       components: {
         securitySchemes: { bearerAuth: { type: "http", scheme: "bearer" } },
       },

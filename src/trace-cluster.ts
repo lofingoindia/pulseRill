@@ -47,6 +47,7 @@ export function clients(access: "read" | "write" | "migrate", env = process.env)
 const failed = new Map<string, number>();
 export async function onReplica<T>(group: ClickHouse[], run: (client:ClickHouse)=>Promise<T>) {
   const now = Date.now(), down = (client:ClickHouse) => Number((failed.get(client.host) ?? 0) > now);
+  let last = new ClickHouseError();
   for (const client of [...group].sort((a,b) => down(a)-down(b))) {
     try {
       const result = await run(client);
@@ -56,9 +57,10 @@ export async function onReplica<T>(group: ClickHouse[], run: (client:ClickHouse)
       // Another replica cannot answer what exceeds a query limit either.
       if (!(e instanceof ClickHouseError) || e.invalid || e.limit) throw e;
       failed.set(client.host, Date.now() + 10000);
+      last = e;
     }
   }
-  throw new ClickHouseError();
+  throw last;
 }
 
 export async function writeShards<T extends {t:string}>(groups: ClickHouse[][], rows: T[], token: string) {

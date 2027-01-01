@@ -22,7 +22,7 @@ test("replica order preserves retries, adding or reordering shards versions the 
   assert.equal(statements.length,3);
   for (const sql of statements) {
     assert.match(sql, /ENGINE = Replicated(Aggregating)?MergeTree/);
-    for (const setting of ["replicated_deduplication_window = 100000","replicated_deduplication_window_seconds = 600",
+    for (const setting of ["replicated_deduplication_window = 100000","replicated_deduplication_window_seconds = 90000",
       "replicated_deduplication_window_for_async_inserts = 100000","fsync_after_insert = 1","fsync_part_directory = 1"])
       assert.ok(sql.includes(setting));
   }

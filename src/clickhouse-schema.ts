@@ -150,6 +150,7 @@ export async function migrate(client: ClickHouse, env = process.env) {
 /** `provisioned`: every shard already has a replica that serves. */
 export async function migrateReplicas(groups: ClickHouse[][], env = process.env, provisioned = false) {
   const waiting: ClickHouse[][] = [];
+  let last = new ClickHouseError();
   for (const [index,group] of groups.entries()) {
     waiting.push([]);
     for (const admin of group) {
@@ -157,12 +158,13 @@ export async function migrateReplicas(groups: ClickHouse[][], env = process.env,
       catch (error) {
         if (!(error instanceof ClickHouseError)) throw error;
         waiting[index].push(admin);
+        last = error;
         continue;
       }
       await migrate(admin, env);
       if (index === 0) for (const sql of historySchema(env)) await admin.command(sql);
     }
-    if (!provisioned && group.length && waiting[index].length === group.length) throw new ClickHouseError();
+    if (!provisioned && group.length && waiting[index].length === group.length) throw last;
   }
   return waiting;
 }

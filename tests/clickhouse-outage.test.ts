@@ -19,7 +19,7 @@ test("a replica that just failed is tried last, and a query limit is not retried
   const a = { ...base, host: "a" }, b = { ...base, host: "b" };
   const run = (fails: ClickHouse | undefined, limit = false) => async (db: ClickHouse) => {
     calls.push(db === a ? "a" : "b");
-    if (db === fails) throw new ClickHouseError(false, limit);
+    if (db === fails) throw new ClickHouseError(false, limit, "ECONNREFUSED");
     return "ok";
   };
   assert.equal(await onReplica([a, b], run(a)), "ok");
@@ -28,15 +28,17 @@ test("a replica that just failed is tried last, and a query limit is not retried
   calls.length = 0;
   await assert.rejects(onReplica([b, a], run(b, true)), ClickHouseError);
   assert.deepEqual(calls, ["b"]);
+  // The log needs the reason of the server that failed.
+  await assert.rejects(onReplica([a], run(a)), { reason: "ECONNREFUSED" });
 });
 
 test("an unreachable replica waits for provisioning; a shard without any stops it", async () => {
   const applied: ClickHouse[] = [];
   const up: ClickHouse = { ...base, query: async () => [], async command() { applied.push(up); } };
-  const down: ClickHouse = { ...base, query: async () => { throw new ClickHouseError(); } };
+  const down: ClickHouse = { ...base, query: async () => { throw new ClickHouseError(false, false, "ECONNREFUSED"); } };
   assert.deepEqual(await migrateReplicas([[up, down]], {}), [[down]]);
   assert.ok(applied.length);
-  await assert.rejects(migrateReplicas([[up], [down]], {}), ClickHouseError);
+  await assert.rejects(migrateReplicas([[up], [down]], {}), { reason: "ECONNREFUSED" });
   // Later passes hold only the waiting replicas; one never holds up another.
   applied.length = 0;
   assert.deepEqual(await migrateReplicas([[down], [up]], {}, true), [[down], []]);
@@ -92,27 +94,24 @@ test("metrics and events stay accepted while ClickHouse is down and are delivere
   }
 });
 
-test("legacy SQLite traces age out, sooner when they fill the storage limit", () => {
+test("legacy SQLite traces go a week after they were received, and their summaries with the last one", () => {
   const f = fixture();
   try {
-    const now = Date.now();
+    const now = Date.now(), day = 86400000;
     const insert = f.store.db.prepare(`INSERT INTO spans
       (app,environment,service,instance,trace,id,name,kind,start,duration,attributes,received)
       VALUES('restaurant','test','api','pod',?,?,'read','internal',?,1,'{}',?)`);
-    for (const [index, days] of [1, 30, 400].entries())
-      insert.run(String(index).repeat(32), String(index).repeat(16), now - days * 86400000, now - days * 86400000);
-    const left = (store: Store, at: number) => {
-      for (let i = 0; i < 100 && store.cleanup(at + i * 100).pending; i++);
-      return store.one<{ n: number }>("SELECT count(*) AS n FROM spans")!.n;
+    for (const [index, days] of [1, 6, 8, 400].entries())
+      insert.run(String(index).repeat(32), String(index).repeat(16), now - days * day, now - days * day);
+    f.store.run("INSERT INTO span_resources VALUES(1,'restaurant','test','d','{}',0,0)");
+    const left = (table: string, at: number) => {
+      for (let i = 0; i < 100 && f.store.cleanup(at + i * 100).pending; i++);
+      return f.store.one<{ n: number }>("SELECT count(*) AS n FROM " + table)!.n;
     };
-    assert.equal(left(f.store, now), 2);
-    f.store.close();
-    const full = new Store({ ...f.config, softBytes: 1 });
-    try {
-      assert.equal(left(full, now + 60000), 1);
-    } finally {
-      full.close();
-    }
+    assert.equal(left("spans", now), 2);
+    assert.equal(left("span_resources", now + 20000), 1);
+    assert.equal(left("spans", now + 7 * day), 0);
+    assert.equal(left("span_resources", now + 7 * day + 20000), 0);
   } finally {
     f.destroy();
   }

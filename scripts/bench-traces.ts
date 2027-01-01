@@ -6,8 +6,12 @@
 import assert from "node:assert/strict";
 import { hash, randomBytes } from "node:crypto";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
-import { clickHouse, type ClickHouse } from "../src/clickhouse.js";
+import { clickHouse, ClickHouseError, type ClickHouse } from "../src/clickhouse.js";
 import { migrate } from "../src/clickhouse-schema.js";
+import type { Store } from "../src/store.js";
+import { traceDetail } from "../src/trace-detail.js";
+import { traceList } from "../src/trace-read.js";
+import type { TraceListQuery } from "../src/traces.js";
 import { qualificationReport } from "./qualification-directory.mjs";
 
 const output = qualificationReport();
@@ -146,70 +150,66 @@ async function write(client: ClickHouse) {
 }
 
 async function read(client: ClickHouse) {
-  const parameters = {
-    from: start * 1000, to: end * 1000, trace: trace(0), item: "user.id=0",
-  };
+  const scope = { app: "bench", environment: "test" };
+  // What the server itself runs, with its limits. Only the span limits are
+  // read from the store.
+  const store = { config: { maxSpans: 2000, maxTraceDepth: 128 } } as Store;
+  const list = (filter: Partial<TraceListQuery>) => async () =>
+    (await traceList(store, { ...scope, from: start, to: end, limit: 50, ...filter })).data.length;
   const range = `app = 'bench' AND environment = 'test'
     AND start >= fromUnixTimestamp64Micro({from:Int64})
     AND start < fromUnixTimestamp64Micro({to:Int64})`;
-  const list = (filter: string, having: string) => `
-    WITH matching AS (
-      SELECT DISTINCT trace_id FROM spans WHERE ${range} AND ${filter}
-    )
-    SELECT lower(hex(trace_id)) AS id, min(i.start) AS started,
-      max(i.finish) AS finished, sum(i.spans), sum(i.errors) AS error_count,
-      argMinMerge(i.root), groupUniqArrayArray(i.services)
-    FROM trace_index AS i
-    WHERE app = 'bench' AND environment = 'test' AND trace_id IN matching
-    GROUP BY trace_id HAVING ${having}
-    ORDER BY started DESC, id DESC LIMIT 50`;
-  const search = `SELECT count() AS matches FROM spans WHERE ${range}
+  const search = (settings = "") => async () => Number((await client.query<{ matches: string }>(
+    `SELECT count() AS matches FROM spans WHERE ${range}
     AND has(arrayMap((k, v) -> concat(k, '=', v),
-      mapKeys(attributes), mapValues(attributes)), {item:String})`;
-  const chart = `SELECT service, minute, sum(requests),
+      mapKeys(attributes), mapValues(attributes)), {item:String})` + settings,
+    { from: start * 1000, to: end * 1000, item: "user.id=0" }))[0].matches);
+  const chart = (seconds: number) => async () => (await client.query(
+    `SELECT service, minute, sum(requests),
       sumIf(requests, outcome IN ('server_error', 'timeout')), sumForEachMerge(buckets)
     FROM service_minute WHERE app = 'bench' AND environment = 'test'
     AND minute >= fromUnixTimestamp64Micro({from:Int64})
-    AND minute < fromUnixTimestamp64Micro({to:Int64}) GROUP BY service, minute`;
-  const queries = [
-    ["latest50", list("1", "1"), 300],
-    ["failedService", list("service = 'service-0'", "error_count > 0"), 86400],
-    ["slowRoute", list("http_route = '/orders'", "finished >= started + INTERVAL 250 MILLISECOND"), 86400],
-    ["detail", `SELECT lower(hex(span_id)), lower(hex(parent_id)), name, status,
-       start, duration_us, resource, attributes, events, links FROM spans
-       WHERE ${range} AND trace_id = unhex({trace:String}) ORDER BY start, span_id
-       LIMIT 1 BY span_id LIMIT 2001`, 86400],
-    ["chart", chart, 86400],
-    ["health", chart, 120],
-    ["attributeIndex", search, 86400],
-    ["attributeScan", search, 86400],
-  ] as const;
-  const timings: Record<string, unknown> = {};
+    AND minute < fromUnixTimestamp64Micro({to:Int64}) GROUP BY service, minute`,
+    { from: (end - seconds * 1000) * 1000, to: end * 1000 })).length;
+  const queries: [string, () => Promise<number>][] = [
+    ["latest50", list({})],
+    ["service", list({ service: "service-0" })],
+    ["failedService", list({ service: "service-0", status: "error" })],
+    ["slowRoute", list({ rootName: "GET /orders", minDurationMs: 250 })],
+    ["attribute", list({ attributeKey: "user.id", attributeValue: "0" })],
+    ["detail", async () => (await traceDetail(store, scope, trace(0))).spans.length],
+    ["chart", chart(86400)],
+    ["health", chart(120)],
+    ["attributeIndex", search()],
+    ["attributeScan", search(" SETTINGS ignore_data_skipping_indices = 'attribute_items'")],
+  ];
+  const timings: Record<string, { rows: number }> = {};
   report.queryMs = timings;
-  let matches = "";
-  for (const [name, sql, seconds] of queries) {
-    const times = [];
-    const settings = name === "attributeScan"
-      ? " SETTINGS ignore_data_skipping_indices = 'attribute_items'" : "";
-    for (let i = 0; i < 11; i++) {
-      const began = performance.now();
-      const result = await client.query<{ matches?: string }>(sql + settings, {
-        ...parameters, from: parameters.to - seconds * 1_000_000,
-      });
-      if (i) times.push(performance.now() - began);
-      if (!sample.length && (name !== "health" || size >= 86_400))
-        assert(result.length > 0, "empty " + name);
-      if (name === "attributeIndex") matches = String(result[0].matches);
-      if (name === "attributeScan") assert.equal(String(result[0].matches), matches);
+  const failed: string[] = [];
+  for (const [name, run] of queries) {
+    const times: number[] = [];
+    let rows = 0;
+    try {
+      for (let i = 0; i < 11; i++) {
+        const began = performance.now();
+        rows = await run();
+        if (i) times.push(performance.now() - began);
+      }
+      timings[name] = { rows, ...percentiles(times) };
+      if (!rows && !sample.length && (name !== "health" || size >= 86_400)) failed.push("empty " + name);
+    } catch (error) {
+      failed.push(name + " " + (error instanceof ClickHouseError ? error.reason : error));
     }
-    timings[name] = percentiles(times);
   }
+  assert(!failed.length, failed.join(", "));
+  assert.equal(timings.attributeIndex.rows, timings.attributeScan.rows);
 }
 
 const admin = clickHouse("migrate");
 await admin.command("CREATE DATABASE {db:Identifier}", { db });
 try {
-  const client = clickHouse("migrate", { ...process.env, HM_CLICKHOUSE_DATABASE: db });
+  process.env.HM_CLICKHOUSE_DATABASE = db;
+  const client = clickHouse("migrate");
   const [check] = await client.query<{ name: string; zone: string; version: string }>(
     "SELECT currentDatabase() AS name, timezone() AS zone, version() AS version",
   );

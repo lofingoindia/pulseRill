@@ -37,7 +37,8 @@ npm run qualify:messaging
 npm run qualify:http-storage
 npm run qualify:retention
 npm run measure:storage
-npm run test:interop           # OpenTelemetry clients; needs Docker and python3
+bash scripts/with-test-clickhouse.sh npm run test:interop            # OpenTelemetry clients; needs Docker and python3
+bash scripts/with-test-clickhouse.sh npm run qualify:metric-history  # history copy and reads; needs Docker
 npm run measure:otlp
 npm run benchmark
 npm run qualify:soak           # 60 measured minutes

@@ -1,4 +1,6 @@
-# Replicas and shards
+# Replicas and shards (experimental)
+
+> **Experimental.** Nothing on this page has run on separate hosts at the named rates. Single steps were tried with all roles on one machine. Use one ClickHouse server in production, and see [the qualification record](qualification-record.md) for what was measured.
 
 Use one host per role instance. These Compose overlays assume a private encrypted, attachable Docker overlay network spanning Linux hosts. They publish only Caddy's ports 80 and 443 on gateway and control hosts. Do not publish any database or Keeper port. The same release image runs every PulseRill process. Test these starting sizes against your data before exposing traffic.
 
@@ -55,4 +57,4 @@ Use the stage 3 topology on control and all eight replica hosts, with three gate
 
 For the supplied Compose lab set `PULSERILL_QA_CH_DATABASE=pulserill` and `PULSERILL_QA_DEDICATED_LAB=1` on the disposable runner. All replicas must be reachable when bootstrapping the control plane.
 
-Use `chmod +x deploy/scale/lab-fault.sh` and set `PULSERILL_QA_FAULT_HOOK="$PWD/deploy/scale/lab-fault.sh"` for the cluster qualification runner. The hook switches gateway 2 to its second replica, stops gateway 3 and replica 1, recovers both, expands the writers to four shards and checks replication. If the run stops early, restore each lab host with its original profile before retrying. This gate and all cluster SQL require real infrastructure and have not yet been run.
+Use `chmod +x deploy/scale/lab-fault.sh` and set `PULSERILL_QA_FAULT_HOOK="$PWD/deploy/scale/lab-fault.sh"` for the cluster qualification runner. The hook switches gateway 2 to its second replica, stops gateway 3 and replica 1, recovers both, expands the writers to four shards and checks replication. If the run stops early, restore each lab host with its original profile before retrying. This gate requires real infrastructure and has not been run.

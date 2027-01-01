@@ -1,8 +1,8 @@
 # Upgrade and recovery
 
-ClickHouse holds all new traces and a copy of SDK metric and event history. SQLite retains the control plane and non-trace data. The data directory also holds the Console's private keys (`.console-private/`). Before the first upgrade, obtain the new installer and its [deployment files](../deploy/README.md). Keep existing Compose customizations. The installer adds a separate override. Old traces remain in the SQLite backup and are never imported. A rollback to the previous release cannot display new traces.
+ClickHouse holds traces, metrics and events. SQLite holds the control data and what is on its way to ClickHouse ([which database holds what](storage-retention.md#which-database-holds-what)). The data directory also holds the Console's private keys (`.console-private/`). Before the first upgrade, obtain the new installer and its [deployment files](../deploy/README.md). Keep existing Compose customizations. The installer adds a separate override. Old traces remain in the SQLite backup and are never imported. A rollback to the previous release cannot display new traces.
 
-Pause all senders and external gateways for coordinated backups. The offline operator covers only SQLite and Console keys. Use the [ClickHouse backup and restore procedure](../deploy/README.md) to include telemetry. Restore onto fresh storage before accepting writes. A restored older SQLite sequence can conflict with newer SDK history on a reused ClickHouse volume.
+The offline operator covers only SQLite and the Console keys. `./pulserill.sh backup --clickhouse` [includes the telemetry](../deploy/README.md#backups). Restoring an older SQLite backup beside newer ClickHouse data is safe: see [the copy on the first start](clickhouse.md#the-copy-on-the-first-start) for what the current hour can lack.
 
 SQLite schema migrations run on start, commit in transactional steps and are forward-only, and an older release refuses a database migrated by a newer one (`Database schema is newer than this collector`) without changing it. So every upgrade is made recoverable by a backup taken first, and rollback means restoring that backup with the old release into a new data directory, never editing the schema.
 
@@ -25,7 +25,7 @@ Historical trace schemas are kept for one rollback release without backfill. Che
 
 ## The copy made before an upgrade
 
-A start that finds a database with an older schema first copies it to `pre-migration/schema-<old>-to-<new>.sqlite` in the data directory and checks the copy. If the database is damaged, or the disk has no room for the copy (the size of the database, keeping `HM_DISK_HEADROOM_MB` free), the start is refused and the database is not changed. The copy is a safety net for an upgrade without a backup; it is on the same disk, so it does not replace one. Only the copy of the last upgrade is kept (an older one is deleted once the new one is complete, or, without room for both, once the database has passed its check), it is deleted after seven days, and it does not count towards the soft and hard storage budgets. An upgrade that was interrupted keeps the copy of the original database. `HM_PRE_MIGRATION_SNAPSHOT=0` switches it off.
+A start that finds a database with an older schema first copies it to `pre-migration/schema-<old>-to-<new>.sqlite` in the data directory and checks the copy. If the database is damaged, or the disk has no room for the copy (the size of the database, keeping `HM_DISK_HEADROOM_MB` free), the start is refused and the database is not changed. The copy is a safety net for an upgrade without a backup; it is on the same disk, so it does not replace one. Only the copy of the last upgrade is kept (an older one is deleted once the new one is complete, or, without room for both, once the database has passed its check), it is deleted after seven days, but not before ClickHouse verifiably has the metric and event history, and it does not count towards the soft and hard storage budgets. An upgrade that was interrupted keeps the copy of the original database. `HM_PRE_MIGRATION_SNAPSHOT=0` switches it off.
 
 To go back to the old release with it, stop PulseRill and, as the service account in the data directory, move the upgraded database out and the copy into its place. With Docker Compose, use `./pulserill.sh rollback` after an `update` instead.
 
@@ -45,7 +45,7 @@ Two kinds of start-up work can take minutes on a database of several GB, more wi
 - **A schema migration**, on the first start of a release with a new schema, with the copy made before it. Measured on a 5.8 GB database with 16 million spans (4 cores, local SSD), schema 13 took 15 s with a warm cache and 31 s with a cold one.
 - **A full integrity check** (`PRAGMA quick_check`), only when the previous run did not stop cleanly (a crash, `kill -9`, power loss). A graceful stop (SIGTERM, `docker compose stop`, a normal reboot) records a clean shutdown, and the next start skips the check. The same 7 GB database took 76 s to check with a cold cache. The check runs before the collector accepts any data: after an unclean stop, a damaged database is refused unchanged, as before. After a clean stop the check is skipped, so damage that happened while the collector was stopped (a disk fault, a copied-in file) is found only by `node dist/src/operator.js check` or a backup verify. Run it at any other time with `node dist/src/operator.js check` while the collector is stopped; it only reads, and never migrates an older database.
 
-Allow time for the SQLite checks, ClickHouse schema setup on every replica and the initial copy of SDK metrics and events. Set `HM_STORAGE_STARTUP_TIMEOUT_S` (default 3600 seconds) or `PULSERILL_STORAGE_STARTUP_TIMEOUT_S` in Compose to cover startup. Check `/readyz` and private logs before directing traffic to the new release. After a failure, SQLite rolls back the active transaction. A restart can resume copying SDK history. There is no trace backfill.
+Allow time for the SQLite checks, the ClickHouse schema setup and the [copy of metrics and events](clickhouse.md#the-copy-on-the-first-start) (about seven minutes for ten million rows). Set `HM_STORAGE_STARTUP_TIMEOUT_S` (default 3600 seconds) or `PULSERILL_STORAGE_STARTUP_TIMEOUT_S` in Compose to cover startup. Check `/readyz` and private logs before directing traffic to the new release. After a failure, SQLite rolls back the active transaction. A restart resumes the copy where it stopped. Traces are not copied.
 
 ## Docker Compose installations
 
@@ -53,12 +53,12 @@ Use `deploy/pulserill.sh` (details in [deploy/README.md](../deploy/README.md)):
 
 | Task | Command |
 | --- | --- |
-| Back up | `./pulserill.sh backup` |
+| Back up, without or with traces, metrics and events | `./pulserill.sh backup [--clickhouse]` |
 | Upgrade | `./pulserill.sh update pulserill:<new version>` |
 | Undo the last upgrade (also an interrupted one) | `./pulserill.sh rollback` |
-| Restore any backup | `./pulserill.sh restore backups/pulserill-backup-<time> [IMAGE]` |
+| Restore any backup | `./pulserill.sh restore backups/pulserill-backup-<time> [IMAGE] [--clickhouse]` |
 
-`update` stops PulseRill, takes the backup with the release being replaced, checks that the new release can read it, switches the image and waits for health. While the new release reports a migration in progress (`/readyz` `starting`), `update` keeps waiting and logs every 30 s that it is still starting, up to `PULSERILL_STORAGE_STARTUP_TIMEOUT_S` plus a minute. If the new release fails, exits or restarts, or reports anything but `starting` before it is ready, it restores the backup with the old release automatically. Restores always go into a new volume; the previous volume is kept until you remove it. Always upgrade through `update`: changing `PULSERILL_IMAGE` by hand skips the pre-upgrade backup.
+`update` stops PulseRill, takes the backup with the release being replaced, checks that the new release can read it, switches the image and waits for health. While the new release reports a migration in progress (`/readyz` `starting`), `update` keeps waiting and logs every 30 s that it is still starting, up to `PULSERILL_STORAGE_STARTUP_TIMEOUT_S` plus a minute. If the new release fails, exits or restarts, or reports anything but `starting` before it is ready, it prints the last log lines and restores the backup with the old release automatically. Restores always go into a new volume; the previous volume is kept until you remove it. Always upgrade through `update`: changing `PULSERILL_IMAGE` by hand skips the pre-upgrade backup.
 
 ## Offline operator commands
 

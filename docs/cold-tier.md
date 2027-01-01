@@ -1,4 +1,6 @@
-# Older spans on S3
+# Older spans on S3 (experimental)
+
+> **Experimental.** This has not been run against a real S3 bucket.
 
 PulseRill can move whole span parts to S3 after a configurable number of days. The trace index, request aggregates, SDK metrics and events stay on local disks. Expiration still uses each span's retention class. Start with a threshold of three days and seven-day retention. Moves are asynchronous and depend on the newest row in a part. Retain space for merges, local metadata and recent data. The [disk guard](clickhouse.md#retention-and-capacity) can still drop old partitions under severe pressure.
 
@@ -28,4 +30,4 @@ npm run build
 PULSERILL_QA_DISPOSABLE=1 HM_CLICKHOUSE_URL=https://qa-db.internal:8443 HM_CLICKHOUSE_DATABASE=qa_cold bash scripts/run-qualification.sh qualify-clickhouse-cold.mjs 1800 clickhouse-cold
 ```
 
-The gate writes two ages before the upgrade, waits for one cold and one local part, then disables future moves and verifies both spans remain readable. It leaves the database for inspection. This SQL and the ClickHouse/S3 gate are unexecuted. See [MergeTree storage policies](https://clickhouse.com/docs/engines/table-engines/mergetree-family/mergetree) and [TTL changes](https://clickhouse.com/docs/sql-reference/statements/alter/ttl).
+The gate writes two ages before the upgrade, waits for one cold and one local part, then disables future moves and verifies both spans remain readable. It leaves the database for inspection. This gate has not been run. See [MergeTree storage policies](https://clickhouse.com/docs/engines/table-engines/mergetree-family/mergetree) and [TTL changes](https://clickhouse.com/docs/sql-reference/statements/alter/ttl).

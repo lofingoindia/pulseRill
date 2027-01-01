@@ -1,6 +1,6 @@
 # Self-hosting PulseRill with Docker Compose
 
-PulseRill runs the collector and Console behind Caddy. A private ClickHouse 26.8 service stores telemetry. Only Caddy publishes ports. SQLite holds accounts, credentials, incidents and settings on a separate local volume.
+PulseRill runs the collector and Console behind Caddy. A private ClickHouse 26.8 service stores traces, metrics and events. Only Caddy publishes ports. SQLite holds accounts, credentials, incidents and settings on a separate local volume. **One server is the supported setup.** Shards, replicas and the S3 cold tier under `scale/` and `clickhouse-cold.yaml` are experimental.
 
 ## Requirements
 
@@ -62,18 +62,11 @@ It prints `Test alert accepted by hooks.slack.com.` or why not: an `HTTP 4xx` ot
 
 ## Storage sizing
 
-The SQLite storage budget covers the control database and local metric projections. ClickHouse needs its own capacity.
+ClickHouse holds traces, metrics and events; SQLite holds the accounts, settings and incidents ([which database holds what](../docs/storage-retention.md#which-database-holds-what)). The SQLite budget (`PULSERILL_STORAGE_SOFT_MB` and `PULSERILL_STORAGE_HARD_MB`) covers the control data, the metric rows of the last hours and the packets that wait during a ClickHouse outage, which may take a quarter of the soft budget. The defaults suit most installations. ClickHouse needs disk space of its own.
 
-Metrics: each continuously reporting series (one metric × one label combination × one instance) keeps one row per minute, five minutes and hour for its retention, about 1 KB per row:
+Metrics: each continuously reporting series (one metric × one label combination × one instance) writes 1,752 rows a day. They take a few bytes each in ClickHouse, so traces decide the size of the disk.
 
-```
-bytes per series ≈ 1000 × (minuteDays × 1440 + fiveMinuteDays × 288 + hourlyDays × 24)
-default policy 7/30/30 days ≈ 19 MB per series
-```
-
-Each application gets an equal metric share: `PULSERILL_STORAGE_SOFT_MB × 0.7 / PULSERILL_MAX_APPS`. The defaults (4 GiB soft, 5 apps) give each app about 573 MiB, roughly 30 series at the default retention.
-
-For traces, start with 100 bytes per span times the daily volume times the retention plus one day. Leave substantial free space for merges. Provision about 1.5 TB for a billion spans per day with seven days of retention. This estimate needs verification against your traffic. The disk guard warns at 25% free and can discard the oldest day at 15%. It never discards today. If space is still critical, gateways return 503.
+For traces, start with 100 bytes per span times the daily volume times the retention plus one day. Leave substantial free space for merges. Measure with your own traffic: 100 million spans a day need about 80 GB for seven days. What was tested, on which hardware, is in [the qualification record](../docs/qualification-record.md). The disk guard warns at 25% free and can discard the oldest day at 15%. It never discards today. If space is still critical, gateways return 503.
 
 The default for new spans is seven days. Choose 1, 2, 3, 7, 14, 30, 60 or 90 days, within `PULSERILL_MAX_RETENTION_DAYS`. Changes affect new data. Failed and successful traces expire together.
 
@@ -83,12 +76,12 @@ The default for new spans is seven days. Choose 1, 2, 3, 7, 14, 30, 60 or 90 day
 | --- | --- |
 | `./pulserill.sh install [DOMAIN]` | First install (see above); on an installed system it only starts PulseRill |
 | `./pulserill.sh status` | Configured image and its version, data volume, container state, running version, readiness |
-| `./pulserill.sh backup` | Stops PulseRill, copies the database and keys, starts it again, then verifies the copy and names it `backups/pulserill-backup-<time>/`. See [Backups](#backups) |
-| `./pulserill.sh update IMAGE` | Backs up with the current release, checks the new release can read the backup, switches `.env` to `IMAGE`, waits for health. PulseRill is down from the backup until the new release is healthy. If the new release does not become healthy it restores the backup with the old release into a new volume automatically |
+| `./pulserill.sh backup [--clickhouse]` | Stops PulseRill, copies the database and keys, starts it again, then verifies the copy and names it `backups/pulserill-backup-<time>/`. `--clickhouse` also backs up traces, metrics and events. See [Backups](#backups) |
+| `./pulserill.sh update IMAGE` | Backs up with the current release, checks the new release can read the backup, switches `.env` to `IMAGE`, waits for health. PulseRill is down from the backup until the new release is healthy. If the new release does not become healthy it prints the last log lines and restores the backup with the old release into a new volume automatically |
 | `./pulserill.sh rollback` | Undoes the last update, also an interrupted one: restores its pre-update backup with the previous image into a new volume |
-| `./pulserill.sh restore BACKUP [IMAGE] [--clickhouse]` | Verifies the backup, then restores it into a **new** volume and runs it. The previous volume is kept |
+| `./pulserill.sh restore BACKUP [IMAGE] [--clickhouse]` | Verifies the backup, then restores it into a **new** volume and runs it. With `--clickhouse` also traces, metrics and events, into a new ClickHouse volume. The previous volumes are kept |
 
-Settings come from `.env` only: `./pulserill.sh` ignores `PULSERILL_*` and Compose variables such as `COMPOSE_FILE` exported in the shell and says so. Plain `docker compose` commands prefer them over `.env`, so do not keep any exported. Add custom overrides to the colon-separated `COMPOSE_FILE` list before the ClickHouse override. An existing implicit override is included on upgrade.
+Settings come from `.env` only: `./pulserill.sh` ignores `PULSERILL_*` and Compose variables such as `COMPOSE_FILE` exported in the shell and says so. Plain `docker compose` commands prefer them over `.env`, so do not keep any exported. Add your own override files at the end of the colon-separated `COMPOSE_FILE` list, after `clickhouse.yaml`: the last file wins. An existing implicit override is included on upgrade.
 
 Only one of the changing commands (all but `status`) runs at a time; a second one, for example a cron backup during an update, is refused.
 
@@ -96,25 +89,37 @@ Only one of the changing commands (all but `status`) runs at a time; a second on
 
 ### Backups
 
+`./pulserill.sh backup` saves the accounts, settings, credentials and incidents. **Traces, metrics and events are only in the backup with `--clickhouse`** (or with [S3](#optional-clickhouse-backup-to-s3)), because they can be far larger.
+
 PulseRill is stopped only while the files are copied, which takes longer the larger the database and the slower the disk: with a 1.4 GB database on a fast local disk it did not answer for about 5 seconds. Verifying the copy (a full SQLite integrity check and the checksums) takes several times as long, minutes for a database of several GB, and runs beside PulseRill, using CPU and disk. `update` keeps PulseRill stopped for the verification too, because it needs a verified backup of the exact state it replaces.
 
 A backup is a directory with the SQLite database (a consistent copy, including committed WAL), the Console's private keys (`.console-private/`; without them the Owner's MFA and the Console credentials are unusable) and `manifest.json` with the release version, schema versions and SHA-256 checksums. Only a verified backup has the name `pulserill-backup-<time>`. Until then the copy is called `unverified-pulserill-backup-<time>` and has no manifest, so `restore` refuses it. If `backup` fails while verifying, it says so and exits 1, PulseRill keeps running and the copy keeps that name; damage found in the copy is probably in the live database too, so keep your earlier backups. Interrupting the verification does not stop its container, which still finishes the backup. Any other `unverified-` directory is left from a failed or interrupted backup. Each is as large as a backup and none is removed automatically, so delete them, above all when a scheduled backup keeps failing.
 
+`--clickhouse` then writes `clickhouse-backups/pulserill-backup-<time>.tar`, with the same name as the SQLite backup, while PulseRill runs. It is a full copy of the ClickHouse data and about as large, so it is refused unless a quarter of the disk stays free after it: below that PulseRill warns, and below 15% it removes the oldest day of traces. Nothing deletes old archives. To keep them on another disk, make `clickhouse-backups` a mount of that disk before installing. The archive is written a little after the SQLite copy, so it can hold telemetry that arrived in between.
+
 If `backup` fails or is interrupted (Ctrl-C, a lost SSH session) while PulseRill is stopped, it starts PulseRill again, and prints an error if Docker cannot. When the script itself is killed with `kill -9` or the host goes down in those seconds, PulseRill stays stopped without one; `docker compose up -d` starts it.
 
-**Backups contain secrets.** Backups belong to uid 1000 (the container user) and are readable only by it and root; the group of the `deploy/` directory may list `backups/` but not read inside a backup. Copy each backup off the host encrypted, for example as root `sudo tar -C backups -czf - pulserill-backup-<time> | age -r <recipient> > backup.tar.gz.age`.
+**Backups contain secrets.** Backups belong to uid 1000 (the container user) and are readable only by it and root; the group of the `deploy/` directory may list `backups/` but not read inside a backup. Archives in `clickhouse-backups/` hold what your applications send as attributes. Copy each backup off the host encrypted, for example as root `sudo tar -C backups -czf - pulserill-backup-<time> | age -r <recipient> > backup.tar.gz.age`.
 
 Schedule backups with cron, for example daily at 03:17: `17 3 * * * cd /path/to/pulseRill/deploy && ./pulserill.sh backup >> backup.log 2>&1`.
 
 ### Optional ClickHouse backup to S3
 
-Give the ClickHouse server an IAM role limited to a private, encrypted S3 prefix and allow server-side S3 authentication for its migration account. In `.env` set `PULSERILL_CLICKHOUSE_BACKUP_S3=https://my-bucket.s3.us-east-1.amazonaws.com/pulserill`. Never include a signed URL, key or token. Leave `PULSERILL_CLICKHOUSE_BACKUP_BASE` unset for the first full backup. Run `./pulserill.sh backup` and keep the verified SQLite directory. For incremental backups set the base to a successful directory name such as `pulserill-backup-20261228T031700Z`. Keep all referenced bases. An S3 failure exits nonzero and leaves the SQLite copy available.
+This replaces the local archive: with an S3 prefix set, every `backup` and `update` also writes ClickHouse there. It has been tested against an S3 emulator, not against AWS. Give the ClickHouse server an IAM role limited to a private, encrypted S3 prefix and allow server-side S3 authentication for its migration account. In `.env` set `PULSERILL_CLICKHOUSE_BACKUP_S3=https://my-bucket.s3.us-east-1.amazonaws.com/pulserill`. Never include a signed URL, key or token. Leave `PULSERILL_CLICKHOUSE_BACKUP_BASE` unset for the first full backup. Run `./pulserill.sh backup` and keep the verified SQLite directory. For incremental backups set the base to a successful directory name such as `pulserill-backup-20261228T031700Z`. Keep all referenced bases. An S3 failure exits nonzero and leaves the SQLite copy available.
 
-Run `./pulserill.sh restore backups/pulserill-backup-20261228T031700Z --clickhouse` to restore both backups. This selects a fresh local ClickHouse volume. Managed installations require a fresh, empty database with the original name. Without this flag the existing ClickHouse data remains in place. Never send new SDK packets after restoring older SQLite state against newer ClickHouse history. The newer versions can shadow restored metrics and events. For SQLite-only recovery, stop all senders and PulseRill first. Select a new unused `PULSERILL_CLICKHOUSE_VOLUME` in `.env` (or a fresh managed database) before restore. Startup repopulates SDK history from SQLite. Traces remain on the old volume and are absent on the fresh target. Follow the same procedure before a second upgrade after rolling back to a pre-ClickHouse version. SQLite and ClickHouse snapshots are separate points in time. Pause senders and external gateways for a coordinated cut. This procedure targets one ClickHouse node. For a sharded deployment take coordinated snapshots of every shard using the cluster operator.
+### Restoring
+
+`./pulserill.sh restore backups/pulserill-backup-<time> --clickhouse` restores both parts into new volumes, from `clickhouse-backups/` or else from S3. A managed ClickHouse needs a fresh, empty database with the original name instead.
+
+Without `--clickhouse`, accounts, settings and incidents go back to the backup and ClickHouse keeps everything it has, also what is newer than the backup. Metric rows that were being filled when the backup was made (its current hour) can then lack what arrived between the backup and the restore.
+
+For a sharded deployment take coordinated snapshots of every shard with the cluster operator.
 
 ### Updating
 
-Use the updated `pulserill.sh`, `clickhouse*.yaml`, `clickhouse*.xml` and `clickhouse-backup.mjs` together. Keep your existing `compose.yaml`, `Caddyfile` and `.env`. The updater verifies the SQLite backup, preserves the previous configuration in `.env.rollback`, then adds a Compose override and switches images. The older installer cannot add ClickHouse and will roll back. Old SQLite traces remain in the backup and legacy tables for one release. They are never copied into ClickHouse. After rollback the old release cannot see new traces.
+Use the updated `pulserill.sh`, `clickhouse*.yaml`, `clickhouse*.xml` and `clickhouse-backup.mjs` together. Keep your existing `compose.yaml`, `Caddyfile` and `.env`. The updater verifies the SQLite backup, preserves the previous configuration in `.env.rollback`, then adds a Compose override and switches images. The older installer cannot add ClickHouse and will roll back.
+
+The first start copies the metric and event history into ClickHouse and verifies it ([how long that takes](../docs/clickhouse.md#the-copy-on-the-first-start)). **Traces are not copied**: the trace list starts empty, and the old traces stay in the pre-update backup. After a rollback the old release has everything from before the update and nothing from after it. Updating again later is safe.
 
 ```sh
 # in deploy/
@@ -136,8 +141,8 @@ On a new host, without running `install`:
 
 1. Get this directory (same release or newer) and copy the old host's `deploy/.env` into it (mode 600).
 2. Make the image available: `docker load` an image archive, or run `../scripts/build-image.sh` in the checkout's `deploy/`. `restore` also pulls a registry image or builds this checkout's own release if it is missing.
-3. Copy the backup directory into `deploy/backups/` (ownership does not matter; `restore` hands it to the container user).
-4. Run `./pulserill.sh restore backups/pulserill-backup-<time> pulserill:<version>`, naming the image you made available (it may be newer than the one in the copied `.env`).
+3. Copy the backup directory into `deploy/backups/`, and its archive into `deploy/clickhouse-backups/` (ownership does not matter; `restore` hands them to the container users).
+4. Run `./pulserill.sh restore backups/pulserill-backup-<time> pulserill:<version>`, naming the image you made available (it may be newer than the one in the copied `.env`). Add `--clickhouse` at the end to restore traces, metrics and events too.
 
 The Owner signs in with the same password and MFA; no new Owner is created.
 
@@ -177,8 +182,10 @@ The same command replaces lost Console keys when no backup has them; it says wha
 | Start refused: no disk space for the copy before a schema upgrade | Happens after changing `PULSERILL_IMAGE` by hand. Free the space it names, or set the old image again, start, and use `./pulserill.sh update`. If you have a verified backup, you can instead put `HM_PRE_MIGRATION_SNAPSHOT=0` in `.env` for this start; remove the line afterwards |
 | `EACCES`/`EPERM` on `/data` | A bind mount instead of the named volume, not owned by uid 1000. `chown 1000:1000 <dir>` and `chmod 700 <dir>` |
 | Caddy never gets a certificate | DNS does not point at the host, or ports 80/443 are blocked. `docker compose logs caddy` |
-| Metrics stop for one app | Not its storage share: a full share removes the app's oldest history and still takes new data. Set the SDK's `onError` to see why its packets fail: the collector cannot be reached, or it refuses them (a wrong or revoked token, a disabled service, a quota; see [error codes](../docs/error-codes.md)) |
-| One app keeps less history than configured | Its storage share is full (Console capacity view). Raise `PULSERILL_STORAGE_SOFT_MB` (at most 70% of `PULSERILL_STORAGE_HARD_MB` counts), or send fewer metric series |
+| Metrics stop for one app | Set the SDK's `onError` to see why its packets fail: the collector cannot be reached, or it refuses them (a wrong or revoked token, a disabled service, a quota; see [error codes](../docs/error-codes.md)) |
+| `/readyz` answers 503 `unavailable`, and the log says `clickhouse_unavailable` | The `reason` in the log line says why: a network error, or `code_516` (wrong password), `code_497` (missing grant), `code_241` (not enough memory). `docker compose logs clickhouse` has the server's side. The Console, health and alerts go on, and metric and event packets wait in SQLite |
+| `docker compose up -d` says `dependency failed to start` | ClickHouse is not healthy; see `docker compose logs clickhouse`. To have the Console and alerts meanwhile: `docker compose up -d --no-deps pulserill caddy` |
+| Charts are older than the last minutes | Packets are waiting for ClickHouse: see "Waiting for ClickHouse" in the Console's storage settings |
 | Slow ingestion or `storage_not_started` 503s | Disk flushes are too slow. Measure (should be p99 ≤ 30 ms): `docker compose run --rm --no-deps pulserill node -e "const fs=require('fs'),f='/data/.flush-probe';const d=fs.openSync(f,'w');const t=[];for(let i=0;i<200;i++){fs.writeSync(d,Buffer.alloc(4096));const a=performance.now();fs.fsyncSync(d);t.push(performance.now()-a)}fs.closeSync(d);fs.unlinkSync(f);t.sort((a,b)=>a-b);console.log('flush p50',t[100].toFixed(1),'ms p99',t[197].toFixed(1),'ms')"` |
 | Login always fails with 429 | Ten failed attempts lock the account or client IP for 15 minutes; wait, or use `recover` |
 

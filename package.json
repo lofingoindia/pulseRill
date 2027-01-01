@@ -26,6 +26,7 @@
     "qualify:clickhouse-scale": "bash scripts/run-qualification.sh qualify-clickhouse-scale.mjs 115200 clickhouse-scale",
     "qualify:clickhouse-upgrade": "bash scripts/run-qualification.sh qualify-clickhouse-upgrade.mjs 3600 clickhouse-upgrade",
     "qualify:clickhouse": "bash scripts/run-qualification.sh qualify-clickhouse.mjs 1800 clickhouse",
+    "qualify:metric-history": "bash scripts/run-qualification.sh qualify-metric-history.mjs 1200 metric-history",
     "qualify:retention": "bash scripts/run-qualification.sh qualify-retention.ts 1200 retention",
     "qualify:http-storage": "bash scripts/run-qualification.sh qualify-http-storage.mjs 1200 http-storage",
     "qualify:native-databases": "bash scripts/run-qualification.sh qualify-native-databases.mjs 1200 native-databases",

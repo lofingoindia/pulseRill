@@ -81,7 +81,7 @@ node --require @opentelemetry/auto-instrumentations-node/register app.js
 | `OTEL_SERVICE_NAME`                                             | the registered service (required with a services credential)                                              |
 | `OTEL_RESOURCE_ATTRIBUTES`                                      | `service.namespace=<app>,deployment.environment.name=<environment>,service.instance.id=<unique instance>` |
 
-Use a `BatchSpanProcessor` (the default of the Node and Python SDK setups): a `SimpleSpanProcessor` sends one request per span and soon meets `HM_REQUESTS_PER_MINUTE` (120 per credential by default). The default batch of 512 spans is about 170 KB of protobuf.
+Use a `BatchSpanProcessor` (the default of the Node and Python SDK setups): a `SimpleSpanProcessor` sends one request per span and soon meets `HM_TRACE_REQUESTS_PER_MINUTE` (6,000 per credential by default). The default batch of 512 spans is about 170 KB of protobuf.
 
 The body may be at most `HM_MAX_OTLP_DECODED_BYTES` (default and maximum 4 MiB, the proxy's limit) as sent and after gzip decompression; inflation stops at the limit. An 8192-span batch of ordinary HTTP spans is 1.4–2.7 MB of protobuf, so it fits; the same batch in OTLP JSON is about three times larger and does not.
 

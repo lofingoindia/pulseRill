@@ -10,9 +10,12 @@ Contains SDK version 1.1.1.
 
 ### Added
 
-- Filter spans by attribute and explore cross-service calls in the Console. Optional S3 storage and Collector tail sampling guides are available.
-- Run separate HTTPS ingest gateways with replicated shards and Keeper. SDK metrics and events now have ClickHouse history, with SQLite admission and local health preserved. Schema 20 records pending history writes.
-- ClickHouse 26.8 is required for traces. Use the new installer and allow at least 4 GB RAM. Old SQLite traces stay in the rollback copy and are not imported; the live database deletes them with age. The default is seven days.
+- **ClickHouse 26.8 is required** and holds traces, metrics and events. SQLite keeps accounts, settings, incidents and what is on its way to ClickHouse ([which database holds what](docs/storage-retention.md#which-database-holds-what)). Use the new installer and allow at least 4 GB RAM. The first start copies the metric and event history and verifies it before SQLite drops anything. Traces are not copied; they stay in the pre-update backup.
+- Filter spans by attribute and explore cross-service calls in the Console. A Collector tail sampling guide is available.
+- `./pulserill.sh backup --clickhouse` and `restore --clickhouse` include traces, metrics and events, on the local disk or in S3.
+- A limit on trace requests per credential, `HM_TRACE_REQUESTS_PER_MINUTE` (6,000).
+- `GET /v1/capacity` and the Console say how many accepted packets wait for ClickHouse, in `delivery`.
+- Experimental: separate HTTPS ingest gateways with replicated shards and Keeper, and older spans on S3.
 - SDK 1.1.1 preserves trace packets on timeout. Lists and details check completeness on read. Trace admission uses a per-app span rate.
 
 - Two guides, [Node.js monitoring](docs/nodejs-monitoring.md) and an [OpenTelemetry tracing walkthrough](docs/opentelemetry-tracing.md), and an [index of all documentation](docs/README.md).
@@ -36,6 +39,8 @@ Contains SDK version 1.1.1.
 
 ### Changed
 
+- Metrics and events are kept for the configured days whatever their size. An app's storage share no longer shortens its history, and `409 metric_retention_capacity` is gone.
+- `./pulserill.sh` prints the last log lines when PulseRill does not become healthy, and the log says why ClickHouse is unavailable.
 - Large request bodies share 16 MiB while they arrive, not counting the first 64 KiB of each. Past it the oldest unfinished body is refused with `503 storage_capacity` and `Retry-After: 1`, and can be sent again unchanged. Before, uploads that never finished could hold several hundred MiB. See [error codes](docs/error-codes.md).
 - A request must arrive whole, headers and body, within 10 seconds, and this is now checked every 2 seconds. Late requests get 408; before, a slow one could keep its connection for up to 90 seconds.
 - `HEAD` on `/v1/stream` and `/console/stream` answers 404. It opened a stream that nobody read.

@@ -1,6 +1,6 @@
 # PulseRill: self-hosted observability for Node.js and OpenTelemetry traces
 
-PulseRill is an open-source monitoring server for metrics, events and distributed traces. Its Console shows health, incidents and alerts. The installer starts PulseRill, ClickHouse and Caddy. SQLite holds control state. Read the [storage and sizing guide](docs/clickhouse.md) before upgrading.
+PulseRill is an open-source monitoring server for metrics, events and distributed traces. Its Console shows health, incidents and alerts. The installer starts PulseRill, ClickHouse and Caddy on one server. ClickHouse holds traces, metrics and events, and SQLite the accounts, settings and incidents. Read the [storage and sizing guide](docs/clickhouse.md) before upgrading.
 
 [Quick start](#quick-start) · [Node.js monitoring](docs/nodejs-monitoring.md) · [OpenTelemetry tracing](docs/opentelemetry-tracing.md) · [Self-hosting](deploy/README.md) · [All documentation](docs/README.md)
 
@@ -13,7 +13,7 @@ PulseRill is an open-source monitoring server for metrics, events and distribute
 | Logs | **Not supported.** There is no log ingestion |
 | OpenTelemetry metrics and logs, OTLP over gRPC | **Not supported.** Only `POST /v1/traces` is served |
 
-PulseRill tracks service health and incidents, sends alerts to Slack, Discord or an HTTPS receiver and checks databases and queues. Run the control plane and gateway together or [deploy separate ingest gateways and ClickHouse shards](docs/scale-out.md). One control plane owns Console sessions, MFA, configuration and alerts.
+PulseRill tracks service health and incidents, sends alerts to Slack, Discord or an HTTPS receiver and checks databases and queues. One server is the supported setup; [the qualification record](docs/qualification-record.md) says what it was tested with. [Separate ingest gateways and ClickHouse shards](docs/scale-out.md) and [older spans on S3](docs/cold-tier.md) are experimental.
 
 ## Use cases
 
@@ -24,8 +24,6 @@ PulseRill tracks service health and incidents, sends alerts to Slack, Discord or
 | Store and search OpenTelemetry traces from Node.js, Python, Java or Go, with no PulseRill code in the app | [OpenTelemetry tracing](docs/opentelemetry-tracing.md) |
 | Follow one request across services and queues | [Distributed tracing](docs/distributed-tracing.md) |
 | Hear in Slack or Discord that a service is failing or, if it sends heartbeats, has gone silent | [Health, incidents and alerts](docs/incident-runbook.md) |
-
-Gateway and database replicas can keep trace ingestion available during a host failure. The Console and alert evaluator require the control host or a restored backup.
 
 ## Quick start
 

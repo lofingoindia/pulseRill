@@ -1,6 +1,6 @@
 # ClickHouse qualification
 
-All commands on this page require a separate disposable Linux lab. No run is certified by this document. Every SQL statement and variant beyond the original single-node reference SQL remains unexecuted until verified against the target release. This includes the extended schema, the materialized views with additional settings, cluster queries, all recovery and TTL commands, history queries and S3 operations.
+All commands on this page require a separate disposable Linux lab. This page says how to run the checks. [The qualification record](qualification-record.md) says which of them ran, on which commit and hardware, and with what result. What is not in that record has not been run.
 
 Use the repository's locked dependencies, Node 24 and ClickHouse 26.8 on UTC hosts. Build from the candidate commit with `npm run build:sdk && npm run build`. Run one job at a time. Each npm qualification job uses `scripts/run-qualification.sh` and saves a JSON report under `.local/qualification/`. Use a separate evidence directory for each run. Check exit status, completed flags, counts, timings and orphan count.
 
@@ -23,6 +23,8 @@ PULSERILL_QA_DISPOSABLE=1 HM_CLICKHOUSE_DATABASE=qa_retention npm run qualify:cl
 PULSERILL_QA_DISPOSABLE=1 HM_CLICKHOUSE_DATABASE=qa_services npm run qualify:clickhouse-services
 PULSERILL_QA_DISPOSABLE=1 HM_CLICKHOUSE_DATABASE=qa_cold npm run qualify:clickhouse-cold
 ```
+
+`bash scripts/with-test-clickhouse.sh npm run qualify:metric-history` holds the metric and event history to SQLite as the reference: it copies a generated database, loses and alters rows on purpose, and compares thousands of random reads. It starts its own ClickHouse.
 
 ## Upgrade and restore
 

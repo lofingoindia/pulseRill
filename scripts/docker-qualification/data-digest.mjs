@@ -7,7 +7,7 @@
 // those of both databases; SQLite has the newer version of a metric row.
 // Runs inside the PulseRill image with the collector stopped; opens read-only.
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 const Database = createRequire(import.meta.url)("/app/node_modules/better-sqlite3");
 
@@ -34,13 +34,25 @@ const history = {
   rollups: { table: "metric_rollups", keys: ["app", "environment", "service", "instance", "metric", "labels", "resolution", "bucket"], columns: ["value", "count", "sum", "buckets", "measured", "received"] },
   events: { table: "events", keys: ["app", "environment", "service", "id"], columns: ["code", "severity", "duration", "measured", "received"] },
 };
-const clickhouse = process.env.HM_CLICKHOUSE_URL ? (await import("/app/dist/src/clickhouse.js")).clickHouse("read") : undefined;
+// Releases before 2.0.0 keep everything in SQLite.
+const client = "/app/dist/src/clickhouse.js";
+const clickhouse = existsSync(client) ? (await import(client)).clickHouse("read") : undefined;
+const all = { max_result_rows: 0, max_result_bytes: 0 };
+const problems = [];
 async function historyRows(name) {
-  const { table, keys, columns } = history[name], all = [...keys, ...columns], rows = new Map();
-  const add = (row) => rows.set(JSON.stringify(row.slice(0, keys.length)), row);
+  const { table, keys } = history[name], columns = [...keys, ...history[name].columns], rows = new Map();
+  const key = (row) => JSON.stringify(row.slice(0, keys.length));
   const text = (column) => column === "buckets" ? "toJSONString(buckets)" : `ifNull(toString(${column}), 'null')`;
-  for (const { row } of (await clickhouse?.query(`SELECT [${all.map(text)}] AS row FROM ${table} FINAL`)) ?? []) add(row);
-  for (const row of db.prepare(`SELECT ${all} FROM ${name}`).raw().all()) add(row.map(String));
+  for (const { row } of (await clickhouse?.query(`SELECT [${columns.map(text)}] AS row FROM ${table} FINAL`, {}, 60000, all)) ?? [])
+    rows.set(key(row), row);
+  let differ = 0;
+  for (const values of db.prepare(`SELECT ${columns} FROM ${name}`).raw().all()) {
+    const row = values.map(String);
+    if (rows.get(key(row))?.join("\n") !== row.join("\n")) differ++;
+    rows.set(key(row), row);
+  }
+  // With nothing left to deliver ClickHouse has all that SQLite has.
+  if (clickhouse && differ) problems.push(`${name}: ClickHouse lacks ${differ} rows of SQLite, or has others`);
   return [...rows.values()];
 }
 const before = beforeFile ? JSON.parse(readFileSync(beforeFile, "utf8")) : null;
@@ -69,15 +81,24 @@ for (const name of names) {
     row.slice(spec.keys.length).map((v) => (v === null ? null : String(v))),
   ]));
 }
+if (clickhouse) {
+  const waiting = db.prepare("SELECT COUNT(*) FROM history_pending").pluck().get();
+  if (waiting) problems.push(`${waiting} packets wait for ClickHouse`);
+  // The spans, what the views made of them, and the history. A copy has a version of its own.
+  for (const table of ["spans", "trace_index FINAL", "service_minute FINAL", "metric_rollups FINAL", "events FINAL"]) {
+    const rows = (await clickhouse.query(`SELECT toString(sipHash64(* EXCEPT (version))) AS row FROM ${table}`, {}, 60000, all)).map(({ row }) => row).sort();
+    tables["clickhouse " + table.split(" ")[0]] = { count: rows.length, sha256: createHash("sha256").update(rows.join("")).digest("hex"), rows };
+  }
+}
 db.close();
 writeFileSync(out, JSON.stringify({ tables }));
 
 if (!before) {
-  console.log(JSON.stringify(Object.fromEntries(Object.entries(tables).map(([n, t]) => [n, t.count]))));
-  process.exit(0);
+  console.log(JSON.stringify({ ...Object.fromEntries(Object.entries(tables).map(([n, t]) => [n, t.count])), problems }));
+  process.exit(problems.length ? 1 : 0);
 }
 // Every row present before must still be present, unchanged (as a multiset).
-const problems = [], changed = [];
+const changed = [];
 for (const [name, old] of Object.entries(before.tables)) {
   if (expiring.has(name)) continue;
   const now = tables[name];

@@ -60,7 +60,7 @@ check "a 5 MB body is stopped at Caddy (413 without the collector's JSON)" bash 
 # --- Backup, then a real schema-migrating update ---
 dc stop pulserill >/dev/null 2>&1
 check "digest of every table at the RC schema ($OLD_SCHEMA)" digest old-schema.json
-check "the digest has the metrics and events" has_rows old-schema.json rollups events
+check "the digest has the metrics and events" has_rows old-schema.json rollups events "clickhouse spans" "clickhouse trace_index" "clickhouse service_minute"
 check "ClickHouse stores the traces" test "$(dc exec -T clickhouse clickhouse-client --query 'SELECT count() FROM pulserill.spans')" -gt 0
 cp -p "$DEPLOY/.env" "$WORK/env.plain"
 # Every form of a line Compose accepts names the same image and volume.
@@ -200,6 +200,10 @@ check "a backup copied in as root restores on the new host, by a path relative t
 check "and no kept volume is claimed where there was none" bash -c "! grep -q 'is kept' <<<\"\$1\"" _ "$out"
 check "with the backup's data" expect_console 25
 total=25
+# What the README's cron line leaves after a lost host: a backup without ClickHouse.
+sed -i "s/^PULSERILL_CLICKHOUSE_VOLUME=.*/PULSERILL_CLICKHOUSE_VOLUME=$ID-empty-clickhouse/" "$DEPLOY/.env"
+check "a backup without ClickHouse restores beside an empty one" ops restore backups/copied-in
+check "and has the metrics that SQLite held" expect_console $total
 
 # Every command as a host user that is neither root nor uid 1000.
 if [ "$(id -u)" = 0 ] && command -v setpriv >/dev/null; then

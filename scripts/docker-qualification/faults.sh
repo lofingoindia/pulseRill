@@ -53,8 +53,13 @@ dc up -d --wait --wait-timeout 120 >/dev/null 2>&1
 
 ready() { dc exec -T pulserill node -e "fetch('http://127.0.0.1:4187/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))" >/dev/null 2>&1; }
 restarts() { docker inspect -f '{{.RestartCount}}' "$(dc ps -aq "$1")"; }
+not_ready() { ! ready; }
 restarted() { [ "$(restarts "$1")" -gt "$2" ]; } # restarted SERVICE COUNT_BEFORE
-crash() { kill -9 "$(docker inspect -f '{{.State.Pid}}' "$(dc ps -q "$1")")"; }
+all_restarts() { echo "$(restarts pulserill) $(restarts clickhouse) $(restarts caddy)"; }
+crash() { # crash SERVICE; between two starts a container has process 0
+  local pid; pid="$(docker inspect -f '{{.State.Pid}}' "$(dc ps -q "$1")")"
+  [ "$pid" -gt 0 ] && kill -9 "$pid"
+}
 api() { # api TOKEN PATH [CURL ARGUMENTS...] -> status
   curl -s -o "$WORK/answer" -w '%{http_code}' --max-time 15 --resolve pulserill.localhost:443:127.0.0.1 --cacert "$STATE/caddy-root.crt" \
     -H "Authorization: Bearer $1" "${@:3}" "https://pulserill.localhost$2"
@@ -64,6 +69,10 @@ answers() { # answers STATUSES TOKEN PATH [CURL ARGUMENTS...]
 }
 one_span() { # a trace packet of its own
   node -e 'const id=require("crypto").randomBytes(16).toString("hex"),n=Date.now();console.log(JSON.stringify({resourceSpans:[{resource:{attributes:[{key:"service.name",value:{stringValue:"api"}}]},scopeSpans:[{spans:[{traceId:id,spanId:id.slice(16),name:"GET /one",kind:2,startTimeUnixNano:n-50+"000000",endTimeUnixNano:n-10+"000000",attributes:[],status:{}}]}]}]}))' > "$WORK/span"
+}
+metrics() { # metrics STATUS: a metric packet of its own
+  node -e 'const end=Date.now()-20,[,app,environment]=process.argv;console.log(JSON.stringify({version:1,app,environment,service:"api",instance:"one",boot:require("crypto").randomUUID(),sequence:1,start:Math.max(end-5,Math.floor(end/60000)*60000),end,metrics:[{name:"http.requests",value:1,labels:{}}]}))' "$APP" "$ENVIRONMENT" > "$WORK/metrics"
+  answers "$1" "$TOKEN" /v1/ingest/metrics -H 'Content-Type: application/json' --data-binary @"$WORK/metrics"
 }
 traces() { one_span; answers "$1" "$TOKEN" /v1/traces -H 'Content-Type: application/json' --data-binary @"$WORK/span"; } # traces STATUSES
 
@@ -95,13 +104,17 @@ check "and the rest of PulseRill goes on" ready
 sleep 15
 dc unpause clickhouse >/dev/null 2>&1
 check "ClickHouse goes on: traces are stored again" within 90 traces 200
+query_ms() { local start; start="$(date +%s%3N)"; dc exec -T clickhouse clickhouse-client --query "SELECT 1" >/dev/null && echo $(( $(date +%s%3N) - start )); }
+quick="$(query_ms)"
 docker update --cpu-quota 5000 --cpu-period 100000 "$(dc ps -q clickhouse)" >/dev/null # a twentieth of a CPU
+slow="$(query_ms)"
+check "ClickHouse is at least three times slower ($quick -> $slow ms)" test "$slow" -gt $(( quick * 3 ))
 sleep 30
 docker update --cpu-quota -1 "$(dc ps -q clickhouse)" >/dev/null
 check "ClickHouse slow for 30 s, then traces are stored again" within 90 traces 200
 
 # --- Full disks ---
-before="$(restarts pulserill) $(restarts clickhouse)"
+before="$(all_restarts)"
 fill() { dd if=/dev/zero of="$WORK/$1/filler" bs=1M >/dev/null 2>&1; df -Pm "$WORK/$1" | tail -1; }
 empty() { rm -f "$WORK/$1/filler"; }
 say "$(fill clickhouse)"
@@ -110,11 +123,12 @@ sleep 10
 empty clickhouse
 check "space again: they are stored" within 120 traces 200
 say "$(fill data)"
-sleep 20
-say "with a full control disk /readyz is $(ready && echo ready || echo 'not ready')"
+check "control disk full: metric packets get 503, to be sent again" within 60 metrics 503
+check "and /readyz says so" within 60 not_ready
 empty data
-check "space again on the control disk: packets are stored" within 120 traces 200
-check "no process ended because of a full disk" equals "$(restarts pulserill) $(restarts clickhouse)" "$before"
+check "space again on the control disk: they are stored" within 120 metrics 200
+check "and PulseRill is ready again" within 60 ready
+check "no process ended because of a full disk" equals "$(all_restarts)" "$before"
 
 # --- Malformed and oversized requests ---
 json=(-H 'Content-Type: application/json')
@@ -133,7 +147,7 @@ done
 check "random bytes as protobuf are refused" answers 400 "$TOKEN" /v1/traces -H 'Content-Type: application/x-protobuf' --data-binary @"$WORK/random"
 check "gzip that is not JSON is refused" answers 400 "$TOKEN" /v1/traces "${json[@]}" -H 'Content-Encoding: gzip' --data-binary @"$WORK/zeros.gz"
 check "a gzip bomb of 900 MB is refused" answers 413 "$TOKEN" /v1/traces "${json[@]}" -H 'Content-Encoding: gzip' --data-binary @"$WORK/bomb.gz"
-check "none of it ended a process" equals "$(restarts pulserill) $(restarts clickhouse)" "$before"
+check "none of it ended a process" equals "$(all_restarts)" "$before"
 check "and PulseRill is ready" ready
 
 # --- Another app's data ---
@@ -144,7 +158,7 @@ TRACE="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"))
 check "and opens one" answers 200 "$READ" "/v1/traces/$TRACE?$scope"
 for path in "/v1/traces?$scope&service=api&$range" "/v1/traces/$TRACE?$scope" "/v1/metrics?$scope&service=api&metric=http.requests&$range" \
   "/v1/events?$scope&$range" "/v1/services?$scope" "/v1/incidents?$scope" "/v1/capacity?$scope" "/v1/settings?$scope"; do
-  check "another app's credential is refused at ${path%%\?*}" answers "403 404" "$OTHER" "$path"
+  check "another app's credential is refused at ${path%%\?*}" answers 403 "$OTHER" "$path"
 done
 check "the trace does not exist in the other app" answers 404 "$OTHER" "/v1/traces/$TRACE?app=other&environment=$ENVIRONMENT"
 check "an ingest credential reads nothing" answers 403 "$TOKEN" "/v1/traces?$scope&service=api&$range"
@@ -157,7 +171,10 @@ for service in pulserill clickhouse caddy; do crash "$service"; done
 check "everything killed at once: traces are stored again" within 120 traces 200
 sleep 10
 say "$(docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' | grep "$ID-[pc]" | tr '\n' ' ')"
-[ ! -d "$GROUP" ] || say "peak memory of all containers: $(( $(cat "$GROUP/memory.max_usage_in_bytes") / 1048576 )) MiB (with the page cache), ended for lack of memory: $(grep -h oom_kill "$GROUP"/memory.oom_control "$GROUP"/*/memory.oom_control | awk '/^oom_kill / { n += $2 } END { print n + 0 }')"
+if [ -d "$GROUP" ]; then
+  say "peak memory of all containers: $(( $(cat "$GROUP/memory.max_usage_in_bytes") / 1048576 )) MiB (with the page cache)"
+  check "no process ended for lack of memory" equals "$(cat "$GROUP"/memory.oom_control "$GROUP"/*/memory.oom_control | awk '/^oom_kill / { n += $2 } END { print n + 0 }')" 0
+fi
 check "the sender delivers what it still has" docker stop --timeout 180 "$SENDER"
 check "and ends by itself" equals "$(docker inspect -f '{{.State.ExitCode}}' "$SENDER")" 0
 sums="$(dc run --rm --no-deps -T -v "$Q:/q:ro" -v "$STATE:/state:ro" --user 0 pulserill node /q/ledger.mjs verify 2>>"$RESULTS")"; code=$?

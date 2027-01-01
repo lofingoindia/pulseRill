@@ -42,7 +42,7 @@ export async function traceRuntime(store: Store) {
       ready = true;
     } catch (error) {
       if (!(error instanceof ClickHouseError)) throw error;
-      if (!ready) store.warn({}, "clickhouse_unavailable");
+      if (!ready) store.warn({ reason: error.reason }, "clickhouse_unavailable");
     } finally { provisioning = false; }
   }
   await provision();

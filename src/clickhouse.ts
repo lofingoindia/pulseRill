@@ -6,10 +6,13 @@ export class ClickHouseError extends Error {
   readonly invalid: boolean;
   /** The query itself was too expensive; the server is available. */
   readonly limit: boolean;
-  constructor(invalid = false, limit = false) {
+  /** For the log: a ClickHouse error code, an HTTP status or a network error. */
+  readonly reason: string;
+  constructor(invalid = false, limit = false, reason = "unexpected_answer") {
     super(invalid ? "invalid_row" : limit ? "query_limit" : "clickhouse_unavailable");
     this.invalid = invalid;
     this.limit = limit;
+    this.reason = reason;
   }
 }
 
@@ -63,11 +66,14 @@ export function clickHouse(access: Access, env = process.env, timeoutMs = access
           (response.status === 400 || [6, 7, 26, 27, 32, 33, 38, 41, 53, 69, 72, 117, 131, 321, 368, 467].includes(code)),
           // TOO_MANY_ROWS, TIMEOUT_EXCEEDED, TOO_SLOW, MEMORY_LIMIT_EXCEEDED,
           // TOO_MANY_BYTES, TOO_MANY_ROWS_OR_BYTES
-          body === undefined && [158, 159, 160, 241, 307, 396].includes(code));
+          body === undefined && [158, 159, 160, 241, 307, 396].includes(code),
+          code ? "code_" + code : "http_" + response.status);
       }
       return await response.text();
     } catch (error) {
-      throw error instanceof ClickHouseError ? error : new ClickHouseError();
+      if (error instanceof ClickHouseError) throw error;
+      const { name, cause } = error as { name?: string; cause?: { code?: unknown } };
+      throw new ClickHouseError(false, false, typeof cause?.code === "string" ? cause.code : name);
     }
   }
   return {

@@ -1,5 +1,6 @@
 import type { Registration } from "./protocol.js";
 import { buckets } from "./protocol.js";
+import { ClickHouseError } from "./clickhouse.js";
 import { packetClockSkewMs, type Store } from "./store.js";
 import { traceReader, traceTable } from "./trace-read.js";
 import { memoryBuckets, memoryMinute } from "./trace-metrics.js";
@@ -61,13 +62,14 @@ export async function refreshTraceHealth(store: Store, now = Date.now()) {
     store.clickhouseUnavailable = false;
     failedOnce.delete(store);
     if (store.diskStatus === "disk_full") store.tracesLostAt = now;
-  } catch {
+  } catch (error) {
     // One slow or failed query is no outage: the last snapshot serves once more.
     if (snapshots.has(store) && !failedOnce.has(store)) {
       failedOnce.add(store);
       return;
     }
-    if (store.clickhouseStatus !== "unavailable") store.warn({}, "clickhouse_unavailable");
+    if (store.clickhouseStatus !== "unavailable") 
+      store.warn({ reason: error instanceof ClickHouseError ? error.reason : "unexpected_answer" }, "clickhouse_unavailable");
     store.clickhouseUnavailable = true;
     store.tracesLostAt = now;
   }

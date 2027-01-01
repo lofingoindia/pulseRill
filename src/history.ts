@@ -222,7 +222,7 @@ export async function historyRuntime(store: Store) {
   };
   await load().catch(error => {
     if (!(error instanceof ClickHouseError)) throw error;
-    store.warn({},"clickhouse_unavailable");
+    store.warn({ reason:error.reason },"clickhouse_unavailable");
   });
   // A packet is already durable in SQLite, so no request waits for ClickHouse
   // or holds a storage slot meanwhile. During an outage, or with many packets

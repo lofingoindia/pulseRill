@@ -2,7 +2,7 @@
 
 ## Docker Compose (recommended)
 
-`deploy/` holds the supported installation: one PulseRill container (collector and Console) behind Caddy for HTTPS, a named data volume, and `deploy/pulserill.sh` for install, backup, update, rollback and restore. Install with one command:
+The installer in `deploy/` starts PulseRill, private ClickHouse and Caddy with separate volumes for control and trace data. Use Linux with at least 4 GB RAM.
 
 ```sh
 cd deploy && ./pulserill.sh install monitor.example.com
@@ -12,11 +12,11 @@ Requirements, storage sizing, operations and troubleshooting are in [deploy/READ
 
 ## Without Docker (Linux, advanced)
 
-Use this only when containers are not an option; the Compose installation is the one that is qualified end to end.
+Provision [ClickHouse 26.8](clickhouse.md) on a private network before starting the process. A fresh installation and a restore both require a working database.
 
 1. Install Node 24.12 or later 24.x. Build from a release checkout in its own directory (for example `/opt/pulserill-<version>`, with `/opt/pulserill` a symbolic link to the current release): `npm ci && npm run build && npm ci --prefix console && npm run build --prefix console`. Check the native SQLite binding loads: `node -e "new (require('better-sqlite3'))(':memory:')"`.
 2. Create a service account and the private data directory `/var/lib/pulserill` on a local disk (never NFS/CIFS), mode 700, owned by that account. The unit below may write only there (`ReadWritePaths`).
-3. Configure through an environment file readable only by the service account: `HM_DATA_DIR=/var/lib/pulserill` (it must match `ReadWritePaths`), the storage budget (`HM_STORAGE_SOFT_MB`, `HM_STORAGE_HARD_MB`), `HM_CONSOLE_ORIGIN` (the public HTTPS origin). Binding to anything but loopback requires `HM_TLS_PROXY=1` and a TLS reverse proxy in front; set `HM_TRUSTED_PROXIES` to that proxy's address only. See [configuration](configuration.md).
+3. Set `HM_CLICKHOUSE_URL`, `HM_CLICKHOUSE_DATABASE` and separate read, write and migration credentials in a private environment file. Use `HM_DATA_DIR=/var/lib/pulserill` (it must match `ReadWritePaths`), the storage budget (`HM_STORAGE_SOFT_MB`, `HM_STORAGE_HARD_MB`), `HM_CONSOLE_ORIGIN` (the public HTTPS origin). Binding to anything but loopback requires `HM_TLS_PROXY=1` and a TLS reverse proxy in front; set `HM_TRUSTED_PROXIES` to that proxy's address only. See [configuration](configuration.md).
 4. Create the Owner with the service stopped, from an interactive terminal, as the service account and with its environment file, so the keys are created in its data directory and owned by it:
    `sudo -u pulserill bash -c 'set -a; . /etc/pulserill/pulserill.env; cd /opt/pulserill/console && node dist-server/console/server/bootstrap/operator.js bootstrap'`. Run the other operator commands the same way from `/opt/pulserill` (for example `node dist/src/operator.js backup /var/backups/pulserill`).
 5. Run it under systemd:
@@ -43,7 +43,7 @@ ReadWritePaths=/var/lib/pulserill
 WantedBy=multi-user.target
 ```
 
-The proxy must not buffer responses (the Console streams server-sent events) and should allow request bodies up to 4 MiB (the collector's largest limits, `HM_MAX_TRACE_BODY_BYTES` and `HM_MAX_OTLP_DECODED_BYTES`; PulseRill enforces its own limits with a 413) and compress text responses, as `deploy/Caddyfile` does. Back up with the offline operator commands described in [upgrade and recovery](upgrade-and-recovery.md), with the service stopped.
+The proxy must not buffer responses (the Console streams server-sent events) and should allow request bodies up to 4 MiB (the collector's largest limits, `HM_MAX_TRACE_BODY_BYTES` and `HM_MAX_OTLP_DECODED_BYTES`; PulseRill enforces its own limits with a 413) and compress text responses, as `deploy/Caddyfile` does. Stop incoming writes and use the offline operator for SQLite and Console keys. Back up ClickHouse separately at the same point in time. See [upgrade and recovery](upgrade-and-recovery.md).
 
 ### Upgrading and rolling back without Docker
 

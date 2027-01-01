@@ -4,6 +4,47 @@ import { randomUUID } from "node:crypto";
 import { harness } from "./harness.js";
 import { actorSignature } from "../../src/actor.js";
 
+test("slow trace searches have separate admission from Console reads and login", async (t) => {
+  let start!: () => void, resume!: () => void;
+  const busy = new Promise<void>((resolve) => { start = resolve; });
+  const release = new Promise<void>((resolve) => { resume = resolve; });
+  let waiting = 0;
+  const h = await harness(t, {
+    beforeMount: (app) => {
+      app.addHook("onRequest", async (request) => {
+        if (request.url.startsWith("/v1/traces?")) {
+          if (++waiting === 4) start();
+          await release;
+        }
+      });
+    },
+  });
+  const { cookie } = await h.login();
+  await h.operator("Viewer");
+  const scope = "app=restaurant&environment=production";
+  const read = (limit: number) =>
+    h.get(`/console/api/traces?${scope}&limit=${limit}`, cookie);
+  const held = [1, 2, 3, 4].map(read);
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    resume();
+  }, 5000);
+  try {
+    await Promise.race([busy, release]);
+    assert.equal(waiting, 4);
+    assert.equal((await read(5)).response.statusCode, 429);
+    const other = await h.get(`/console/api/services?${scope}`, cookie);
+    assert.equal(other.response.statusCode, 200);
+    assert.ok((await h.login("viewer")).session.verified);
+    assert.equal(timedOut, false, "other reads and login must finish before trace reads resume");
+  } finally {
+    clearTimeout(timeout);
+    resume();
+    await Promise.all(held);
+  }
+});
+
 test("Console read cache observes newly accepted source telemetry within its TTL", async (t) => {
   const h = await harness(t),
     owner = await h.login(),

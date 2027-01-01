@@ -111,17 +111,10 @@ test("V1 WAL schema upgrades additively and keeps historical spans and metric ma
       store.db.pragma("user_version", { simple: true }),
       migrations.at(-1)!.version,
     );
-    const history = store.traces(
-      { app: "restaurant", environment: "test" },
-      trace,
-    );
-    assert.equal(history.spans.length, 1);
-    assert.equal(history.spans[0].boundary, "legacy");
-    assert.equal(history.spans[0].captureReason, "legacy");
-    assert.equal(history.spans[0].producerLink, null);
-    assert.equal(history.spans[0].job, null);
-    assert.equal(history.coverage, "retained_only");
-    assert.equal(history.spans[0].duration, 25);
+    assert.equal(store.one<{ duration: number }>(
+      "SELECT duration FROM spans WHERE trace=?", trace,
+    )?.duration, 25, "the backup-compatible legacy table is intact");
+    assert.deepEqual(store.memoryTraces?.rows, [], "no legacy trace is imported");
     const points = store.metrics({
       app: "restaurant",
       environment: "test",

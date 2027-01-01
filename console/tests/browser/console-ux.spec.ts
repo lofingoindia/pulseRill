@@ -331,7 +331,7 @@ test("ux: trace filters use plain labels and still filter", async ({
   });
   await page.goto("/traces?app=restaurant&environment=production&status=error");
   await expect(
-    page.getByText("No matches among the newest traces searched"),
+    page.getByText("No matches on this page"),
   ).toBeVisible();
   await expect(page.getByText("No traces match these filters")).toHaveCount(0);
   await page.getByRole("button", { name: "Search older traces" }).click();
@@ -353,7 +353,7 @@ test("ux: trace filters use plain labels and still filter", async ({
   const reason = filters.getByRole("combobox", { name: "Why it was kept" });
   await reason.press("ArrowDown");
   const container = reason.locator("..");
-  for (const label of ["Sampled", "Error", "Slow", "Not recorded (older SDK)"])
+  for (const label of ["Sampled", "Error", "Slow", "Not recorded"])
     await expect(
       container.getByRole("option", { name: label, exact: true }),
     ).toBeVisible();
@@ -572,10 +572,9 @@ test("ux: Overview shows each queue's backlog and age, and sampling states carry
   await page.goto(
     "/settings?app=restaurant&environment=production&section=capacity",
   );
-  // All of the trace history kept is good news, not a full disk.
-  const history = page.getByRole("meter", { name: "Trace history kept" });
-  await expect(history).toHaveAttribute("aria-valuetext", "100%");
-  await expect(history).not.toHaveClass(/down/);
+  const history = page.locator(".capacity-card").filter({hasText: "Trace retention"});
+  await expect(history).toContainText("7 days");
+  await expect(history).toContainText("ClickHouse normal");
   await page.getByText("Ingestion limits per minute").click();
   await expect(page.getByText("Whole collector")).toBeVisible();
 });

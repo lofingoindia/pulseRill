@@ -1,4 +1,5 @@
 import { useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { flushSync } from "react-dom";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { normaliseTime, TIME_PATTERN } from "../lib/time-input";
 
@@ -84,19 +85,19 @@ export function DateTimeRange({
 
   const move = (next: string, focus = true) => {
     if (next > todayKey) next = todayKey;
-    if (next.slice(0, 7) !== month)
-      setDirection(next > focused ? "next" : "previous");
-    setFocused(next);
+    // Another month is another table. Its day must have the focus before the
+    // next key arrives, or that key is lost.
+    flushSync(() => {
+      if (next.slice(0, 7) !== month)
+        setDirection(next > focused ? "next" : "previous");
+      setFocused(next);
+    });
     if (focus)
-      requestAnimationFrame(() =>
-        grid.current
-          ?.querySelector<HTMLElement>(`[data-day="${next}"]`)
-          ?.focus(),
-      );
+      grid.current?.querySelector<HTMLElement>(`[data-day="${next}"]`)?.focus();
   };
   const choose = (key: string) => {
     if (key > todayKey) return;
-    setFocused(key);
+    move(key);
     if (end === null && key >= start) setEnd(key);
     else {
       setStart(key);

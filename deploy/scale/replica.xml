@@ -1,0 +1,40 @@
+<clickhouse>
+  <http_port remove="1"/>
+  <tcp_port remove="1"/>
+  <mysql_port remove="1"/>
+  <postgresql_port remove="1"/>
+  <interserver_http_port remove="1"/>
+  <https_port>8443</https_port>
+  <tcp_port_secure>9440</tcp_port_secure>
+  <interserver_https_port>9010</interserver_https_port>
+  <interserver_http_host from_env="PULSERILL_NODE"/>
+  <interserver_http_credentials>
+    <user>pulserill_replication</user>
+    <password from_env="PULSERILL_REPLICATION_SECRET"/>
+  </interserver_http_credentials>
+  <macros>
+    <shard from_env="PULSERILL_SHARD"/>
+    <replica from_env="PULSERILL_NODE"/>
+  </macros>
+  <zookeeper replace="1">
+    <node><host>keeper1</host><port>9281</port><secure>1</secure></node>
+    <node><host>keeper2</host><port>9281</port><secure>1</secure></node>
+    <node><host>keeper3</host><port>9281</port><secure>1</secure></node>
+  </zookeeper>
+  <openSSL replace="1">
+    <server>
+      <certificateFile>/tls/node.pem</certificateFile>
+      <privateKeyFile>/tls/node.key</privateKeyFile>
+      <caConfig>/tls/ca.pem</caConfig>
+      <verificationMode>relaxed</verificationMode>
+      <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1</disableProtocols>
+    </server>
+    <client>
+      <certificateFile>/tls/node.pem</certificateFile>
+      <privateKeyFile>/tls/node.key</privateKeyFile>
+      <caConfig>/tls/ca.pem</caConfig>
+      <verificationMode>strict</verificationMode>
+      <invalidCertificateHandler><name>RejectCertificateHandler</name></invalidCertificateHandler>
+    </client>
+  </openSSL>
+</clickhouse>

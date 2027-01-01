@@ -101,7 +101,7 @@ test("at the collector's request limit, span pressure stays under it and every s
     assert.equal(client.stats().pending, 0);
     assert.equal(client.stats().dropped, 0);
     assert.equal(
-      f.store.one<{ count: number }>("SELECT COUNT(*) AS count FROM spans")!.count,
+      f.store.memoryTraces!.rows.length,
       7000,
     );
   } finally {
@@ -324,7 +324,7 @@ test("with 1 KB spans at the collector's request limit, every span is stored", a
     assert.equal(client.stats().pending, 0);
     assert.equal(client.stats().dropped, 0);
     assert.equal(
-      f.store.one<{ count: number }>("SELECT COUNT(*) AS count FROM spans")!.count,
+      f.store.memoryTraces!.rows.length,
       6000,
     );
   } finally {
@@ -440,7 +440,7 @@ test("a trace packet a collector or proxy refuses as too large (413) is sent aga
     assert.deepEqual(events, []);
     assert.equal(client.stats().dropped, 0);
     assert.equal(
-      f.store.one<{ count: number }>("SELECT COUNT(*) AS count FROM spans")!.count,
+      f.store.memoryTraces!.rows.length,
       5000,
     );
     // One refusal, then only packets the collector takes.
@@ -500,6 +500,7 @@ async function collectorClient(
   const monitor = await createMonitor({ config: f.config, store: f.store, timers: false, logger: false });
   const endpoint = await monitor.app.listen({ host: "127.0.0.1", port: 0 });
   const events: string[] = [];
+  const acknowledged = new Set<number>();
   const client = new MonitorClient({
     ...f.scope,
     service: "api",
@@ -509,18 +510,19 @@ async function collectorClient(
     maxTracesPerSecond: Infinity,
     ...options,
     onError: (event) => events.push(`${event.kind}:${event.status}:${event.code}`),
-    transport: (url, init) =>
-      (String(url).endsWith("/traces") &&
-        wrap(String(url), init!, Buffer.byteLength(String(init?.body)))) ||
-      fetch(url, init),
+    transport: async (url, init) => {
+      if (!url.endsWith("/traces")) return fetch(url, init);
+      const response = await (wrap(url, init, Buffer.byteLength(init.body)) ?? fetch(url, init));
+      if (response.ok) acknowledged.add(JSON.parse(init.body).sequence);
+      return response;
+    },
   });
   const count = (sql: string) => f.store.one<{ n: number }>(sql)!.n;
   return {
     client,
     events,
-    spans: () => count("SELECT COUNT(*) AS n FROM spans"),
-    /** Trace packet sequence numbers the collector never received. */
-    gap: () => count("SELECT COALESCE(MAX(sequence),0)-COUNT(*) AS n FROM receipts WHERE kind='traces'"),
+    spans: () => f.store.memoryTraces!.rows.length,
+    gap: () => Math.max(0, ...acknowledged) - acknowledged.size,
     /** Spans the collector counts as dropped (diagnostics, capacity traces.dropped), by reason. */
     dropped: (reason = "%") =>
       count(`SELECT COALESCE(SUM(spans),0) AS n FROM span_rejects WHERE reason LIKE '${reason}'`),
@@ -544,12 +546,13 @@ const aborted = (init: RequestInit) =>
     init.signal!.addEventListener("abort", () => reject(new Error("aborted")), { once: true }),
   );
 
-test("a trace packet over 256 KiB that times out (an upload link too slow for it) goes out again at once in 256 KiB packets: no outage pause, every span stored", async () => {
-  let hung = 0;
-  const run = await collectorClient({ HM_REQUESTS_PER_MINUTE: "1000" }, { timeoutMs: 200 }, (_url, init, body) => {
-    if (body <= 262144) return undefined;
-    hung++;
-    return aborted(init);
+test("a trace packet over 256 KiB that times out retries unchanged with a longer deadline and only later packets get smaller", async () => {
+  const bodies: string[] = [];
+  const run = await collectorClient({ HM_REQUESTS_PER_MINUTE: "1000" }, { timeoutMs: 200 }, (url, init) => {
+    bodies.push(String(init.body));
+    if (bodies.length === 1) return aborted(init);
+    if (bodies.length === 2) return pause(300).then(() => fetch(url, init));
+    return undefined;
   });
   try {
     // A full 1 MiB packet times out; flush() queues the other 500 spans as
@@ -559,19 +562,23 @@ test("a trace packet over 256 KiB that times out (an upload link too slow for it
     await run.drain();
     assert.deepEqual(run.events, []);
     assert.equal(run.spans(), 1500);
-    assert.equal(hung, 1);
+    assert.ok(Buffer.byteLength(bodies[0]) > 262144);
+    assert.equal(bodies[0], bodies[1]);
+    assert.ok(bodies.slice(2).every((body) => Buffer.byteLength(body) <= 262144));
     assert.equal(run.client.stats().transportTimeouts, 1);
     assert.equal(run.client.stats().dropped, 0);
-    // The first part takes the timed-out packet's sequence, never stored: no gap.
     assert.equal(run.gap(), 0);
   } finally {
     await run.close();
   }
 });
 
-test("a timed-out trace packet the collector stored: its first part is refused as batch_conflict and none of its spans is sent again or counted as dropped", async () => {
+test("a trace packet stored before its timeout retries identically and adds no duplicate spans", async () => {
+  const bodies: string[] = [];
   const run = await collectorClient({ HM_REQUESTS_PER_MINUTE: "1000" }, { timeoutMs: 200 }, (url, init, body) => {
     if (body <= 262144) return undefined;
+    bodies.push(String(init.body));
+    if (bodies.length > 1) return undefined;
     // Stored, but the answer comes too late.
     return fetch(url, { ...init, signal: null }).then(() => aborted(init));
   });
@@ -583,7 +590,8 @@ test("a timed-out trace packet the collector stored: its first part is refused a
     assert.equal(run.spans(), 1500);
     assert.equal(run.client.stats().rejectedSpans, 0);
     assert.equal(run.client.stats().dropped, 0);
-    // No span is refused as span_conflict: capacity's traces.dropped stays 0.
+    assert.equal(bodies.length, 2);
+    assert.equal(bodies[0], bodies[1]);
     assert.equal(run.dropped(), 0);
     assert.equal(run.gap(), 0);
   } finally {
@@ -591,10 +599,12 @@ test("a timed-out trace packet the collector stored: its first part is refused a
   }
 });
 
-test("a timed-out upload that the transport finishes after its parts: stored once, and not counted as dropped", async () => {
+test("a timed-out upload completing after its retry is stored once with no drops", async () => {
+  let delayed = false;
   const run = await collectorClient({ HM_REQUESTS_PER_MINUTE: "1000" }, { timeoutMs: 200 }, (url, init, body) => {
-    if (body <= 262144) return undefined;
-    // The transport ignores the abort and the upload ends after the parts.
+    if (body <= 262144 || delayed) return undefined;
+    delayed = true;
+    // The transport ignores the abort and the upload ends after the retry.
     return pause(800).then(() => fetch(url, { ...init, signal: null }));
   });
   try {
@@ -611,15 +621,18 @@ test("a timed-out upload that the transport finishes after its parts: stored onc
   }
 });
 
-test("a timed-out trace packet the collector stored with spans past the trace quota: they are counted as dropped once", async () => {
-  let large = 0;
+test("lost response to a span quota rejection is retried with each drop counted once", async (t) => {
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const large: string[] = [];
   const run = await collectorClient(
-    { HM_REQUESTS_PER_MINUTE: "1000", HM_MAX_TRACES_PER_MINUTE: "250" },
+    { HM_REQUESTS_PER_MINUTE: "1000", HM_MAX_SPANS_PER_SECOND: "125" },
     { timeoutMs: 200 },
     (url, init, body) => {
-      // The second packet over 256 KiB (100 traces, 50 past the quota) is
-      // stored, but the answer comes too late.
-      if (body <= 262144 || large++ === 0) return undefined;
+      // The second large packet reaches the 1,250 span window limit.
+      if (body <= 262144) return undefined;
+      large.push(String(init.body));
+      if (large.length !== 2) return undefined;
       return fetch(url, { ...init, signal: null }).then(() => aborted(init));
     },
   );
@@ -627,15 +640,21 @@ test("a timed-out trace packet the collector stored with spans past the trace qu
     await load(run.client, 300, heavyOrder);
     await run.client.flush();
     await run.drain();
-    assert.equal(run.spans(), 1250);
-    assert.equal(run.dropped("trace_quota"), 250);
-    assert.equal(run.dropped(), 250);
+    assert.equal(large.length, 3);
+    assert.equal(large[1], large[2]);
+    const rejected = JSON.parse(large[1]).spans.length;
+    assert.ok(rejected > 250);
+    assert.equal(JSON.parse(large[0]).spans.length + rejected, 1500);
+    assert.equal(run.spans(), 1500 - rejected);
+    assert.equal(run.client.stats().rejectedSpans, rejected);
+    assert.equal(run.dropped("span_quota"), rejected);
+    assert.equal(run.dropped(), rejected);
   } finally {
     await run.close();
   }
 });
 
-test("one stall of a healthy collector costs one re-cut: the next accepted packet's pace brings 1 MiB packets back", async () => {
+test("after a stall and retry the next small packet's pace can bring 1 MiB packets back", async () => {
   let stalls = 0,
     requests = 0;
   const run = await collectorClient({ HM_REQUESTS_PER_MINUTE: "1000" }, { timeoutMs: 400 }, (_url, init, body) => {
@@ -688,10 +707,10 @@ test("a link too slow for 1 MiB within timeoutMs keeps 256 KiB packets: no secon
   }
 });
 
-test("with timeoutMs 5000, a 1 MiB packet cut short by the 5 s send pass is re-cut too, not an outage", async () => {
+test("with timeoutMs 5000 a packet cut short by the send pass retries intact on a fresh deadline", async () => {
   let hung = 0;
   const run = await collectorClient({ HM_REQUESTS_PER_MINUTE: "1000" }, { timeoutMs: 5000 }, (_url, init, body) => {
-    if (body <= 262144) return undefined;
+    if (body <= 262144 || hung) return undefined;
     hung++;
     return aborted(init);
   });
@@ -1021,7 +1040,7 @@ test("a small packet that passes in one burst does not bring back 1 MiB packets 
     // One timeout switches to 256 KiB; a small packet's pace must not switch back.
     // (Counted by size, not by timeouts: a busy machine can hold up any packet.)
     assert.equal(timedOut, true);
-    assert.equal(largeSince, 0);
+    assert.equal(largeSince, 1, "only the unchanged retry is large");
     assert.equal(run.client.stats().dropped, 0);
     assert.equal(run.spans(), 5 * 310 * (children.length + 1));
   } finally {

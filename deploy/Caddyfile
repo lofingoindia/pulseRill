@@ -5,6 +5,7 @@
 	# zstd or gzip for text, JSON, JavaScript, SVG and fonts. Server-sent events
 	# carry Cache-Control: no-transform and pass through unencoded.
 	encode zstd gzip
+	respond /internal* 404
 	# The collector's largest accepted body (HM_MAX_TRACE_BODY_BYTES and
 	# HM_MAX_OTLP_DECODED_BYTES, at most 4 MiB each); PulseRill enforces its
 	# own, lower limits with a 413 (an OTLP Status on POST /v1/traces).

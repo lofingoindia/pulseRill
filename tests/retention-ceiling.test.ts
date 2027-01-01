@@ -56,7 +56,7 @@ test("a lower HM_MAX_RETENTION_DAYS clamps a saved policy for maintenance after 
     const policy = store.policy(f.scope).policy;
     assert.deepEqual(
       [policy.minuteDays, policy.fiveMinuteDays, policy.hourlyDays, policy.eventDays, policy.incidentDays, policy.traceHours],
-      [3, 3, 3, 3, 3, 48]);
+      [3, 3, 3, 3, 3, 72]);
     for (let pass = 0; pass < 100 && store.cleanup(now).pending; pass++);
     for (const resolution of [60000, 300000, 3600000]) {
       const rows = store.all<{ bucket: number }>(

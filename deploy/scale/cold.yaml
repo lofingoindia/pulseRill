@@ -1,0 +1,7 @@
+# Append only on replica hosts after the stage overlay.
+services:
+  replica:
+    environment:
+      PULSERILL_COLD_ENDPOINT: "https://${PULSERILL_COLD_S3_HOST:?set the bucket host}/${PULSERILL_COLD_PREFIX:?set a unique installation prefix}/${PULSERILL_NODE:?set the unique replica name}/"
+    volumes:
+      - ../clickhouse-cold.xml:/etc/clickhouse-server/config.d/cold.xml:ro

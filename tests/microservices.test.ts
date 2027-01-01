@@ -176,9 +176,7 @@ test("restaurant and hotel integrate over HTTP with real scoped ingestion, propa
       1,
     );
     assert.ok(
-      f.store.one<{ count: number }>(
-        "SELECT COUNT(*) AS count FROM spans WHERE app='hotel-demo'",
-      )!.count >= 4,
+      f.store.memoryTraces.rows.filter(row => row.app === "hotel-demo").length >= 4,
     );
   } finally {
     await Promise.all(backends.map((backend) => backend.close()));

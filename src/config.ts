@@ -92,7 +92,7 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
     "HM_MAX_INGEST_BATCHES_PER_MINUTE",
     1200,
     60,
-    6000,
+    300000,
   );
   if (maxApps > maxIngestBatchesPerMinute)
     throw new ExpectedError("HM_MAX_APPS must fit the global per-minute batch budget");
@@ -118,7 +118,10 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
     throw new ExpectedError(
       "Invalid HM_MAX_SSE_CLIENTS: must be at least 2 (one slot is reserved for direct readers, so 1 leaves the Console no live stream)",
     );
+  const role = read("HM_ROLE") ?? "all";
+  if (role !== "all" && role !== "ingest") throw new ExpectedError("Invalid HM_ROLE");
   return Object.freeze({
+    role,
     host,
     trustedProxies: Object.freeze(trustedProxies),
     port: integer("HM_PORT", 4187, 1, 65535),
@@ -137,11 +140,11 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
       86400,
     ),
     maxApps,
-    maxServices: integer("HM_MAX_SERVICES", 100, 1, 1000),
+    maxServices: integer("HM_MAX_SERVICES", 1000, 1, 5000),
     maxEnvironments: integer("HM_MAX_ENVIRONMENTS_PER_APP", 10, 1, 50),
     maxInstances: integer("HM_MAX_INSTANCES", 8, 1, 100),
     maxSeries: integer("HM_MAX_SERIES", 200, 1, 1000),
-    maxAppSeries: integer("HM_MAX_APP_SERIES", 2000, 1, 10000),
+    maxAppSeries: integer("HM_MAX_APP_SERIES", 2000, 1, 500000),
     maxCustomDefinitions: integer("HM_MAX_CUSTOM_DEFINITIONS", 32, 1, 32),
     maxAppCustomDefinitions: integer(
       "HM_MAX_APP_CUSTOM_DEFINITIONS",
@@ -169,49 +172,48 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
     ),
     maxBatchMetrics: integer("HM_MAX_BATCH_METRICS", 200, 1, 1000),
     requestsPerMinute: integer("HM_REQUESTS_PER_MINUTE", 120, 10, 1000),
+    // Trace exports of one credential to this process, whatever their size.
+    traceRequestsPerMinute: integer(
+      "HM_TRACE_REQUESTS_PER_MINUTE",
+      6000,
+      60,
+      600000,
+    ),
     maxIngestBatchesPerMinute,
     maxIngestPointsPerMinute: integer(
       "HM_MAX_INGEST_POINTS_PER_MINUTE",
       30000,
       1000,
-      100000,
+      10000000,
     ),
     maxAppBatchesPerMinute: integer(
       "HM_MAX_APP_BATCHES_PER_MINUTE",
       600,
       30,
-      3000,
+      150000,
     ),
     maxAppPointsPerMinute: integer(
       "HM_MAX_APP_POINTS_PER_MINUTE",
       10000,
       500,
-      50000,
+      5000000,
     ),
     maxConnections: integer("HM_MAX_CONNECTIONS", 256, 10, 1000),
     maxSseClients,
     maxQueryDays: integer("HM_MAX_QUERY_DAYS", 180, 1, 365),
     maxQueryPoints: integer("HM_MAX_QUERY_POINTS", 1000, 10, 2000),
-    // New traces per app per minute (distinct trace ids, all environments).
-    maxTracesPerMinute: integer("HM_MAX_TRACES_PER_MINUTE", 6000, 1, 60000),
-    // Spans per trace, counted across all services of the trace.
+    // Maximum detail rows shown for a trace.
     maxSpans: integer("HM_MAX_SPANS", 2000, 1, 10000),
-    // Spans in one root-to-leaf chain (all services); a cycle guard. Ingest
-    // walks up to this many stored ancestors per span (about 2.5 us each),
-    // so a 1000-span packet that continues 1000 traces at the limit costs
-    // about 0.4 s at 128 and 0.8 s at 256, well inside the 5 s storage
-    // request deadline.
     maxTraceDepth: integer("HM_MAX_TRACE_DEPTH", 128, 1, 256),
-    // Stored spans per app and environment per second (protocol v2 and OTLP;
-    // v1 spans count as metric points), over 10-second windows; the minimum
-    // fits a full v2 packet.
-    maxSpansPerSecond: integer("HM_MAX_SPANS_PER_SECOND", 2000, 100, 100000),
+    maxSpansPerSecond: integer("HM_MAX_SPANS_PER_SECOND", 2000, 100, 10000000),
+    spanBurstSeconds: integer("HM_SPAN_BURST_SECONDS", 3600, 10, 86400),
+    gatewayCount: integer("HM_GATEWAY_COUNT", 1, 1, 1024),
+    gatewayTtlMs: integer("HM_GATEWAY_SETTINGS_TTL_S", 900, 5, 3600) * 1000,
     // How far in the future a protocol v2 span may end (sender clock ahead).
     traceClockSkewMs: integer("HM_TRACE_CLOCK_SKEW_MS", 60000, 5000, 300000),
     // How long ago an OTLP span may have ended. Collectors retry and queue
     // exports through outages, so this is longer than protocol v2's fixed
-    // 5 minutes (the SDK expires its packets after 4). Retention counts from
-    // arrival, so a late span is kept as long as any other.
+    // 5 minutes (the SDK expires its packets after 4). TTL uses span start.
     otlpMaxSpanAgeSeconds: integer(
       "HM_OTLP_MAX_SPAN_AGE_SECONDS",
       3600,
@@ -242,6 +244,11 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
 }
 export type Configuration = ReturnType<typeof configuration>;
 
+export const retentionClasses = [1, 2, 3, 7, 14, 30, 60, 90];
+export function retentionHours(hours: number, ceiling: number) {
+  return 24 * (retentionClasses.filter(days => days <= ceiling && days * 24 <= hours).at(-1) ?? 1);
+}
+
 export function defaultPolicy(config: Configuration) {
   const days = (value: number) =>
     Math.min(config.maxRetentionDays, Math.max(config.minRetentionDays, value));
@@ -249,7 +256,7 @@ export function defaultPolicy(config: Configuration) {
     minuteDays: days(7),
     fiveMinuteDays: days(30),
     hourlyDays: days(180),
-    traceHours: Math.min(48, config.maxRetentionDays * 24),
+    traceHours: retentionHours(168, config.maxRetentionDays),
     eventDays: days(14),
     incidentDays: days(180),
     sampleRate: config.maxSampleRate,

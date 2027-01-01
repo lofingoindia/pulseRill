@@ -7,7 +7,7 @@ import { dropToast, summarizeDrops } from "../../lib/drops";
 import { num } from "../../lib/metrics";
 
 const FIX =
-  "Spans the collector refused. To keep more, raise HM_MAX_TRACES_PER_MINUTE or HM_MAX_SPANS_PER_SECOND, or lower the SDK sampleRate or maxTracesPerSecond.";
+  "Spans the collector refused. To keep more, raise HM_MAX_SPANS_PER_SECOND, or lower the SDK sampleRate or maxTracesPerSecond.";
 
 const plural = (value: number, word: string) =>
   `${num(value)} ${word}${value === 1 ? "" : "s"}`;

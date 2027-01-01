@@ -64,34 +64,25 @@ const capacity = scopeSchema.extend({
     ),
   }),
   traces: z.object({
-    bytesPerApp: integer,
-    allocation: z.literal("registered_apps"),
-    registeredApps: integer,
-    committedBytes: integer,
-    retainedBytes: integer,
-    retainedTraces: integer,
-    configuredHours: integer,
-    oldestRetainedAt: nullable,
-    effectiveHours: number,
-    failedEffectiveHours: number,
-    evictedTraces: integer,
-    lastEvictedAt: nullable,
+    configuredDays: integer,
+    spansPerSecond: integer,
+    disk: z.enum(["normal", "low_disk", "disk_full", "unavailable"]),
     dropped: z
       .object({
         windowHours: z.literal(24),
         spans: integer.meta({
           description:
-            "Spans of this app and environment the collector dropped in the window, all services and reasons (trace quotas, span checks, depth cuts).",
+            "Spans of this app and environment the collector dropped in the window, all services and reasons (span quotas and validation).",
         }),
         traces: integer.meta({
           description:
-            "Whole traces refused in the window by HM_MAX_TRACES_PER_MINUTE or a full HM_MAX_SPANS_PER_SECOND window; their spans are counted in spans.",
+            "Whole traces refused in the window by the per-app span budget HTTP clients share; their spans are counted in spans.",
         }),
         reasons: z
           .record(z.string(), z.object({ spans: integer, traces: integer }))
           .meta({
             description:
-              "The window's drops by reason (trace_quota, span_quota, too_old, ...); traces is 0 for a reason that drops single spans.",
+              "The window's drops by reason (span_quota, too_old, ...); traces is 0 for a reason that drops single spans.",
           }),
         hourly: z
           .array(z.object({ hour: integer, spans: integer, traces: integer }))
@@ -105,6 +96,17 @@ const capacity = scopeSchema.extend({
           "Trace data the collector dropped in the last 24 hourly buckets, the current one included.",
       }),
   }),
+  delivery: z
+    .object({
+      pendingPackets: integer,
+      pendingBytes: integer,
+      oldestPendingAt: nullable,
+      refusedPackets: integer,
+    })
+    .meta({
+      description:
+        "Accepted metric and event packets of all apps that ClickHouse does not hold yet; refusedPackets of them were refused and are tried again for 7 days.",
+    }),
   gaps: z.object({
     evictedRows: integer,
     lastEvictedAt: nullable,
@@ -384,7 +386,7 @@ const trace = z.object({
   services: z.array(z.string()),
   partial: z.boolean().meta({
     description:
-      "A retained span's parent is missing, or the collector cut spans from the trace for a parent cycle or HM_MAX_TRACE_DEPTH. Same as the detail's partial.",
+      "No root span was seen. Detail also reports missing parents, cycles and truncation.",
   }),
 });
 const attributes = z.record(z.string(), attributeValueSchema);
@@ -497,7 +499,7 @@ export function responseData(path: string, method: string) {
             }),
             rejectReasons: z.record(z.string(), integer).meta({
               description:
-                "Dropped v2 spans by reason: clock_skew, too_old, span_conflict, trace_span_limit, trace_cycle_or_depth, trace_quota, span_quota. Empty when nothing was dropped.",
+                "Dropped spans by reason (clock_skew, too_old or span_quota). Empty when nothing was dropped.",
             }),
           })
         : ack;
@@ -618,12 +620,20 @@ export function responseData(path: string, method: string) {
   else if (path.endsWith("/acknowledge"))
     schema = z.object({ acknowledged: z.boolean() });
   else if (path === "/v1/traces") schema = z.array(trace);
+  else if (path === "/v1/service-map")
+    schema = z.object({
+      edges: z.array(z.object({
+        source: z.string(), target: z.string(), calls: integer, errors: integer, durationMs: number,
+      })),
+      traces: integer,
+      partial: z.boolean(),
+    });
   else if (path === "/v1/traces/:id")
     schema = z.object({
       id: z.string(),
       partial: z.boolean().meta({
         description:
-          "A retained span's parent is missing, or the collector cut spans from the trace for a parent cycle or HM_MAX_TRACE_DEPTH.",
+          "A parent is missing or the display omitted spans due to a cycle, depth or size limit.",
       }),
       coverage: z.literal("retained_only"),
       spans: z.array(span),

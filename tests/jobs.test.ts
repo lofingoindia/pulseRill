@@ -606,8 +606,7 @@ test("collector rejects invalid job/producer provenance atomically and capture f
       });
       assert.ok([400, 422].includes(response.statusCode), response.body);
       assert.equal(
-        f.store.one<{ count: number }>("SELECT COUNT(*) AS count FROM spans")!
-          .count,
+        f.store.memoryTraces.rows.length,
         0,
       );
       assert.equal(

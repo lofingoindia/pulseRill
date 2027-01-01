@@ -243,6 +243,18 @@ export type Audit = Scope & {
   before: unknown;
   after: unknown;
 };
+export type ServiceMap = {
+  traces: number;
+  partial: boolean;
+  edges: {
+    source: string;
+    target: string;
+    calls: number;
+    errors: number;
+    durationMs: number;
+  }[];
+};
+
 export type Trace = {
   id: string;
   start: number;
@@ -253,7 +265,7 @@ export type Trace = {
   rootName: string | null;
   rootService: string | null;
   services: string[];
-  /** A parent span is missing, or the collector cut spans (cycle or depth). */
+  /** The trace list has no root for this trace. Detail checks the span tree. */
   partial: boolean;
 };
 export type SpanEvent = {
@@ -316,6 +328,7 @@ export type SpanResource = {
 };
 export type TraceDetail = {
   id: string;
+  /** Missing parents, loops, depth limits or a truncated result. */
   partial: boolean;
   coverage: "retained_only";
   spans: Span[];
@@ -381,18 +394,18 @@ export type Capacity = Scope & {
   };
   /** Size-based trace retention (#213). */
   traces: {
-    bytesPerApp: number;
-    committedBytes: number;
-    retainedTraces: number;
-    configuredHours: number;
-    oldestRetainedAt: number | null;
-    effectiveHours: number;
-    /** How far back failed traces are kept. Older collectors leave it out. */
-    failedEffectiveHours?: number;
-    evictedTraces: number;
-    lastEvictedAt: number | null;
+    configuredDays: number;
+    spansPerSecond: number;
+    disk: "normal" | "low_disk" | "disk_full" | "unavailable";
     /** Spans and traces the collector refused (#224). Older collectors leave it out. */
     dropped?: TraceDrops;
+  };
+  /** Accepted metric and event packets ClickHouse does not hold yet, all apps. */
+  delivery: {
+    pendingPackets: number;
+    pendingBytes: number;
+    oldestPendingAt: number | null;
+    refusedPackets: number;
   };
   gaps: {
     evictedRows: number;

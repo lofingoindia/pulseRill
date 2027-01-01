@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 import type { Availability, Service } from "../api/types";
 import { useScope } from "../hooks/data";
 import { duration, num } from "../lib/metrics";
+import { uncounted } from "../features/services/connection";
 import { SourceIcon } from "./source-icon";
 import { Status, Table } from "./ui";
 import { Tooltip } from "./tooltip";
@@ -66,7 +67,9 @@ export function Freshness({ service }: { service: Service }) {
       <span className="muted">
         {service.signals.requests > 0
           ? "Requests arriving"
-          : "Awaiting first data"}
+          : uncounted(service)
+            ? "ClickHouse unavailable"
+            : "Awaiting first data"}
       </span>
     );
   const stale = service.freshness > service.freshnessMs;

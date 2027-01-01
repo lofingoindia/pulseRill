@@ -4,9 +4,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { startAlerts } from "../src/alerts.js";
+import { refreshTraceHealth } from "../src/trace-health.js";
+import { readMetrics } from "../src/trace-metrics.js";
 import { evaluateHealth, serviceEvidence } from "../src/health.js";
 import { defaultPolicy } from "../src/config.js";
 import { createMonitor } from "../src/server.js";
+import { defaultDiagnostics } from "../src/protocol.js";
 import type { HealthStatus, MetricsBatch, SpanV2 } from "../src/protocol.js";
 import type { Incident, State } from "../src/store.js";
 import { fixture } from "./fixture.js";
@@ -124,35 +130,34 @@ function simulate(env?: NodeJS.ProcessEnv) {
       store
         .all<{ event: string }>("SELECT event FROM alerts ORDER BY id")
         .map((alert) => alert.event),
-    /** The stored metric rows of one resolution, by minute, name and labels. */
-    rows: (resolution = 60000) =>
-      Object.fromEntries(
-        store
-          .all<{ bucket: number; metric: string; labels: string; value: number; count: number }>(
-            "SELECT bucket,metric,labels,value,count FROM rollups WHERE resolution=? ORDER BY bucket,metric,labels",
-            resolution,
-          )
-          .map((row) => [
-            [
-              (row.bucket - Math.floor(clock.now / resolution) * resolution) / resolution,
-              row.metric,
-              ...Object.values(JSON.parse(row.labels) as object),
-            ].join(" "),
-            row.value + row.count,
-          ]),
-      ),
+    /** Read derived and sent metrics through the same path as /v1/metrics. */
+    rows: async () => {
+      const rows: Record<string, number> = {};
+      for (const metric of ["http.requests", "http.errors", "http.timeouts", "http.duration"]) {
+        const result = await readMetrics(store, {
+          ...f.scope, service: "api", metric, from: clock.now - 3600000,
+          to: clock.now + 1000, resolution: 60000, limit: 100,
+        }, () => false);
+        for (const point of result.points) {
+          const offset = (point.bucket - Math.floor(clock.now / 60000) * 60000) / 60000;
+          const key = [offset, metric, ...Object.values(point.labels)].join(" ");
+          rows[key] = (rows[key] ?? 0) + point.value + point.count;
+        }
+      }
+      return rows;
+    },
   };
 }
 type Simulation = ReturnType<typeof simulate>;
 function simulated(
   name: string,
-  run: (s: Simulation) => void,
+  run: (s: Simulation) => void | Promise<void>,
   env?: NodeJS.ProcessEnv,
 ) {
-  test(name, () => {
+  test(name, async () => {
     const s = simulate(env);
     try {
-      run(s);
+      await run(s);
     } finally {
       s.f.destroy();
     }
@@ -332,7 +337,7 @@ simulated("a suspended source is not judged by the requests it sent before", (s)
   assert.deepEqual(s.events(), ["opened", "source_disabled"]);
 });
 
-simulated("server spans are counted by method, outcome and the minute they ended in, without a route", (s) => {
+simulated("server spans are counted by method, outcome and the minute they ended in, without a route", async (s) => {
   const { now } = s.clock;
   s.send([
     s.span(),
@@ -374,7 +379,7 @@ simulated("server spans are counted by method, outcome and the minute they ended
     "http.requests POST server_error": 1,
     "http.timeouts GET": 1,
   };
-  assert.deepEqual(s.rows(), {
+  assert.deepEqual(await s.rows(), {
     "-40 http.duration GET": 1,
     "-40 http.requests GET success": 1,
     ...Object.fromEntries(
@@ -396,35 +401,36 @@ simulated("server spans are counted by method, outcome and the minute they ended
     resolution: 60000,
     limit: 100,
   };
-  assert.equal(s.store.metricTotal(query)!.value, 14);
-  assert.ok(s.store.metrics(query).every((point) => point.instance === null));
+  const result = await readMetrics(s.store, query, () => false);
+  assert.ok("total" in result);
+  assert.equal(result.total?.value, 14);
+  assert.ok(result.points.every(point => point.instance === null));
 });
 
-simulated("a retried export, whole or in part, counts no request twice", (s) => {
+simulated("a retried export with the same body counts no request twice", (s) => {
   const spans = [s.span(), s.span({ code: 500 }), s.span({ code: 500 })];
-  s.send(spans.slice(0, 2));
+  s.send(spans);
   s.clock.now += 5000;
   assert.deepEqual(s.send(spans).rejectReasons, {});
-  s.send(spans);
-  // Nor do refused spans count: other content under a stored id, or too old.
-  assert.deepEqual(
-    s.send([{ ...spans[0], name: "other" }, s.span({ start: s.clock.now - 4000000 })]).rejectReasons,
-    { span_conflict: 1, too_old: 1 },
-  );
   const { requests, errors, samples } = s.evidence().signals;
   assert.deepEqual([requests, errors, samples], [3, 2, 3]);
+  // A changed body is a separate insert. A repeated id is collapsed in
+  // detail only, and spans refused for age still never count.
+  assert.deepEqual(
+    s.send([{ ...spans[0], name: "other" }, s.span({ start: s.clock.now - 4000000 })]).rejectReasons,
+    { too_old: 1 },
+  );
+  assert.equal(s.evidence().signals.requests, 4);
 });
 
-simulated("requests are not counted from the traces of a service that counts its own", (s) => {
+simulated("requests are not counted from the traces of a service that counts its own", async (s) => {
   s.requests(5, 5); // Exported before the first metrics packet.
   s.own(20);
   s.requests(20, 20);
-  assert.deepEqual(s.rows(), {
-    "0 http.duration GET": 5,
+  assert.equal(s.store.memoryTraces!.rows.length, 25);
+  assert.deepEqual(await s.rows(), {
     "0 http.errors /orders/:id": 0,
-    "0 http.errors GET": 5,
     "0 http.requests /orders/:id": 20,
-    "0 http.requests GET server_error": 5,
   });
 });
 
@@ -445,7 +451,7 @@ simulated("counting switches with who counts: at once to the service itself, an 
   assert.equal(evidence().signals.fromTraces, true);
 });
 
-simulated("spans sent as PulseRill packets are not counted: that SDK sends its own metrics", (s) => {
+simulated("spans sent as PulseRill packets are not counted: that SDK sends its own metrics", async (s) => {
   s.store.ingestTraces(
     {
       version: 2,
@@ -462,22 +468,16 @@ simulated("spans sent as PulseRill packets are not counted: that SDK sends its o
     s.f.credential,
     s.clock.now,
   );
-  assert.deepEqual(s.rows(), {});
+  assert.deepEqual(await s.rows(), {});
 });
 
-/** The metric ledger equals the rows stored. */
-const assertMetricLedger = ({ store }: Simulation) =>
-  assert.deepEqual(
-    store.one("SELECT SUM(rows) AS rows,SUM(bytes) AS bytes FROM metric_storage"),
-    store.one("SELECT COUNT(*) AS rows,SUM(estimated_bytes) AS bytes FROM rollups"),
-  );
-
-simulated("requests in traces cost a few series per service, whatever its instances", (s) => {
+simulated("trace-only requests consume no SQLite series, whatever their instances", (s) => {
   for (let pod = 0; pod < 5; pod++) s.send([s.span(), s.span({ code: 500 })], `pod-${pod}`);
-  // Requests by two outcomes, errors and duration, at three resolutions.
-  assert.equal(s.store.one<{ n: number }>("SELECT COUNT(*) AS n FROM series")!.n, 4);
-  assert.equal(s.store.one<{ n: number }>("SELECT COUNT(*) AS n FROM rollups")!.n, 12);
-  assertMetricLedger(s);
+  const signals = s.evidence().signals;
+  assert.deepEqual([signals.requests, signals.errors, signals.samples], [10, 5, 10]);
+  assert.equal(s.store.one("SELECT 1 FROM series"), undefined);
+  assert.equal(s.store.one("SELECT 1 FROM rollups"), undefined);
+  assert.equal(s.store.one("SELECT 1 FROM metric_storage WHERE rows>0 OR bytes>0"), undefined);
   assert.equal(s.store.one("SELECT 1 FROM observations"), undefined);
   assert.equal(s.store.one("SELECT 1 FROM instances WHERE boot<>'traces'"), undefined);
 });
@@ -509,23 +509,70 @@ simulated(
   { NODE_ENV: "test", HM_MAX_APP_POINTS_PER_MINUTE: "500" },
 );
 
-simulated("a series ceiling keeps requests out of the metrics, not their spans, and is reported once an hour", (s) => {
+simulated("the SQLite metric series ceiling cannot suppress requests from ClickHouse", (s) => {
   s.store.run("UPDATE services SET policy=?", JSON.stringify({ maxSeries: 3 }));
   const warnings: unknown[] = [];
   s.store.warn = (fields) => warnings.push(fields);
-  const warning = { code: "span_requests_uncounted", ...s.f.scope, service: "api" };
-  // Four series: requests by two outcomes, errors and duration.
   const both = () => s.send([s.span(), s.span({ code: 500 })]);
   assert.deepEqual(both().rejectReasons, {});
   assert.deepEqual(both().rejectReasons, {});
-  assert.equal(s.store.one<{ n: number }>("SELECT COUNT(*) AS n FROM spans")!.n, 4);
-  assert.equal(s.store.one<{ n: number }>("SELECT COUNT(*) AS n FROM rollups")!.n, 9);
-  assertMetricLedger(s);
-  assert.deepEqual(warnings, [warning]);
+  assert.equal(s.store.memoryTraces!.rows.length, 4);
+  assert.equal(s.store.one("SELECT 1 FROM rollups"), undefined);
+  assert.equal(s.evidence().signals.requests, 4);
   s.clock.now += 3600000;
   both();
   both();
-  assert.deepEqual(warnings, [warning, warning]);
+  assert.equal(s.evidence().signals.errors, 2);
+  assert.deepEqual(warnings, []);
+});
+
+simulated("heartbeat reason text cannot suppress a failure", s => {
+  s.store.run("UPDATE services SET config=json_set(config,'$.diagnostics',json(?))",
+    JSON.stringify({ ...defaultDiagnostics, reasons: [...defaultDiagnostics.reasons, "clickhouse_unavailable"] }));
+  s.minutes(5, () => s.beat("Down", "clickhouse_unavailable"));
+  assert.deepEqual(s.events(), ["opened"]);
+});
+
+simulated("worker heartbeats cannot clear an open trace incident during an outage", s => {
+  s.store.run("UPDATE services SET config=json_set(config,'$.type','worker')");
+  s.minutes(5, () => { s.beat(); s.requests(100, 100); });
+  assert.deepEqual(s.events(), ["opened"]);
+  s.store.clickhouseUnavailable = true;
+  s.minutes(10, s.beat);
+  assert.deepEqual(s.events(), ["opened"]);
+  assert.equal(s.state(), "Unknown clickhouse_unavailable");
+});
+
+simulated("SDK evidence can still open and resolve an incident during a trace outage", s => {
+  s.store.clickhouseUnavailable = true;
+  s.minutes(6, () => { s.beat(); s.own(100, 100); });
+  assert.equal(s.state(), "Degraded api_error_rate");
+  assert.deepEqual(s.events(), ["opened"]);
+  s.minutes(12, () => { s.beat(); s.own(100); });
+  assert.deepEqual(s.events(), ["opened", "resolved"]);
+});
+
+simulated("an unavailable trace store alone opens no incident and cannot resolve an existing one", s => {
+  s.minutes(3, () => s.requests(10));
+  s.store.clickhouseUnavailable = true;
+  s.minutes(6);
+  assert.equal(s.state(), "Unknown clickhouse_unavailable");
+  assert.deepEqual(s.incidents(), []);
+  s.store.clickhouseUnavailable = false;
+  s.minutes(5, () => s.requests(20, 20));
+  assert.deepEqual(s.events(), ["opened"]);
+  s.store.clickhouseUnavailable = true;
+  s.minutes(10, s.beat);
+  assert.equal(s.state(), "Unknown clickhouse_unavailable");
+  assert.deepEqual(s.events(), ["opened"]);
+  assert.equal(s.incidents()[0].resolved, null);
+  // The minutes of the outage are still missing: silence proves nothing yet.
+  s.store.clickhouseUnavailable = false;
+  s.store.tracesLostAt = s.clock.now;
+  s.minutes(4, s.beat);
+  assert.deepEqual(s.events(), ["opened"]);
+  s.minutes(3, s.beat);
+  assert.deepEqual(s.events(), ["opened", "resolved"]);
 });
 
 for (const encoding of encodings)
@@ -575,3 +622,86 @@ for (const encoding of encodings)
       f.destroy();
     }
   });
+
+test("one snapshot covers all services, rejects invalid results and alerts the operator separately", async t => {
+  const now = Date.now(), bucket = Math.floor(now / 60000) * 60000;
+  const histogram = [10, ...Array<number>(12).fill(0)];
+  const service = { app: "restaurant", environment: "test", service: "api" };
+  const sample = { ...service, bucket, requests: 10, errors: 3, timeouts: 1, histogram };
+  const queries: string[] = [];
+  let mode = "available";
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    if (req.url === "/operator") {
+      server.emit("delivery", JSON.parse(body));
+      res.end("ok");
+      return;
+    }
+    queries.push(body);
+    if (mode === "down") res.writeHead(503).end("private");
+    else if (mode === "invalid") res.end(JSON.stringify({ ...sample, requests: 99 }));
+    else res.end([sample, { ...sample, service: "other" }, { ...sample, app: "other" }]
+      .map(row => JSON.stringify(row)).join("\n") + "\n");
+  });
+  const original = process.env.HM_CLICKHOUSE_URL;
+  t.after(() => {
+    if (original === undefined) delete process.env.HM_CLICKHOUSE_URL;
+    else process.env.HM_CLICKHOUSE_URL = original;
+    server.close();
+    server.closeAllConnections();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const url = "http://127.0.0.1:" + (server.address() as { port: number }).port;
+  process.env.HM_CLICKHOUSE_URL = url;
+  const f = fixture({
+    HM_ALERT_URL: url + "/operator", HM_ALERT_IPS: "127.0.0.1",
+    HM_ALERT_ALLOW_LOOPBACK: "1", HM_ALERT_TOKEN: "t".repeat(64),
+  });
+  t.after(() => f.destroy());
+  // Read the fake HTTP service with the fixture's SQLite control state.
+  const store = Object.create(f.store, { memoryTraces: { value: undefined } }) as typeof f.store;
+  const registration = store.service(service)!;
+  const evidence = () => serviceEvidence(store, registration, now);
+  await refreshTraceHealth(store, now);
+  assert.equal(evidence().signals.requests, 10);
+  assert.equal(evidence().signals.errors, 3);
+  assert.equal(evidence().signals.timeouts, 1);
+  assert.equal(evidence().signals.samples, 10);
+  assert.equal(queries.length, 1);
+  assert.match(queries[0], /sumForEachMerge/);
+  assert.match(queries[0], /GROUP BY app, environment, service, minute/);
+  mode = "invalid";
+  // One failed query is no outage; the next one is.
+  await refreshTraceHealth(store, now);
+  assert.equal(store.clickhouseStatus, "normal");
+  assert.equal(evidence().signals.requests, 10);
+  await refreshTraceHealth(store, now);
+  assert.equal(store.clickhouseStatus, "unavailable");
+  assert.equal(evidence().signals.requests, 0);
+  mode = "down";
+  await refreshTraceHealth(store, now);
+  assert.equal(evidence().candidate, "Unknown");
+  const delivery = once(server, "delivery", { signal: AbortSignal.timeout(5000) });
+  const stop = startAlerts(store);
+  try {
+    const [message] = await delivery;
+    assert.deepEqual(message, {
+      version: 1, event: "clickhouse_storage", status: "unavailable", reason: "unavailable",
+    });
+  } finally {
+    stop();
+  }
+  assert.equal(store.one("SELECT 1 FROM incidents"), undefined);
+  mode = "available";
+  await refreshTraceHealth(store, now);
+  assert.equal(store.clickhouseStatus, "normal");
+  assert.equal(evidence().signals.requests, 10);
+  assert.equal(queries.length, 5);
+  // Reads work, but every trace is refused until ClickHouse has its tables.
+  store.tracesReady = false;
+  await refreshTraceHealth(store, now + 1000);
+  assert.equal(store.clickhouseStatus, "unavailable");
+  assert.equal(store.tracesLostAt, now + 1000);
+});

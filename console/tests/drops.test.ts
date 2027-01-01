@@ -100,7 +100,7 @@ test("reasons get plain labels and fixes, largest first, empty ones left out", (
       ["span_quota", "Over spans/sec limit", 200],
     ],
   );
-  assert.match(summary.reasons[0].hint, /HM_MAX_TRACES_PER_MINUTE/);
+  assert.match(summary.reasons[0].hint, /HM_MAX_SPANS_PER_SECOND/);
   assert.match(summary.reasons[1].hint, /HM_MAX_SPANS_PER_SECOND/);
 });
 

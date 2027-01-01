@@ -215,6 +215,7 @@ export type MonitorOptions = {
   maxDiagnosticSeconds?: number;
   maxSeries?: number;
   maxPending?: number;
+  /** Initial export timeout. A timed-out trace packet retries unchanged with a fresh 5 s budget. */
   timeoutMs?: number;
   flushMs?: number;
   timers?: boolean;
@@ -282,14 +283,8 @@ type Packet = {
   retryAt: number;
   /** Spans in a trace packet: bounds what its acknowledgment may report. */
   spans?: number;
-  /**
-   * The parts of a trace packet that timed out, this one among them: the
-   * collector answers the first (under that packet's sequence) with 409
-   * batch_conflict if it stored the packet.
-   */
-  timedOutParts?: Packet[];
-  /** Spans too large for any part when `timedOutParts` were cut. */
-  oversized?: number;
+  /** An earlier upload may have committed. Its exact bytes are the deduplication key. */
+  timedOut?: boolean;
 };
 /**
  * Why a recorded span was not delivered. `buffer_full` and `queue_full`: spans
@@ -574,7 +569,7 @@ function warnOnce(event: ExportErrorEvent) {
       `PulseRill SDK export ${event.kind}${detail ? ` (${detail})` : ""}. ` +
         (event.kind === "rejected" && event.status === 200 && event.code === "trace_quota"
           ? "The collector's per-minute trace quota was full: spans of traces past it were dropped; the rest of the packet was stored. " +
-            "Lower sampleRate or maxTracesPerSecond on each instance, or raise the collector's HM_MAX_TRACES_PER_MINUTE. "
+            "Lower sampleRate or maxTracesPerSecond on each instance, or raise the collector's HM_MAX_SPANS_PER_SECOND (HM_MAX_TRACES_PER_MINUTE before ClickHouse). "
           : event.kind === "rejected" && event.status === 200 && event.code === "span_quota"
           ? "The collector's per-second span quota was full: the spans past it were dropped; the rest of the packet was stored. " +
             "Lower sampleRate or maxTracesPerSecond on each instance, or raise the collector's HM_MAX_SPANS_PER_SECOND. "
@@ -2944,22 +2939,19 @@ export class MonitorClient {
     }
   }
   /**
-   * A trace packet larger than 256 KiB was refused as too large (413) by a
-   * collector or proxy, or got no answer in time (a slow link or a stall):
-   * its spans go out again in place, in packets of at most 256 KiB, the
-   * queued packets cut at the larger size (none attempted yet) too, instead
-   * of each meeting the same refusal or timeout, and later packets are cut
-   * that small: for good after a 413, after a timeout until an accepted
-   * packet's pace would carry 1 MiB in half of timeoutMs.
+   * Use 256 KiB for subsequent packets. Split only unsent packets and a
+   * packet definitively refused as too large. An uncertain packet must keep
+   * its exact body, even when a retry reaches a proxy with a lower limit.
    */
-  private recut(packet: Packet, timedOut: boolean) {
+  private recut(refused?: Packet) {
     this.traceBytes = packetBytes;
-    this.slowTraces = timedOut;
-    this.split(packet, timedOut);
+    this.slowTraces = !refused;
     for (const larger of this.pending.filter(
-      (queued) => queued.kind === "traces" && Buffer.byteLength(queued.body) > packetBytes,
+      (queued) => queued.kind === "traces" &&
+        (queued === refused || queued.attempts === 0) &&
+        Buffer.byteLength(queued.body) > packetBytes,
     ))
-      this.split(larger, false);
+      this.split(larger);
     // The queue keeps its bounds: the newest trace packets that no longer
     // fit are dropped and counted, as when they are queued.
     const limit = this.options.maxPending ?? 12;
@@ -2976,11 +2968,9 @@ export class MonitorClient {
    * Replaces a queued trace packet with packets of at most 256 KiB. They take
    * its place in the trace sequence, the first its sequence, and the later
    * queued trace packets (none attempted yet) move up, so a gap
-   * in the stored sequence is only a missing packet. The collector may have stored
-   * a packet that timed out: it then refuses the first part as
-   * batch_conflict, and none of the parts is sent (dropParts).
+   * in the stored sequence is only a missing packet.
    */
-  private split(packet: Packet, timedOut: boolean) {
+  private split(packet: Packet) {
     const { spans, resource: _resource, ...identity } = JSON.parse(packet.body) as Identity & {
       resource: unknown;
       spans: unknown[];
@@ -3000,7 +2990,6 @@ export class MonitorClient {
         unconfirmed: false,
         retryAt: 0,
         spans: texts.length,
-        ...(timedOut ? { timedOutParts: parts } : {}),
       });
       texts = [];
       bytes = overhead;
@@ -3019,25 +3008,10 @@ export class MonitorClient {
     }
     cut();
     this.droppedSpans.too_large += oversized;
-    if (timedOut && parts[0]) parts[0].oversized = oversized;
     const index = this.pending.indexOf(packet);
     if (index < 0) return;
     this.pending.splice(index, 1, ...parts);
     this.renumber(index + parts.length, parts.length - 1);
-  }
-  /**
-   * The collector stored the timed-out packet that `parts` were cut from (it
-   * refused the first, under that packet's sequence, as batch_conflict): its
-   * spans are stored, so none of the parts is sent, and the later queued
-   * trace packets move back to follow it.
-   */
-  private dropParts(parts: Packet[]) {
-    // Its spans that found no place since are stored too: take them back.
-    this.droppedSpans.too_large -= parts[0]?.oversized ?? 0;
-    for (const part of parts)
-      if (!this.pending.includes(part)) this.droppedSpans.queue_full -= part.spans ?? 0;
-    this.pending = this.pending.filter((queued) => !parts.includes(queued));
-    this.renumber(0, 1 - parts.length);
   }
   /** Moves the queued trace packets from `index` on (none attempted yet) by `shift` in the trace sequence. */
   private renumber(index: number, shift: number) {
@@ -3101,7 +3075,7 @@ export class MonitorClient {
       const started = performance.now();
       const timeout = setTimeout(
         () => controller.abort(),
-        Math.max(1, Math.min(timeoutMs, deadline - started)),
+        Math.max(1, Math.min(packet.timedOut ? 5000 : timeoutMs, deadline - started)),
       );
       packet.attempts++;
       packet.unconfirmed = true;
@@ -3212,6 +3186,7 @@ export class MonitorClient {
         }
         if (
           this.slowTraces &&
+          !packet.timedOut &&
           response.ok &&
           packet.kind === "traces" &&
           // A small packet can pass in one burst on a link that 1 MiB still
@@ -3228,6 +3203,7 @@ export class MonitorClient {
         if (
           status === 413 &&
           packet.kind === "traces" &&
+          !packet.timedOut &&
           errorCode !== "trace_packet_quota" &&
           Buffer.byteLength(packet.body) > packetBytes
         ) {
@@ -3235,15 +3211,7 @@ export class MonitorClient {
           // or a proxy in front of it: not lost, sent again in smaller packets.
           this.consecutiveFailures = 0;
           this.retryAt = 0;
-          this.recut(packet, false);
-        } else if (
-          status === 409 &&
-          errorCode === "batch_conflict" &&
-          packet.timedOutParts?.[0] === packet
-        ) {
-          this.consecutiveFailures = 0;
-          this.retryAt = 0;
-          this.dropParts(packet.timedOutParts);
+          this.recut(packet);
         } else if (
           response.ok ||
           [400, 401, 403, 404, 409, 413, 422].includes(status) ||
@@ -3306,13 +3274,12 @@ export class MonitorClient {
           this.abandonedCalls.add(abandoned);
           this.transportTimeouts++;
           release();
-          if (packet.kind === "traces" && Buffer.byteLength(packet.body) > packetBytes) {
-            // Maybe too large to upload in time (1 MiB in two seconds needs
-            // about 4 Mbit/s), not an outage: its spans go again at once in
-            // the 256 KiB packets an older SDK sent, until an accepted packet
-            // shows that the link carries 1 MiB in time (a stall, a cut-short
-            // pass).
-            this.recut(packet, true);
+          if (packet.kind === "traces" && !packet.timedOut) {
+            // Leave this packet at the head of the trace queue. The next
+            // send pass gives the first retry up to five seconds. Further
+            // timeouts follow the normal outage backoff and attempt limit.
+            packet.timedOut = true;
+            if (this.traceBytes > packetBytes) this.recut();
             continue;
           }
           this.report({ kind: "timeout" });

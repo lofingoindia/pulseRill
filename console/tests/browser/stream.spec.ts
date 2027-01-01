@@ -2,6 +2,38 @@ import { test, expect, signIn, register, ingest, e2ePort } from "./fixtures.js";
 import { harness } from "../harness.js";
 import { randomUUID } from "node:crypto";
 
+test("an outage of ClickHouse is named, and no service reads as never connected", async ({
+  page,
+  monitor,
+}) => {
+  // Like one that sends only traces: it has no heartbeat.
+  register(monitor, { service: "checkout", type: "api" });
+  const store = monitor.store;
+  const row = page.getByRole("row", { name: /checkout/ });
+  const open = () =>
+    page.goto("/services?app=restaurant&environment=production");
+  await signIn(page);
+  try {
+    store.clickhouseUnavailable = true;
+    await open();
+    await expect(page.getByText("ClickHouse is not answering.")).toBeVisible();
+    await expect(row).toContainText("ClickHouse unavailable");
+    await expect(row).not.toContainText("Awaiting");
+    store.clickhouseUnavailable = false;
+    store.diskStatus = "disk_full";
+    await open();
+    await expect(
+      page.getByText("The ClickHouse disk is almost full."),
+    ).toBeVisible();
+  } finally {
+    store.clickhouseUnavailable = false;
+    store.diskStatus = "normal";
+  }
+  await open();
+  await expect(row).toContainText("Awaiting SDK");
+  await expect(page.locator(".notice")).toHaveCount(0);
+});
+
 // A side port so this spec can run beside the shared fixture's server.
 const rotationPort = e2ePort + 2;
 test("L: browser reconnects after actual scoped SSE rotation quietly and preserves an authenticated view", async ({

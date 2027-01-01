@@ -1,3 +1,7 @@
+import { enqueueHistory } from "./history.js";
+import { TraceDemand } from "./trace-policy.js";
+import { MemoryTraces } from "./memory-traces.js";
+import type { TraceResult } from "./trace-ingest.js";
 import Database from "better-sqlite3";
 import {
   chmodSync,
@@ -20,28 +24,6 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { migrations } from "./migrations.js";
-import {
-  addToSummary,
-  backfillTraceSummaries,
-  emptySummary,
-  markBytesSql,
-  otelView,
-  parentsFirst,
-  readSummary,
-  requestMetrics,
-  spanBytesSql,
-  spanRequest,
-  summarize,
-  summaryBackfillEstimate,
-  summaryBackfillNeed,
-  summaryBytesSql,
-  summaryIndexes,
-  traceSpans,
-  writeSummary,
-  type Summary,
-  type SummaryBackfillEstimate,
-  type SpanRow,
-} from "./traces.js";
 import { ExpectedError } from "./expected-error.js";
 import { recordSampling } from "./diagnostics.js";
 import { recordQueueBatch } from "./queues.js";
@@ -53,9 +35,6 @@ import {
   backfillMetricStorage,
   releaseMetricStorage,
   evictMetricStorage,
-  evictTraceStorage,
-  backfillTraceStorage,
-  chargeTraceStorage,
   evictionFloorMs,
   type MetricStorageDelta,
 } from "./storage-capacity.js";
@@ -69,6 +48,7 @@ import {
 import {
   databaseShare,
   defaultPolicy,
+  retentionHours,
   type Configuration,
   type Policy,
 } from "./config.js";
@@ -97,16 +77,7 @@ import {
   type MetricsBatch,
   type Heartbeat,
   type QueueBatch,
-  type TracesPacket,
   type TracesBatchV2,
-  type InternalSpan,
-  type Span,
-  type SpanV2,
-  labelsFromAttributes,
-  normalizeSpanV2,
-  normalizeResource,
-  storedJobFields,
-  storedSpanFields,
   type HealthStatus,
 } from "./protocol.js";
 
@@ -163,6 +134,8 @@ export type Incident = {
   acknowledged: number | null;
   actor: string | null;
 };
+/** The oldest bucket of a resolution, Infinity without rows. */
+export type HistoryStart = (resolution: number) => number;
 export type Query = Scope &
   Labels & {
     service?: string;
@@ -191,69 +164,6 @@ const idleAfter = (lastSeen: number, now: number) =>
 const activeSeriesMs = evictionFloorMs;
 /** How far a packet's end (a v2 trace packet's aside) may be ahead of the collector's clock. */
 export const packetClockSkewMs = 5000;
-/**
- * Stored spans, and cut marks of traces left empty, the trace cuts of one
- * write transaction may read or delete (#222, #225), as many as a v2 packet has spans; maintenance finishes the rest of
- * a cut. The budget is per transaction, not per packet, so the OTLP resource
- * groups of a request and the packets one group commit merges share it.
- * Deleting this many takes about 15 ms on the reference host.
- */
-export const cutSpansPerPacket = 1000;
-/** Spans deleted per statement batch when maintenance finishes a cut. */
-const cutBatchSpans = 250;
-/**
- * Trace ids a trace quota refused whole (#181) that the collector remembers
- * per app and environment, so their later spans are dropped too. Each id is
- * kept until the refusing path's maximum span age after its last refused
- * span (v2: 5 minutes, when a span is too_old; OTLP:
- * HM_OTLP_MAX_SPAN_AGE_SECONDS), so a span of the trace that had ended by
- * then is refused for as long as it could be accepted. A scope keeps at most
- * refusedTraceScopeLimit ids, so its refusals evict only its own oldest.
- * Registrations bound the scopes (HM_MAX_APPS × HM_MAX_ENVIRONMENTS_PER_APP,
- * up to 5000), too many to give each that limit, so all scopes together keep
- * at most refusedTraceLimit, shared equally by the scopes holding ids: one
- * scope's ids are cut by others only when more scopes hold ids, and never
- * below refusedTraceLimit / scopes. Ages only decide how long an id stays;
- * the counts bound memory: filling refusedTraceLimit through OTLP ingest grew
- * the heap by 27 MiB (143 bytes per id, after GC), plus at most one group
- * commit's refusals between trims (16 packets of at most 1000 spans).
- */
-export const refusedTraceScopeLimit = 50000;
-export const refusedTraceLimit = 200000;
-/**
- * Where a cut continues (trace_cuts): every stored span more than `keep`
- * levels below `parent` is cut.
- */
-type CutFrame = { parent: string; keep: number };
-/**
- * Deletes a trace's rows in the given tables, each with one aggregate of
- * their estimated bytes (#213) instead of one per row. Returns the rows
- * deleted and their bytes.
- */
-function deleteTraceRows(
-  store: Store,
-  scope: Scope,
-  trace: string,
-  tables: [table: string, estimate: string][],
-) {
-  let rows = 0,
-    bytes = 0;
-  for (const [table, estimate] of tables) {
-    bytes += store.one<{ bytes: number }>(
-      `SELECT COALESCE(SUM(${estimate}),0) AS bytes FROM ${table} WHERE app=? AND environment=? AND trace=?`,
-      scope.app,
-      scope.environment,
-      trace,
-    )!.bytes;
-    rows += store.run(
-      `DELETE FROM ${table} WHERE app=? AND environment=? AND trace=?`,
-      scope.app,
-      scope.environment,
-      trace,
-    ).changes;
-  }
-  return { rows, bytes };
-}
 export const hash = (value: string) =>
   createHash("sha256").update(value).digest("hex");
 export function permits(credential: Credential, scope: Scope) {
@@ -293,110 +203,13 @@ export function ownDataDirectory(dataDir: string): Database.Database {
   }
   return lock;
 }
-/** Ingest result fields for a trace packet; replays return the recorded ones. */
-function rejectResult(recorded: string | null) {
-  return recorded
-    ? (JSON.parse(recorded) as {
-        rejectedSpans: number;
-        rejectReasons: Record<string, number>;
-      })
-    : { rejectedSpans: 0, rejectReasons: {} as Record<string, number> };
-}
 type SourcePolicy = ReturnType<Store["sourcePolicy"]>["policy"];
 /** One OTLP resource group: a protocol v2 packet without its receipt fields. */
 export type OtlpTraces = Omit<
   TracesBatchV2,
   "version" | "boot" | "sequence" | "start" | "end"
 >;
-/** One OTLP export request across its groups and chunks (see otlp.ts). */
-export type OtlpRequest = {
-  /** The app and the sources already charged one batch for this request. */
-  charged: Set<string>;
-  /** Spans of this request stored so far. */
-  stored: number;
-  /**
-   * The spans (trace/id) this request stored and no cut deleted since: a
-   * later chunk's cut that deletes one reports it as rejected.
-   */
-  inserted: Set<string>;
-};
-const otlpAppKey = (scope: Scope) => "app:" + scope.app;
-const otlpSourceKey = (source: Scope & { service: string }) =>
-  "source:" + JSON.stringify([source.app, source.environment, source.service]);
-/**
- * The boot under which `instances` keeps a trace identity (a real boot is a
- * UUID): trace instances are counted apart from the health instances and
- * never listed by health (see admitTraceInstance).
- */
 export const traceBoot = "traces";
-/**
- * The instance under which `rollups` keeps the requests counted from OTLP
- * server spans: one for the whole service, so they cost a few series however
- * many instances send spans. No sender has it, an instance id is not empty.
- */
-export const spanInstance = "";
-/** Stored columns of a v1 span: the v1 columns as before; v2 columns empty
- * (its OpenTelemetry view is derived on read with spanFromV1). */
-function v1Columns(span: Span) {
-  return {
-    name: span.name,
-    link: span.link ?? null,
-    kind: span.kind as string,
-    error: span.error ?? null,
-    attributes: canonicalLabels(span.attributes),
-    boundary: span.boundary ?? "legacy",
-    captureReason: span.captureReason ?? "legacy",
-    producer: span.producer ? JSON.stringify(span.producer) : null,
-    job: span.job ? JSON.stringify(span.job) : null,
-    otelKind: null,
-    statusCode: null,
-    statusMessage: null,
-    traceState: null,
-    otelAttributes: null,
-    events: null,
-    links: null,
-    droppedAttributes: 0,
-    droppedEvents: 0,
-    droppedLinks: 0,
-    resource: null,
-  };
-}
-/** Stored columns of a normalized v2 span. The v1 columns hold the mapped v1
- * vocabulary (what the v1 filters, facets and reads see): the label column
- * holds the labels its attributes give (labelsFromAttributes), unregistered
- * like every v2 value, and the link, producer and job columns what its links
- * and job attributes give (storedJobFields). The OpenTelemetry columns keep
- * the span unchanged. */
-function v2Columns(span: InternalSpan, resource: number) {
-  const v1 = storedSpanFields(span),
-    job = storedJobFields(span);
-  return {
-    // The stored name (see normalizeSpanV2: URL secrets redacted, fetch
-    // client spans named like HTTP client spans).
-    name: span.name,
-    link: job.link ?? null,
-    kind: v1.kind as string,
-    error: v1.error,
-    attributes: canonicalLabels(labelsFromAttributes(span.attributes)),
-    boundary: v1.boundary,
-    captureReason: v1.captureReason,
-    producer: job.producer ? JSON.stringify(job.producer) : null,
-    job: job.job ? JSON.stringify(job.job) : null,
-    otelKind: span.kind,
-    statusCode: span.status.code,
-    statusMessage: span.status.message ?? null,
-    traceState: span.traceState ?? null,
-    otelAttributes: Object.keys(span.attributes).length
-      ? JSON.stringify(span.attributes)
-      : null,
-    events: span.events.length ? JSON.stringify(span.events) : null,
-    links: span.links.length ? JSON.stringify(span.links) : null,
-    droppedAttributes: span.droppedAttributesCount,
-    droppedEvents: span.droppedEventsCount,
-    droppedLinks: span.droppedLinksCount,
-    resource,
-  };
-}
 /**
  * Startup work that may take minutes on a large database, reported by the
  * Store constructor as it begins; "done" follows the last of them.
@@ -404,6 +217,7 @@ function v2Columns(span: InternalSpan, resource: number) {
 export type StartupWork =
   | { phase: "copying"; from: number; to: number }
   | { phase: "migrating"; from: number; to: number }
+  | { phase: "history" }
   | { phase: "checking" }
   | { phase: "done" };
 export function rejectNewerSchema(version: number) {
@@ -444,6 +258,35 @@ export function storageUse(config: Configuration) {
   };
 }
 export class Store {
+  readonly memoryTraces?: MemoryTraces;
+  /**
+   * ClickHouse was seen to hold every metric and event of this database, so
+   * only the recent rows must stay here (see history.ts).
+   */
+  historyCopied = false;
+  readonly demand: TraceDemand;
+  diskStatus: "normal" | "low_disk" | "disk_full" = "normal";
+  clickhouseUnavailable = false;
+  /** False until ClickHouse has the tables: reads may work, traces are refused. */
+  tracesReady = true;
+  /** When traces were last missing: ClickHouse was down or refused writes. */
+  tracesLostAt = -Infinity;
+  get clickhouseStatus() {
+    return this.clickhouseUnavailable || !this.tracesReady ? "unavailable" as const : this.diskStatus;
+  }
+  recordTraces(results: TraceResult[], now = Date.now()) {
+    this.transaction(() => {
+      this.withTransaction(()=>this.demand.observe(results,now));
+      for (const id of new Set(results.map(r=>r.credential)))
+        this.run("UPDATE credentials SET last_used=? WHERE id=?", now, id);
+      for (const result of results) for (const d of result.drops) {
+        this.run("INSERT INTO span_rejects(app,environment,service,bucket,reason,spans,traces) VALUES(?,?,?,?,?,?,?) ON CONFLICT(app,environment,service,bucket,reason) DO UPDATE SET spans=spans+excluded.spans,traces=traces+excluded.traces",
+          d.app,d.environment,d.service,Math.floor(now/3600000)*3600000,d.reason,d.spans,d.traces);
+        if (d.reason === "span_quota") this.withTransaction(()=>this.quotaDropped(d,d.reason,d.spans,d.traces,now));
+      }
+      this.bump();
+    });
+  }
   readonly db: Database.Database;
   readonly pageBytes: number;
   readonly filename: string;
@@ -453,20 +296,6 @@ export class Store {
   private readonly lock: Database.Database;
   failure: string | null = null;
   lastWriteMs = 0;
-  /**
-   * What is left of the current write transaction's cutSpansPerPacket
-   * budget (#222); reset when an outermost transaction starts.
-   */
-  private cutBudget = 0;
-  /**
-   * Refused trace ids by app and environment, then trace, least recently
-   * refused first, with the quota that refused each (see refusedTraceLimit).
-   * In memory only: a restart forgets them.
-   */
-  private readonly refusedTraces = new Map<
-    string,
-    Map<string, { reason: string; until: number }>
-  >();
   /**
    * Per open transaction, outermost first: what undoes its in-memory changes
    * if it rolls back, and what runs once the outermost one commits.
@@ -480,8 +309,6 @@ export class Store {
     string,
     { at: number; spans: number; traces: number }
   >();
-  /** When countRequests last warned, by service. */
-  private readonly uncountedWarnings = new Map<string, number>();
   /** Receives the rate-limited quota drop warning (the server's logger). */
   warn: (fields: object, message: string) => void = () => {};
   private maintenanceCursor = 0;
@@ -507,6 +334,8 @@ export class Store {
     readonly config: Configuration,
     startupWork?: (work: StartupWork) => void,
   ) {
+    this.demand = new TraceDemand(config.maxSpansPerSecond, config.spanBurstSeconds/10);
+    if (process.env.NODE_TEST_CONTEXT) this.memoryTraces = new MemoryTraces(config,this);
     this.lock = ownDataDirectory(config.dataDir);
     this.filename = join(config.dataDir, "monitor.sqlite");
     let copied = false;
@@ -539,26 +368,11 @@ export class Store {
       this.db.pragma("synchronous = FULL");
       this.db.pragma("wal_autocheckpoint = 256");
       this.db.pragma("journal_size_limit = 4194304");
-      const summariesPending = () =>
-        this.one(
-          "SELECT 1 FROM metadata WHERE key='trace_summary_backfill'",
-        ) !== undefined;
-      // Disk for the span parent index (schema 13), measured at about 63-72
-      // bytes per span: the checkpoint after its commit copies it into the
-      // file while the WAL still holds it (#127), so reserve 160.
-      const spanParentIndexBytes = () =>
-        131072 +
-        this.one<{ count: number }>("SELECT COUNT(*) AS count FROM spans")!
-          .count *
-          160;
-      let summaries: SummaryBackfillEstimate | undefined;
-      // Runs the pending migrations in the current transaction. It stops
-      // after schema 12 while stored spans still need their trace summaries:
-      // that backfill commits in batches of its own (backfillTraceSummaries,
-      // #127), and the later migrations run once it has finished.
+      // Keep historical DDL intact for rollback. Reserve space for the schema
+      // 13 index without querying any retired trace tables.
+      const spanParentIndexBytes = () => 131072 + Number(this.db.pragma("page_count", { simple: true })) * Number(this.db.pragma("page_size", { simple: true }));
       const migrate = () => {
         const version = schemaVersion();
-        if (version === 12 && summariesPending()) return;
         for (const migration of migrations.filter((m) => m.version > version)) {
           if (migration.version === 11 && version > 0) {
             // The event read index is optional growth on an existing database.
@@ -572,50 +386,7 @@ export class Store {
           if (migration.version === 13 && version > 0)
             this.migrationSpace(13, "span parent index", spanParentIndexBytes());
           this.db.exec(migration.sql);
-          // The trace storage ledger of stored traces (#213).
-          if (migration.version === 15) backfillTraceStorage(this);
           this.db.pragma(`user_version = ${migration.version}`);
-          if (
-            migration.version === 12 &&
-            this.one("SELECT 1 FROM spans LIMIT 1") !== undefined
-          ) {
-            for (const index of Object.keys(summaryIndexes))
-              this.db.exec(`DROP INDEX ${index}`);
-            // The whole backfill, and the schema 13 index after it, must fit
-            // before schema 12 commits: short of disk, the database keeps
-            // the schema it had and an older release still opens it (#127).
-            const what = "trace summaries and the span parent index (schema 13)";
-            try {
-              summaries = summaryBackfillEstimate(this);
-            } catch (error) {
-              if ((error as { code?: string }).code !== "SQLITE_FULL") throw error;
-              // Too full for the estimate's sample itself (it can spill tens
-              // of MiB to the WAL, which still holds them now). What the
-              // backfill needs is not known; the schema 13 reserve is the
-              // least the check below would ask for.
-              const free = this.storage().freeBytes,
-                headroom = this.config.diskHeadroomBytes,
-                least = spanParentIndexBytes() + headroom - free,
-                mib = (bytes: number) => Math.ceil(bytes / 1048576);
-              throw new ExpectedError(
-                `Schema migration 12 could not estimate the free disk for the ${what}: the disk filled while it wrote a sample of the summaries, rolled back. ${
-                  least > 0
-                    ? `They need more than ${mib(spanParentIndexBytes())} MiB, keeping HM_DISK_HEADROOM_MB (${mib(headroom)} MiB) free; free at least ${mib(least)} MiB, likely more, and start again`
-                    : `The volume reports ${mib(free)} MiB free; check for a disk quota or another process filling it, free more disk and start again`
-                }; the next start estimates again (this migration wrote nothing)`,
-                { cause: error },
-              );
-            }
-            this.migrationSpace(
-              12,
-              what,
-              summaryBackfillNeed(this, summaries, {
-                after: spanParentIndexBytes(),
-              }),
-            );
-            this.run("INSERT INTO metadata VALUES('trace_summary_backfill',1)");
-            return;
-          }
         }
       };
       this.transaction(() => {
@@ -648,8 +419,6 @@ export class Store {
             to: migrations.at(-1)!.version,
           });
         migrate();
-        // Claimed before an unfinished backfill continues, so a crash during
-        // it also makes the next start check the file.
         this.run(
           "INSERT OR REPLACE INTO collector_owner VALUES(1,?,?)",
           process.pid,
@@ -657,9 +426,7 @@ export class Store {
         );
       });
       claimed = true;
-      if (summariesPending()) backfillTraceSummaries(this, summaries);
       this.transaction(() => {
-        migrate();
         // Estimates are derived data. Refresh older coefficients/configurations without
         // rewriting operator definitions, revisions or audit records at restart.
         for (const row of this.all<{ definition: string }>(
@@ -725,7 +492,6 @@ export class Store {
   }
   transaction<T>(work: () => T): T {
     const start = performance.now();
-    if (!this.db.inTransaction) this.cutBudget = cutSpansPerPacket;
     const memory: (typeof this.transactionMemory)[number] = {
       undo: [],
       committed: [],
@@ -885,7 +651,7 @@ export class Store {
       maxSeries: this.config.maxSeries,
       maxInstances: this.config.maxInstances,
       maxBatchesPerMinute: this.config.requestsPerMinute,
-      maxPointsPerMinute: this.config.maxAppPointsPerMinute,
+      maxPointsPerMinute: Math.min(50000,this.config.maxAppPointsPerMinute),
     };
     const policy = sourcePolicySchema.parse({
       ...defaults,
@@ -1223,7 +989,7 @@ export class Store {
       )!;
     });
   }
-  private metricKind(
+  metricKind(
     scope: Scope & { service: string },
     name: string,
   ): MetricKind | undefined {
@@ -1231,7 +997,7 @@ export class Store {
       ? catalog[name as MetricName]
       : this.customDefinition(scope, name)?.kind;
   }
-  private metricBuckets(
+  metricBuckets(
     scope: Scope & { service: string },
     name: string,
   ): readonly number[] {
@@ -1388,10 +1154,7 @@ export class Store {
         this.config.maxRetentionDays,
         Math.max(this.config.minRetentionDays, policy[key]),
       );
-    policy.traceHours = Math.min(
-      policy.traceHours,
-      this.config.maxRetentionDays * 24,
-    );
+    policy.traceHours = retentionHours(policy.traceHours, this.config.maxRetentionDays);
     return {
       policy,
       revision: row?.revision ?? 0,
@@ -1442,7 +1205,7 @@ export class Store {
     if (
       policy.minuteDays > policy.fiveMinuteDays ||
       policy.fiveMinuteDays > policy.hourlyDays ||
-      policy.traceHours > this.config.maxRetentionDays * 24 ||
+      policy.traceHours !== retentionHours(policy.traceHours, this.config.maxRetentionDays) ||
       policy.sampleRate > this.config.maxSampleRate ||
       policy.probeSeconds < this.config.minProbeSeconds
     )
@@ -1648,7 +1411,7 @@ export class Store {
    * Retry-After is when the oldest active identity goes idle. A restart is
    * never refused (a crash loop is when telemetry matters most): the instance
    * keeps its newest bootsPerInstance boots instead. Trace identities are not
-   * counted here (see admitTraceInstance).
+   * counted here.
    */
   private admitInstance(
     identity: Scope & { service: string; instance: string; boot: string },
@@ -1723,55 +1486,6 @@ export class Store {
       now,
     );
   }
-  /**
-   * Instance admission of trace identities (every trace route and
-   * credential): the same bound as admitInstance (maxInstances identities
-   * active within activeInstanceMs), counted apart in rows with boot
-   * traceBoot. Traces never take a health instance slot or show in health, so
-   * a services (Collector) credential cannot crowd out a source's heartbeats
-   * (#167), and trace instance cardinality stays bounded (#166).
-   */
-  private admitTraceInstance(
-    identity: Scope & { service: string; instance: string },
-    sourcePolicy: SourcePolicy,
-    now: number,
-  ) {
-    const source = [identity.app, identity.environment, identity.service];
-    const seen = this.one<{ last_seen: number }>(
-      "SELECT last_seen FROM instances WHERE app=? AND environment=? AND service=? AND instance=? AND boot=?",
-      ...source,
-      identity.instance,
-      traceBoot,
-    );
-    if (!seen || seen.last_seen <= now - activeInstanceMs) {
-      // Idle trace identities are kept for nothing else.
-      this.run(
-        "DELETE FROM instances WHERE app=? AND environment=? AND service=? AND boot=? AND last_seen<=?",
-        ...source,
-        traceBoot,
-        now - activeInstanceMs,
-      );
-      const active = this.one<{ count: number; oldest: number }>(
-        "SELECT COUNT(*) AS count,MIN(last_seen) AS oldest FROM instances WHERE app=? AND environment=? AND service=? AND boot=?",
-        ...source,
-        traceBoot,
-      )!;
-      if (active.count >= sourcePolicy.maxInstances)
-        throw new MonitorError(
-          429,
-          "instance_identity_limit",
-          undefined,
-          idleAfter(active.oldest, now),
-        );
-    }
-    this.run(
-      "INSERT INTO instances VALUES(?,?,?,?,?,?) ON CONFLICT(app,environment,service,instance,boot) DO UPDATE SET last_seen=MAX(last_seen,excluded.last_seen)",
-      ...source,
-      identity.instance,
-      traceBoot,
-      now,
-    );
-  }
   private receipt(
     identity: Omit<Identity, "version">,
     kind: IngestKind,
@@ -1811,18 +1525,9 @@ export class Store {
         result: existing.result,
       };
     }
-    const traceV2 =
-      kind === "traces" && (payload as TracesPacket).version === 2;
     const points =
       kind === "metrics"
         ? (payload as MetricsBatch).metrics.length
-        : kind === "traces"
-          ? // v2 spans are budgeted by HM_MAX_SPANS_PER_SECOND, not as metric
-            // points, so a full 1000-span packet fits any points setting. v1
-            // keeps its accounting (at most 128 spans per packet).
-            traceV2
-            ? 0
-            : (payload as TracesPacket).spans.length
           : kind === "events"
             ? (payload as { events: unknown[] }).events.length
             : kind === "queues"
@@ -1837,14 +1542,13 @@ export class Store {
       identity.end < identity.start ||
       identity.end - identity.start > 60000 ||
       identity.end >
-        now + (traceV2 ? this.config.traceClockSkewMs : packetClockSkewMs) ||
+        now + packetClockSkewMs ||
       identity.start < now - 300000 ||
       Math.floor(identity.start / 60000) !==
         Math.floor(Math.max(identity.start, identity.end - 1) / 60000)
     )
       throw new MonitorError(422, "timestamp_window");
-    if (kind === "traces") this.admitTraceInstance(identity, sourcePolicy, now);
-    else this.admitInstance(identity, sourcePolicy, now);
+    this.admitInstance(identity, sourcePolicy, now);
     if (
       kind === "metrics" &&
       this.one(
@@ -1879,52 +1583,16 @@ export class Store {
       result: null,
     };
   }
-  /**
-   * The admission of one OTLP resource group (see ingestOtlpTraces): the
-   * receipt's source, quota and instance checks, without a receipt (OTLP has
-   * no boot or sequence). One request is one batch for the app and one for
-   * each of its sources, whatever its size: spans are budgeted by
-   * HM_MAX_SPANS_PER_SECOND and HM_MAX_TRACES_PER_MINUTE instead.
-   */
-  private otlpAdmission(
-    group: TracesBatchV2,
-    credential: Credential,
-    request: OtlpRequest,
-    now: number,
-  ) {
-    const { service, sourcePolicy } = this.admitSource(
-      group,
-      credential,
-      "traces",
-    );
-    if (!request.charged.has(otlpAppKey(group)))
-      this.chargeIngest(group.app, 0, now);
-    if (!request.charged.has(otlpSourceKey(group)))
-      this.chargeSource(group, sourcePolicy, 0, now);
-    this.admitTraceInstance(group, sourcePolicy, now);
-    this.run(
-      "UPDATE credentials SET last_used=? WHERE id=?",
-      now,
-      credential.id,
-    );
-    return { duplicate: false, service, sourcePolicy, result: null };
-  }
-  /**
-   * One metrics packet, or (with `admitted`) the requests counted from the
-   * spans of an admitted trace packet: those have no receipt of their own and
-   * cost no metric points, since the quotas of spans and traces bound them.
-   */
   ingestMetrics(
     batch: MetricsBatch,
     credential: Credential,
     now = Date.now(),
-    admitted?: ReturnType<Store["receipt"]>,
   ) {
-    if (!admitted && batch.metrics.length > this.config.maxBatchMetrics)
+    if (batch.metrics.length > this.config.maxBatchMetrics)
       throw new MonitorError(413, "batch_limit");
     return this.transaction(() => {
       const receipt =
-        admitted ?? this.receipt(batch, "metrics", batch, credential, now);
+        this.receipt(batch, "metrics", batch, credential, now);
       // Entries dropped one by one (see below) are reported in the ack.
       const rejected = {
         rejectedMetrics: 0,
@@ -1941,6 +1609,7 @@ export class Store {
         return { duplicate: true, sequence: this.sequence(), ...rejected };
       this.ensureStorage();
       const seen = new Set<string>();
+      const snapshots: Omit<Rollup, "estimated_bytes">[] = [];
       const storageChanges = new Map<string, MetricStorageDelta>();
       const pageBytes = this.pageBytes;
       // A packet can dirty substantially more than the fixed metadata reserve,
@@ -2129,6 +1798,7 @@ export class Store {
             custom?.kind,
             estimatedBytes,
           );
+          if (!this.memoryTraces) snapshots.push(change.snapshot);
           const kind = custom ? "custom" : "builtin",
             key = resolution + kind;
           const current = storageChanges.get(key) ?? {
@@ -2148,7 +1818,7 @@ export class Store {
       }
       // receipt() charged every entry to the point budgets; a dropped entry
       // stores nothing, so it is refunded in the same transaction.
-      if (!admitted && rejected.rejectedMetrics) {
+      if (rejected.rejectedMetrics) {
         const bucket = Math.floor(now / 60000) * 60000;
         this.run(
           "UPDATE ingest_quota SET points=points-? WHERE app IN ('*',?) AND bucket=?",
@@ -2167,6 +1837,7 @@ export class Store {
       }
       // The app's share is kept by maintenance evicting its oldest rows
       // (size-based retention, #190), never by refusing new metrics.
+      enqueueHistory(this,"metric_rollups",batch,snapshots,now);
       recordMetricStorage(this, batch, storageChanges.values(), now);
       this.bump();
       return {
@@ -2238,6 +1909,12 @@ export class Store {
       );
     const charged = previous?.estimated_bytes ? 0 : estimatedBytes;
     return {
+      snapshot: {
+        app:batch.app,environment:batch.environment,service:batch.service,instance:batch.instance,
+        metric:metric.name,labels,resolution,bucket,value,
+        count:values[1] as number,sum:values[2] as number,buckets:values[3] as string,
+        measured:values[4] as number,received:now,
+      },
       bytes: charged,
       rows: charged ? 1 : 0,
       newBytes: previous ? 0 : estimatedBytes,
@@ -2344,18 +2021,29 @@ export class Store {
         throw new MonitorError(422, "diagnostic_not_registered");
       if (!receipt.duplicate) {
         this.ensureStorage(false, 65536);
-        for (const event of batch.events)
-          this.run(
-            "INSERT INTO events(app,environment,service,received,measured,code,severity,duration) VALUES(?,?,?,?,?,?,?,?)",
-            batch.app,
-            batch.environment,
-            batch.service,
-            now,
-            batch.end,
-            event.code,
-            event.severity,
-            event.durationMs ?? null,
-          );
+        // Only the id comes from SQLite: it goes on from the imported events.
+        const last = this.one<{ seq: number }>(
+          "UPDATE sqlite_sequence SET seq=seq+? WHERE name='events' RETURNING seq",
+          batch.events.length,
+        )!.seq;
+        const events = batch.events.map((event, i) => ({
+          id: last - batch.events.length + 1 + i,
+          app: batch.app,
+          environment: batch.environment,
+          service: batch.service,
+          received: now,
+          measured: batch.end,
+          code: event.code,
+          severity: event.severity,
+          duration: event.durationMs ?? null,
+        }));
+        enqueueHistory(this, "events", batch, events, now);
+        if (this.memoryTraces)
+          for (const event of events)
+            this.run(
+              `INSERT INTO events(${Object.keys(event).join(",")}) VALUES(?,?,?,?,?,?,?,?,?)`,
+              ...Object.values(event),
+            );
         this.bump();
       }
       return {
@@ -2363,951 +2051,6 @@ export class Store {
         sequence: this.sequence(),
       };
     });
-  }
-  /**
-   * A protocol v1 or v2 trace packet, or (with `otlp`) one OTLP resource
-   * group as a v2 packet without a receipt (see ingestOtlpTraces).
-   */
-  ingestTraces(
-    batch: TracesPacket,
-    credential: Credential,
-    now = Date.now(),
-    otlp?: { request: OtlpRequest; invalidSpans: number },
-  ) {
-    // HM_MAX_SPANS is a per-trace cap. v1 has always also applied it to the
-    // packet; v2 enforces it per trace below, so a packet spanning many
-    // traces is not rejected for its width.
-    if (batch.version === 1 && batch.spans.length > this.config.maxSpans)
-      throw new MonitorError(413, "span_limit");
-    return this.transaction(() => {
-      const receipt = otlp
-        ? this.otlpAdmission(
-            batch as TracesBatchV2,
-            credential,
-            otlp.request,
-            now,
-          )
-        : this.receipt(batch, "traces", batch, credential, now);
-      if (receipt.duplicate)
-        return {
-          duplicate: true,
-          sequence: this.sequence(),
-          ...rejectResult(receipt.result),
-        };
-      this.ensureStorage(true);
-      // A packet wider than an entire minute can never succeed by waiting.
-      // Check after receipt replay so a later policy change cannot revoke an
-      // ACK. OTLP has no such refusal: traces past the minute's quota are
-      // refused one by one (trace_quota below).
-      if (
-        !otlp &&
-        new Set(batch.spans.map((span) => span.traceId)).size >
-          this.config.maxTracesPerMinute
-      )
-        throw new MonitorError(413, "trace_packet_quota");
-      if (batch.version === 2) {
-        // The identity fields are authoritative; a resource may only repeat
-        // them (#160). Read the raw values: normalization may drop a key past
-        // 128 attributes. service.name keeps its own code.
-        const attributes = batch.resource.attributes;
-        const name = attributes["service.name"];
-        if (name !== undefined && name !== batch.service)
-          throw new MonitorError(422, "resource_service_mismatch");
-        for (const [key, value] of [
-          ["service.namespace", batch.app],
-          ["deployment.environment.name", batch.environment],
-          ["service.instance.id", batch.instance],
-        ] as const)
-          if (Object.hasOwn(attributes, key) && attributes[key] !== value)
-            throw new MonitorError(422, "resource_identity_mismatch");
-      }
-      // v2 spans per app and environment, in 10-second windows, charged
-      // with the spans this packet stores (#131): a dropped span costs
-      // nothing. v1 packets (at most 128 spans, counted as metric points by
-      // the ingest budget) are not counted, so v1 behaviour is unchanged and
-      // one environment cannot starve another. v2 and OTLP judge both trace
-      // quotas per trace, not per packet (#181, see below).
-      const window = Math.floor(now / 10000) * 10000;
-      let windowSpans: number | undefined,
-        storedSpans = 0;
-      // Spans this packet stored: a later cut in the packet that deletes one
-      // takes back its quota charge.
-      const inserted = new Set<string>();
-      // OTLP: the requests of the server spans this packet stored.
-      const requests: ReturnType<typeof spanRequest>[] = [];
-      // OTLP: spans of this request (an earlier chunk included) that a cut
-      // deleted. The request has not been answered yet, so they are reported
-      // as trace_cycle_or_depth rejects instead of as stored.
-      let requestCut = 0;
-      const cutEarlier: string[] = [];
-      const minute = Math.floor(now / 60000) * 60000;
-      const scope = { app: batch.app, environment: batch.environment };
-      let minuteTraces: number | undefined;
-      const windowUsed = () =>
-        (windowSpans ??=
-          this.one<{ spans: number }>(
-            "SELECT spans FROM span_quota WHERE app=? AND environment=? AND bucket=?",
-            batch.app,
-            batch.environment,
-            window,
-          )?.spans ?? 0);
-      const minuteUsed = () =>
-        (minuteTraces ??= this.one<{ count: number }>(
-          "SELECT COUNT(*) AS count FROM trace_quota WHERE app=? AND bucket=?",
-          batch.app,
-          minute,
-        )!.count);
-      const traceCounted = (trace: string) =>
-        !!this.one(
-          "SELECT trace FROM trace_quota WHERE app=? AND environment=? AND bucket=? AND trace=?",
-          batch.app,
-          batch.environment,
-          minute,
-          trace,
-        );
-      // Per packet: each touched trace's summary row (with its cut-mark
-      // count) is read once and written once. Every per-span check is a
-      // bounded number of primary-key lookups: duplicate id, the span's
-      // stored ancestors (at most HM_MAX_TRACE_DEPTH) and the chains already
-      // waiting on its id (trace_gaps), so no check loads a whole stored
-      // trace. A cut that deletes stored spans leaves the summary wider than
-      // the spans; it is recomputed from them, reading at most HM_MAX_SPANS
-      // stored spans per packet, and the rest by maintenance (#203).
-      type TraceState = {
-        summary: Summary;
-        /** The stored summary row's estimated bytes (0 for a new trace). */
-        summaryBytes: number;
-        /** Cut marks (height-0 trace_gaps rows) of the trace. */
-        marks: number;
-        /** The marks count on the stored summary row. */
-        storedMarks: number;
-        /** The bytes the failed trace takes of the kept part (0: none). */
-        kept: number;
-        /** trace_quota was checked for this minute. */
-        charged: boolean;
-        /** This packet added the trace's trace_quota row. */
-        quotaRow: boolean;
-        /** Spans this packet stored and did not cut again. */
-        stored: number;
-        changed: boolean;
-        /**
-         * A cut deleted stored spans. The summary's span and error counts
-         * stay exact; its times, services, flags and facets may be wider.
-         */
-        pruned: boolean;
-      };
-      const traces = new Map<string, TraceState>();
-      // Estimated bytes and summary rows this packet adds to the scope's
-      // trace storage ledger (#213); negative when a cut deletes more.
-      let storageBytes = 0,
-        storedTraces = 0,
-        keptBytes = 0;
-      const traceOf = (trace: string) => {
-        let state = traces.get(trace);
-        if (!state) {
-          const stored = readSummary(this, scope, trace);
-          // A trace with no summary has no stored span and so no cut mark.
-          state = {
-            summary: stored?.summary ?? emptySummary(),
-            summaryBytes: stored?.bytes ?? 0,
-            marks: stored?.marks ?? 0,
-            storedMarks: stored?.marks ?? 0,
-            kept: stored?.kept ?? 0,
-            charged: false,
-            quotaRow: false,
-            stored: 0,
-            changed: false,
-            pruned: false,
-          };
-          traces.set(trace, state);
-        }
-        return state;
-      };
-      // v1 packets are atomic: the first failing span rejects the packet with
-      // the same codes as before. v2 drops a failing span and counts it.
-      // OTLP spans that failed the v2 span schema before storage: counted
-      // with the source's other rejects (diagnostics).
-      const rejects = new Map<string, number>(
-        otlp?.invalidSpans ? [["invalid_span", otlp.invalidSpans]] : [],
-      );
-      const fail = (status: number, code: string, reason = code) => {
-        if (batch.version === 1) throw new MonitorError(status, code);
-        rejects.set(reason, (rejects.get(reason) ?? 0) + 1);
-      };
-      // v2 traces refused whole by a quota, this packet's and remembered
-      // ones (refusedTraces), with the reason; and the traces this packet
-      // refused, by reason (span_rejects.traces). A remembered refusal was
-      // counted by the packet that made it: the memory changes only with
-      // the transactions that commit, so a rolled-back refusal is judged and
-      // counted again on the retry.
-      const refused = new Map<string, string>();
-      const refusedNow = new Map<string, number>();
-      const scopeKey = JSON.stringify([batch.app, batch.environment]);
-      const refusal = (trace: string) => {
-        let reason = refused.get(trace);
-        if (reason === undefined) {
-          const remembered = this.refusedTraces.get(scopeKey)?.get(trace);
-          if (remembered && remembered.until > now)
-            refused.set(trace, (reason = remembered.reason));
-        }
-        return reason;
-      };
-      // How long ago a v2 or OTLP span may have ended (too_old).
-      const maxSpanAge = otlp
-        ? this.config.otlpMaxSpanAgeSeconds * 1000
-        : 300000;
-      const parentOf = (trace: string, id: string) =>
-        this.one<{ parent: string | null }>(
-          "SELECT parent FROM spans WHERE app=? AND environment=? AND trace=? AND id=?",
-          batch.app,
-          batch.environment,
-          trace,
-          id,
-        );
-      // Depth counts a span's chain from its highest stored ancestor, so a
-      // trace keeps its first HM_MAX_TRACE_DEPTH levels whatever order its
-      // spans arrive in (the SDK exports a child before its parent). A v2
-      // span that is dropped for a cycle or depth, and every span below it,
-      // is cut for the trace's lifetime: a trace_gaps row with height 0 (a
-      // real missing-parent height is at least 1) refuses any later span
-      // that has its id or hangs below it, in this packet or a later one.
-      // Spans already stored below a cut span, or that end up deeper than
-      // the limit when their late ancestors arrive, are deleted and counted
-      // in span_rejects, so a stored trace never holds a fragment past the
-      // cut. v1 packets reject instead and change nothing.
-      const depth = this.config.maxTraceDepth;
-      const gapOf = (trace: string, id: string) =>
-        this.one<{ height: number }>(
-          "SELECT height FROM trace_gaps WHERE app=? AND environment=? AND trace=? AND parent=?",
-          batch.app,
-          batch.environment,
-          trace,
-          id,
-        )?.height;
-      // The cuts of one write transaction read or delete at most
-      // cutSpansPerPacket stored spans (#222), plus the children of one
-      // span: every packet and OTLP group in the transaction draws on
-      // this.cutBudget, also a packet whose savepoint rolls back. A cut with
-      // more below it records where it stopped in trace_cuts, and maintenance
-      // finishes it (finishCuts).
-      // Walks down from `frame`, depth first, while the budget lasts.
-      const cutFrom = (
-        trace: string,
-        state: TraceState,
-        frame: CutFrame,
-        removed: Map<string, number>,
-      ) => {
-        const stack = [frame];
-        while (stack.length && this.cutBudget > 0) {
-          const step = this.cutStep(
-            scope,
-            trace,
-            stack.at(-1)!,
-            this.cutBudget,
-            this.config.maxSpans - state.marks,
-          );
-          this.cutBudget -= step.read;
-          if (step.done) stack.pop();
-          stack.push(...step.below);
-          const cut = step.cut;
-          storageBytes += cut.bytes;
-          // A deleted span hangs below the cut, so it is never the root.
-          state.summary.spans -= cut.spans.length;
-          state.summary.errors -= cut.failed;
-          state.marks += cut.marks;
-          // Emptying a trace deletes its marks below, up to HM_MAX_SPANS of
-          // them: the budget pays for those too (#225).
-          if (cut.spans.length && !state.summary.spans)
-            this.cutBudget -= state.marks;
-          for (const span of cut.spans) {
-            const key = trace + "/" + span.id;
-            if (inserted.delete(key)) {
-              state.stored--;
-              storedSpans--;
-              if (otlp) requestCut++;
-            } else if (otlp?.request.inserted.has(key)) {
-              cutEarlier.push(key);
-              requestCut++;
-            }
-            removed.set(span.service, (removed.get(span.service) ?? 0) + 1);
-          }
-        }
-        for (const rest of stack) this.saveCut(scope, trace, rest);
-      };
-      // Cuts `top` (at level `level` of its stored chain) if level is past
-      // the limit, and every stored span below it past the limit. The walk
-      // goes down from `top` through the parent index, so it reads only the
-      // spans below `top`, and none when no span waits on `top`.
-      //
-      // A trace keeps at most HM_MAX_SPANS cut marks. A trace with that many
-      // stores no further span (trace_span_limit), and the count never drops
-      // while the trace has a stored span, so a cut made then needs no
-      // mark: nothing can be stored below it.
-      const prune = (trace: string, top: string, level: number) => {
-        const state = traceOf(trace);
-        // The id's trace_gaps height: the spans that wait on it.
-        const waiting = gapOf(trace, top);
-        if (level > depth && waiting !== 0) {
-          if (state.marks < this.config.maxSpans) {
-            storageBytes += this.one<{ bytes: number }>(
-              `INSERT INTO trace_gaps VALUES(?,?,?,?,0) ON CONFLICT(app,environment,trace,parent) DO UPDATE SET height=0 RETURNING ${markBytesSql} AS bytes`,
-              batch.app,
-              batch.environment,
-              trace,
-              top,
-            )!.bytes;
-            state.marks++;
-          } else if (waiting !== undefined)
-            // The cut deletes the spans that wait on the id.
-            this.run(
-              "DELETE FROM trace_gaps WHERE app=? AND environment=? AND trace=? AND parent=?",
-              batch.app,
-              batch.environment,
-              trace,
-              top,
-            );
-        }
-        if (!waiting) return;
-        const removed = new Map<string, number>();
-        // Spans down to the limit stay; every span below one at the limit is
-        // cut. Stored spans are acyclic, so the walk down from `top` ends.
-        cutFrom(
-          trace,
-          state,
-          { parent: top, keep: Math.max(0, depth - level) },
-          removed,
-        );
-        if (!removed.size) return;
-        state.pruned = true;
-        // A trace whose spans from this packet were all cut again is not
-        // charged for this packet.
-        if (state.quotaRow && !state.stored) {
-          this.run(
-            "DELETE FROM trace_quota WHERE app=? AND environment=? AND bucket=? AND trace=?",
-            batch.app,
-            batch.environment,
-            minute,
-            trace,
-          );
-          minuteTraces!--;
-          state.quotaRow = state.charged = false;
-        }
-        for (const [service, count] of removed)
-          this.run(
-            "INSERT INTO span_rejects(app,environment,service,bucket,reason,spans) VALUES(?,?,?,?,?,?) ON CONFLICT(app,environment,service,bucket,reason) DO UPDATE SET spans=spans+excluded.spans",
-            batch.app,
-            batch.environment,
-            service,
-            Math.floor(now / 3600000) * 3600000,
-            "trace_cycle_or_depth",
-            count,
-          );
-      };
-      let resource: number | undefined;
-      // Per packet: the depth of each span stored in this packet or read on
-      // the way whose chain reaches a root. Rows are never rewritten and a cut
-      // only deletes spans past the limit, so an entry stays true for the
-      // packet; a span's walk stops at the first entry it meets.
-      const rooted = new Map<string, number>();
-      for (const item of batch.version === 1
-        ? batch.spans
-        : parentsFirst(batch.spans)) {
-        if (batch.version === 1) {
-          const span = item as Span;
-          if (
-            !(receipt.service.diagnostics ?? defaultDiagnostics).spans.includes(
-              span.name,
-            )
-          )
-            throw new MonitorError(422, "diagnostic_not_registered");
-          if (
-            span.start < now - 300000 ||
-            span.start > now + 5000 ||
-            span.start + span.durationMs > now + 5000 ||
-            span.parentId === span.spanId ||
-            Buffer.byteLength(JSON.stringify(span.attributes)) > 1024
-          )
-            throw new MonitorError(422, "invalid_span");
-          for (const [label, value] of Object.entries(span.attributes))
-            if (
-              !receipt.service.labels[
-                label as keyof Registration["labels"]
-              ]?.includes(value!)
-            )
-              throw new MonitorError(422, "attribute_not_registered");
-          if (span.producer || span.job) {
-            if (
-              span.kind !== "worker" ||
-              span.parentId ||
-              !receipt.service.queues?.some(
-                (queue) =>
-                  queue.engine === span.attributes.engine &&
-                  queue.queue === span.attributes.queue &&
-                  (queue.vhost ?? "") === (span.attributes.vhost ?? ""),
-              )
-            )
-              throw new MonitorError(422, "invalid_job_span");
-            if (
-              span.producer &&
-              (span.boundary !== "internal" ||
-                span.link !== span.producer.traceId ||
-                span.traceId === span.producer.traceId ||
-                !this.one(
-                  "SELECT id FROM services WHERE app=? AND environment=? AND id=?",
-                  batch.app,
-                  batch.environment,
-                  span.producer.service,
-                ))
-            )
-              throw new MonitorError(422, "invalid_producer_link");
-          }
-        } else {
-          // v2 span names and attributes are free-form (OpenTelemetry), so the
-          // registered span-name and label allowlists apply to v1 only. A
-          // span must end within the last 5 minutes and at most
-          // HM_TRACE_CLOCK_SKEW_MS ahead; long spans are judged by their end.
-          // Then a span of a trace refused whole is dropped, unread.
-          const end = item.start + item.durationMs;
-          if (end > now + this.config.traceClockSkewMs) {
-            fail(422, "clock_skew");
-            continue;
-          }
-          if (end < now - maxSpanAge) {
-            fail(422, "too_old");
-            continue;
-          }
-          const refusedFor = refusal(item.traceId);
-          if (refusedFor) {
-            fail(429, refusedFor);
-            continue;
-          }
-          if (item.parentId === item.spanId) {
-            // A stored span with this id is not cut by a bad duplicate.
-            if (!parentOf(item.traceId, item.spanId))
-              prune(item.traceId, item.spanId, depth + 1);
-            fail(422, "trace_cycle_or_depth");
-            continue;
-          }
-        }
-        const span = item;
-        const state = traceOf(span.traceId);
-        const summary = state.summary;
-        if (parentOf(span.traceId, span.spanId)) {
-          // OTLP has no receipt, so an exporter that retries after a partial
-          // failure repeats spans already stored. A span stored with exactly
-          // this content is accepted again (a v2 receipt replay, per span):
-          // neither stored twice nor reported as rejected.
-          if (
-            !otlp ||
-            !this.storedAlike(
-              batch as TracesBatchV2,
-              span as SpanV2,
-              (resource ??= this.spanResource(batch as TracesBatchV2, now)),
-            )
-          )
-            fail(409, "span_conflict");
-          continue;
-        }
-        if (
-          summary.spans >= this.config.maxSpans ||
-          state.marks >= this.config.maxSpans
-        ) {
-          fail(413, "trace_span_limit");
-          continue;
-        }
-        // The span's chain: itself and its stored ancestors (spans accepted
-        // earlier in this packet are stored), at most HM_MAX_TRACE_DEPTH
-        // primary-key lookups, ended early at a span whose depth this packet
-        // already knows. Stored traces have no cycles, so a new cycle passes
-        // through this span and the walk finds it.
-        const chain = new Set([span.spanId]);
-        let parent = span.parentId ?? null,
-          above = 0,
-          missing: string | null = null,
-          valid = true;
-        while (parent !== null) {
-          if (chain.has(parent)) {
-            valid = false;
-            break;
-          }
-          const known = rooted.get(span.traceId + "/" + parent);
-          if (known !== undefined) {
-            above = known;
-            valid = chain.size + known <= depth;
-            break;
-          }
-          const stored = parentOf(span.traceId, parent);
-          if (!stored) {
-            if (gapOf(span.traceId, parent) === 0) valid = false;
-            else missing = parent;
-            break;
-          }
-          if (chain.size >= depth) {
-            valid = false;
-            break;
-          }
-          chain.add(parent);
-          parent = stored.parent;
-        }
-        const length = chain.size + above;
-        if (valid && missing === null) {
-          // The ancestors walked reach a root: remember their depths.
-          let level = length;
-          for (const id of chain) {
-            if (id !== span.spanId) rooted.set(span.traceId + "/" + id, level);
-            level--;
-          }
-        }
-        // Spans stored before their parent wait on its id: they now hang
-        // below this span, and their chains grow by this span's chain.
-        // Height 0: this span id was cut.
-        const waiting = gapOf(span.traceId, span.spanId);
-        if (
-          !valid ||
-          waiting === 0 ||
-          (batch.version === 1 &&
-            waiting !== undefined &&
-            length + waiting > depth)
-        ) {
-          fail(422, "trace_cycle_or_depth");
-          prune(span.traceId, span.spanId, depth + 1);
-          continue;
-        }
-        // v2 admits or refuses a trace whole, at its first span that passes
-        // every other check (#181): a new trace (no stored span) past the
-        // minute's traces or a full span window is refused with all its
-        // spans, here and in later packets (refusedTraces), so it leaves no
-        // fragment. An admitted trace (stored spans, also from an earlier
-        // minute) is not charged again and keeps its later spans up to twice
-        // the span window, the hard ceiling; a span dropped there is not
-        // remembered, so a later span below it can be stored without it.
-        // Judged before the span changes anything (the cut below); a cut
-        // only frees quota, so the charges after it then succeed. The packet
-        // is answered 200 with the drops, never a 429 that would replay the
-        // same spans.
-        if (batch.version === 2) {
-          const limit = this.config.maxSpansPerSecond * 10,
-            used = windowUsed() + storedSpans;
-          if (state.charged || state.summaryBytes) {
-            if (used >= 2 * limit) {
-              fail(429, "span_quota");
-              continue;
-            }
-          } else {
-            const reason =
-              used >= limit
-                ? "span_quota"
-                : !traceCounted(span.traceId) &&
-                    minuteUsed() >= this.config.maxTracesPerMinute
-                  ? "trace_quota"
-                  : undefined;
-            if (reason) {
-              refused.set(span.traceId, reason);
-              refusedNow.set(reason, (refusedNow.get(reason) ?? 0) + 1);
-              fail(429, reason);
-              continue;
-            }
-          }
-        }
-        if (waiting !== undefined && length + waiting > depth)
-          prune(span.traceId, span.spanId, length);
-        // Quotas are charged with the spans and traces stored, here, after
-        // every check that can drop the span (#131). A v2 trace with stored
-        // spans was charged when it was new.
-        if (!state.charged) {
-          state.charged = true;
-          if (
-            (batch.version === 1 || !state.summaryBytes) &&
-            !traceCounted(span.traceId)
-          ) {
-            // v1 only: v2 was judged above.
-            if (minuteUsed() >= this.config.maxTracesPerMinute)
-              throw new MonitorError(429, "trace_quota");
-            this.run(
-              "INSERT INTO trace_quota VALUES(?,?,?,?)",
-              batch.app,
-              batch.environment,
-              minute,
-              span.traceId,
-            );
-            minuteTraces!++;
-            state.quotaRow = true;
-          }
-        }
-        if (batch.version === 2) {
-          storedSpans++;
-          inserted.add(span.traceId + "/" + span.spanId);
-        }
-        state.stored++;
-        let stored: ReturnType<typeof v1Columns | typeof v2Columns>;
-        if (batch.version === 1) stored = v1Columns(span as Span);
-        else {
-          const normalized = normalizeSpanV2(span as SpanV2);
-          stored = v2Columns(
-            normalized,
-            (resource ??= this.spanResource(batch, now)),
-          );
-          if (otlp && normalized.kind === "server")
-            requests.push(spanRequest(normalized, now));
-        }
-        storageBytes += this.one<{ bytes: number }>(
-          `INSERT INTO spans(app,environment,service,instance,trace,id,parent,link,name,kind,start,duration,error,attributes,received,boundary,capture_reason,producer,job,otel_kind,status_code,status_message,trace_state,otel_attributes,events,links,dropped_attributes,dropped_events,dropped_links,resource) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ${spanBytesSql} AS bytes`,
-          batch.app,
-          batch.environment,
-          batch.service,
-          batch.instance,
-          span.traceId,
-          span.spanId,
-          span.parentId ?? null,
-          stored.link,
-          stored.name,
-          stored.kind,
-          span.start,
-          span.durationMs,
-          stored.error,
-          stored.attributes,
-          now,
-          stored.boundary,
-          stored.captureReason,
-          stored.producer,
-          stored.job,
-          stored.otelKind,
-          stored.statusCode,
-          stored.statusMessage,
-          stored.traceState,
-          stored.otelAttributes,
-          stored.events,
-          stored.links,
-          stored.droppedAttributes,
-          stored.droppedEvents,
-          stored.droppedLinks,
-          stored.resource,
-        )!.bytes;
-        if (waiting !== undefined)
-          this.run(
-            "DELETE FROM trace_gaps WHERE app=? AND environment=? AND trace=? AND parent=?",
-            batch.app,
-            batch.environment,
-            span.traceId,
-            span.spanId,
-          );
-        if (missing !== null)
-          this.run(
-            "INSERT INTO trace_gaps VALUES(?,?,?,?,?) ON CONFLICT(app,environment,trace,parent) DO UPDATE SET height=max(height,excluded.height)",
-            batch.app,
-            batch.environment,
-            span.traceId,
-            missing,
-            length + Math.min(waiting ?? 0, depth - length),
-          );
-        else rooted.set(span.traceId + "/" + span.spanId, length);
-        state.changed = true;
-        addToSummary(summary, {
-          id: span.spanId,
-          parent: span.parentId ?? null,
-          service: batch.service,
-          instance: batch.instance,
-          name: stored.name,
-          kind: stored.kind,
-          start: span.start,
-          duration: span.durationMs,
-          error: stored.error,
-          attributes: stored.attributes,
-          received: now,
-          boundary: stored.boundary,
-          capture_reason: stored.captureReason,
-          otel_kind: stored.otelKind,
-        });
-      }
-      // Stored spans read to recompute pruned summaries in this packet.
-      let recomputed = 0;
-      for (const [trace, state] of traces) {
-        let summary = state.summary;
-        if (state.pruned && summary.spans) {
-          // Exact now while the packet stays within HM_MAX_SPANS spans read
-          // (a trace holds at most that many, so the first one fits unless
-          // the limit was lowered); otherwise maintenance recomputes it
-          // (refreshSummaries).
-          if (recomputed + summary.spans <= this.config.maxSpans) {
-            recomputed += summary.spans;
-            summary = summarize(traceSpans(this, scope, trace));
-            this.run(
-              "DELETE FROM trace_refresh WHERE app=? AND environment=? AND trace=?",
-              batch.app,
-              batch.environment,
-              trace,
-            );
-          } else
-            this.run(
-              "INSERT OR IGNORE INTO trace_refresh VALUES(?,?,?)",
-              batch.app,
-              batch.environment,
-              trace,
-            );
-        }
-        if (summary.spans) {
-          if (state.changed || state.pruned) {
-            storageBytes +=
-              writeSummary(this, scope, trace, summary) - state.summaryBytes;
-            if (!state.summaryBytes) storedTraces++;
-          }
-          if (state.marks !== state.storedMarks)
-            this.run(
-              "UPDATE trace_summaries SET marks=? WHERE app=? AND environment=? AND trace=?",
-              state.marks,
-              batch.app,
-              batch.environment,
-              trace,
-            );
-        } else if (state.pruned && state.summaryBytes) {
-          this.run(
-            "DELETE FROM trace_summaries WHERE app=? AND environment=? AND trace=?",
-            batch.app,
-            batch.environment,
-            trace,
-          );
-          this.run(
-            "DELETE FROM trace_refresh WHERE app=? AND environment=? AND trace=?",
-            batch.app,
-            batch.environment,
-            trace,
-          );
-          storageBytes -= state.summaryBytes;
-          storedTraces--;
-        }
-        // A new span makes a kept failed trace recent: it is part of the
-        // ordinary history again.
-        if (state.kept && (state.changed || !summary.spans)) {
-          this.run(
-            "UPDATE trace_summaries SET kept=0 WHERE app=? AND environment=? AND trace=?",
-            batch.app,
-            batch.environment,
-            trace,
-          );
-          keptBytes -= state.kept;
-        }
-        // Cut marks live and expire with their trace, so a trace left with
-        // no stored span keeps none, also when its marks were at the cap
-        // and the cut wrote none (#203), and no cut left to finish (#222).
-        if (!summary.spans && (state.pruned || state.marks))
-          storageBytes -= deleteTraceRows(this, scope, trace, [
-            ["trace_gaps", markBytesSql],
-            ["trace_cuts", "0"],
-          ]).bytes;
-      }
-      if (storageBytes || storedTraces || keptBytes)
-        chargeTraceStorage(this, scope, storageBytes, storedTraces, keptBytes);
-      if (storedSpans)
-        this.run(
-          "INSERT INTO span_quota VALUES(?,?,?,?) ON CONFLICT(app,environment,bucket) DO UPDATE SET spans=spans+excluded.spans",
-          batch.app,
-          batch.environment,
-          window,
-          storedSpans,
-        );
-      const reported = new Map(rejects);
-      if (requestCut)
-        reported.set(
-          "trace_cycle_or_depth",
-          (reported.get("trace_cycle_or_depth") ?? 0) + requestCut,
-        );
-      const result = {
-        rejectedSpans: [...reported.values()].reduce((a, b) => a + b, 0),
-        rejectReasons: Object.fromEntries([...reported].sort()),
-      };
-      // requestCut spans were counted in span_rejects by the cut itself.
-      if (rejects.size) {
-        // Discards by reason, per source and hour (diagnostics and capacity
-        // read 24 h), with the traces refused whole.
-        for (const [reason, count] of rejects) {
-          const traces = refusedNow.get(reason) ?? 0;
-          this.run(
-            "INSERT INTO span_rejects(app,environment,service,bucket,reason,spans,traces) VALUES(?,?,?,?,?,?,?) ON CONFLICT(app,environment,service,bucket,reason) DO UPDATE SET spans=spans+excluded.spans,traces=traces+excluded.traces",
-            batch.app,
-            batch.environment,
-            batch.service,
-            Math.floor(now / 3600000) * 3600000,
-            reason,
-            count,
-            traces,
-          );
-          if (reason === "trace_quota" || reason === "span_quota")
-            this.withTransaction(() =>
-              this.quotaDropped(scope, reason, count, traces, now),
-            );
-        }
-        // An identical replay returns this result instead of re-ingesting.
-        if (!otlp)
-          this.run(
-            "UPDATE receipts SET result=? WHERE app=? AND environment=? AND service=? AND instance=? AND boot=? AND kind='traces' AND sequence=?",
-            JSON.stringify(result),
-            batch.app,
-            batch.environment,
-            batch.service,
-            batch.instance,
-            batch.boot,
-            batch.sequence,
-          );
-      }
-      if (refused.size)
-        this.refuseTraces(scopeKey, refused, now + maxSpanAge, now);
-      if (requests.length && !this.countsRequests(batch, now))
-        this.countRequests(batch, requests, credential, receipt, now);
-      // The request's own record changes only once nothing can roll back.
-      if (otlp) {
-        for (const key of inserted) otlp.request.inserted.add(key);
-        for (const key of cutEarlier) otlp.request.inserted.delete(key);
-        otlp.request.stored += storedSpans - cutEarlier.length;
-      }
-      this.bump();
-      return {
-        duplicate: false,
-        sequence: this.sequence(),
-        ...result,
-      };
-    });
-  }
-  /**
-   * One resource group of an OTLP export request (POST /v1/traces, see
-   * otlp.ts), stored through the protocol v2 path with the same admission,
-   * checks and limits as a v2 packet, but no receipt: OTLP has no boot or
-   * sequence, so a retried request is deduplicated span by span
-   * (span_conflict). A group refusal (admission, or a retryable quota while
-   * nothing of the request is stored) throws and changes nothing.
-   * `invalidSpans` are the group's spans that failed the v2 span schema; they
-   * are counted as invalid_span once the source is admitted.
-   */
-  ingestOtlpTraces(
-    group: OtlpTraces,
-    credential: Credential,
-    request: OtlpRequest,
-    now = Date.now(),
-    invalidSpans = 0,
-  ) {
-    const result = this.ingestTraces(
-      { version: 2, ...group, boot: traceBoot, sequence: 1, start: now, end: now },
-      credential,
-      now,
-      { request, invalidSpans },
-    );
-    request.charged.add(otlpAppKey(group)).add(otlpSourceKey(group));
-    return result;
-  }
-  /**
-   * Whether the service sent http.requests of its own within activeSeriesMs,
-   * as the PulseRill SDK does. Its spans are then the same requests again.
-   */
-  private countsRequests(source: Scope & { service: string }, now: number) {
-    const hour = Math.floor(now / 3600000) * 3600000;
-    return !!this.one(
-      "SELECT 1 FROM rollups WHERE app=? AND environment=? AND service=? AND metric='http.requests' AND resolution=3600000 AND bucket IN (?,?) AND instance<>? AND received BETWEEN ? AND ? LIMIT 1",
-      source.app,
-      source.environment,
-      source.service,
-      hour,
-      hour - 3600000,
-      spanInstance,
-      now - activeSeriesMs,
-      now,
-    );
-  }
-  /**
-   * Adds the requests of stored server spans to the service's HTTP metrics,
-   * within the same series ceilings as sent ones. The spans stay stored when a
-   * ceiling refuses the numbers. Health may then miss errors, so it warns, at
-   * most once an hour per service.
-   */
-  private countRequests(
-    { app, environment, service }: Scope & { service: string },
-    requests: ReturnType<typeof spanRequest>[],
-    credential: Credential,
-    receipt: ReturnType<Store["receipt"]>,
-    now: number,
-  ) {
-    for (const minute of requestMetrics(requests)) {
-      const { rejectedMetrics } = this.ingestMetrics(
-        {
-          version: 1,
-          app,
-          environment,
-          service,
-          instance: spanInstance,
-          boot: traceBoot,
-          sequence: 1,
-          ...minute,
-        },
-        credential,
-        now,
-        receipt,
-      );
-      if (!rejectedMetrics) continue;
-      const key = JSON.stringify([app, environment, service]);
-      this.withTransaction(() => {
-        if (now - (this.uncountedWarnings.get(key) ?? -Infinity) < 3600000)
-          return;
-        this.uncountedWarnings.set(key, now);
-        this.warn(
-          { code: "span_requests_uncounted", app, environment, service },
-          `requests in the spans of ${app}/${environment}/${service} are missing from its metrics and health: the service or its app is at its series ceiling`,
-        );
-      });
-    }
-  }
-  /**
-   * Remembers the traces a quota refused whole in this packet, or refused
-   * before and seen again, each until at least `until` (see
-   * refusedTraceLimit), with the current transaction.
-   */
-  private refuseTraces(
-    scopeKey: string,
-    refused: Map<string, string>,
-    until: number,
-    now: number,
-  ) {
-    let ids = this.refusedTraces.get(scopeKey);
-    if (!ids) this.refusedTraces.set(scopeKey, (ids = new Map()));
-    const scopeIds = ids,
-      before = new Map<string, { reason: string; until: number } | undefined>();
-    for (const [trace, reason] of refused) {
-      const entry = scopeIds.get(trace);
-      before.set(trace, entry);
-      // Least recently refused first: a refresh moves the id to the end.
-      scopeIds.delete(trace);
-      scopeIds.set(trace, {
-        reason,
-        until: Math.max(until, entry?.until ?? 0),
-      });
-    }
-    this.withTransaction(
-      () => this.trimRefusedTraces(now),
-      () => {
-        for (const [trace, entry] of before)
-          if (entry) scopeIds.set(trace, entry);
-          else scopeIds.delete(trace);
-        // An empty scope would still take a share in trimRefusedTraces.
-        if (!scopeIds.size && this.refusedTraces.get(scopeKey) === scopeIds)
-          this.refusedTraces.delete(scopeKey);
-      },
-    );
-  }
-  /**
-   * Forgets expired refused ids, least recently refused first, and the
-   * oldest of any scope past its share of refusedTraceLimit (at most
-   * refusedTraceScopeLimit). Runs after each commit that refused a trace, so
-   * between trims the ids grow by at most one group commit's refusals.
-   */
-  private trimRefusedTraces(now: number) {
-    const share = Math.min(
-      refusedTraceScopeLimit,
-      Math.floor(refusedTraceLimit / this.refusedTraces.size),
-    );
-    for (const [scope, ids] of this.refusedTraces) {
-      for (const [trace, entry] of ids) {
-        if (entry.until > now && ids.size <= share) break;
-        ids.delete(trace);
-      }
-      if (!ids.size) this.refusedTraces.delete(scope);
-    }
   }
   /**
    * Spans and whole traces a trace quota dropped (#224): a warning at most
@@ -3340,90 +2083,13 @@ export class Store {
         spans: pending.spans,
         traces: pending.traces,
       },
-      `dropped ${pending.spans} spans (${pending.traces} whole traces) of ${scope.app}/${scope.environment} over ${reason === "trace_quota" ? "HM_MAX_TRACES_PER_MINUTE" : "HM_MAX_SPANS_PER_SECOND"}; sample fewer traces or raise the quota`,
+      `dropped ${pending.spans} spans (${pending.traces} whole traces) of ${scope.app}/${scope.environment} over HM_MAX_SPANS_PER_SECOND; sample fewer traces or raise the quota`,
     );
     pending.at = now;
     pending.spans = pending.traces = 0;
   }
-  /** A stored span with exactly the content `span` would be stored with. */
-  private storedAlike(batch: TracesBatchV2, span: SpanV2, resource: number) {
-    const stored = v2Columns(normalizeSpanV2(span), resource);
-    return !!this.one(
-      "SELECT 1 FROM spans WHERE app=? AND environment=? AND trace=? AND id=? AND service=? AND instance=? AND parent IS ? AND link IS ? AND name=? AND kind=? AND start=? AND duration=? AND error IS ? AND attributes=? AND boundary=? AND capture_reason IS ? AND producer IS ? AND job IS ? AND otel_kind IS ? AND status_code IS ? AND status_message IS ? AND trace_state IS ? AND otel_attributes IS ? AND events IS ? AND links IS ? AND dropped_attributes IS ? AND dropped_events IS ? AND dropped_links IS ? AND resource IS ?",
-      batch.app,
-      batch.environment,
-      span.traceId,
-      span.spanId,
-      batch.service,
-      batch.instance,
-      span.parentId ?? null,
-      stored.link,
-      stored.name,
-      stored.kind,
-      span.start,
-      span.durationMs,
-      stored.error,
-      stored.attributes,
-      stored.boundary,
-      stored.captureReason,
-      stored.producer,
-      stored.job,
-      stored.otelKind,
-      stored.statusCode,
-      stored.statusMessage,
-      stored.traceState,
-      stored.otelAttributes,
-      stored.events,
-      stored.links,
-      stored.droppedAttributes,
-      stored.droppedEvents,
-      stored.droppedLinks,
-      stored.resource,
-    );
-  }
-  /** The packet's resource, stored once per distinct content per scope. */
-  private spanResource(batch: TracesBatchV2, now: number) {
-    const normalized = normalizeResource(batch.resource);
-    const attributes = JSON.stringify(
-      Object.fromEntries(
-        Object.entries(normalized.attributes).sort(([a], [b]) =>
-          a < b ? -1 : a > b ? 1 : 0,
-        ),
-      ),
-    );
-    const digest = hash(
-      JSON.stringify([attributes, normalized.droppedAttributesCount]),
-    );
-    const existing = this.one<{ id: number; last_used: number }>(
-      "SELECT id,last_used FROM span_resources WHERE app=? AND environment=? AND digest=?",
-      batch.app,
-      batch.environment,
-      digest,
-    );
-    if (existing) {
-      // Coarse: retention only uses it to skip resources that are in use.
-      if (existing.last_used < now - 60000)
-        this.run(
-          "UPDATE span_resources SET last_used=? WHERE id=?",
-          now,
-          existing.id,
-        );
-      return existing.id;
-    }
-    return Number(
-      this.run(
-        "INSERT INTO span_resources(app,environment,digest,attributes,dropped_attributes,last_used) VALUES(?,?,?,?,?,?)",
-        batch.app,
-        batch.environment,
-        digest,
-        attributes,
-        normalized.droppedAttributesCount,
-        now,
-      ).lastInsertRowid,
-    );
-  }
   /** The kind of the one metric a query names, unless it is not known. */
-  private queriedKind(query: Query) {
+  queriedKind(query: Query) {
     return query.metric &&
       (query.service || Object.hasOwn(catalog, query.metric))
       ? this.metricKind({ ...query, service: query.service ?? "" }, query.metric)
@@ -3450,7 +2116,7 @@ export class Store {
     return { where, params };
   }
   /** A row merged over instances and labels, as a point of the answer. */
-  private mergedPoint(
+  mergedPoint(
     query: Query,
     row: AggregateRow,
     boundaries: readonly number[],
@@ -3561,6 +2227,9 @@ export class Store {
     );
     if (rows.length > this.config.maxQueryPoints * this.config.maxInstances)
       throw new MonitorError(413, "query_series_too_large");
+    return this.mergePoints(query,rows);
+  }
+  mergePoints(query: Query, rows: Rollup[]) {
     const grouped = new Map<string, MergedRollup>();
     for (const row of rows) {
       const key = [row.bucket, row.service, row.metric, row.labels].join("|");
@@ -3611,7 +2280,7 @@ export class Store {
    * one when size-based eviction (#190), which can stop after any row, may
    * have left that bucket incomplete. Infinity without rows.
    */
-  private historyStart(scope: Scope, resolution: number) {
+  historyStart(scope: Scope, resolution: number) {
     const oldest =
       this.one<{ bucket: number }>(
         "SELECT bucket FROM rollups WHERE app=? AND environment=? AND resolution=? ORDER BY bucket LIMIT 1",
@@ -3632,16 +2301,18 @@ export class Store {
    * to `from`, give or take one slot: a full share evicts the finest rows
    * first. When none does, the one that reaches back furthest.
    */
-  retainedResolution(scope: Scope, from: number, resolution: number) {
+  retainedResolution(
+    scope: Scope,
+    from: number,
+    resolution: number,
+    startOf: HistoryStart = (step) => this.historyStart(scope, step),
+  ) {
     for (const coarser of [300000, 3600000]) {
       if (coarser <= resolution) continue;
-      const start = this.historyStart(scope, resolution);
+      const start = startOf(resolution);
       if (start <= from + resolution) break;
       // In whole coarser slots, so a new installation stays at one minute.
-      if (
-        this.historyStart(scope, coarser) <
-        Math.floor(start / coarser) * coarser
-      )
+      if (startOf(coarser) < Math.floor(start / coarser) * coarser)
         resolution = coarser;
     }
     return resolution;
@@ -3652,15 +2323,17 @@ export class Store {
    * ones at both ends. Range and window agree to the minute while minute rows
    * are kept; `from` and `to` say what the rows really cover.
    */
-  private rangeSums(
+  rangeSums(
     query: Query,
     kind: MetricKind,
-    finest = this.retainedResolution(query, query.from, 60000),
+    finest?: number,
+    startOf: HistoryStart = (step) => this.historyStart(query, step),
   ) {
+    finest ??= this.retainedResolution(query, query.from, 60000, startOf);
     const now = Date.now(),
       from = Math.max(
         Math.floor(query.from / finest) * finest,
-        this.historyStart(query, finest),
+        startOf(finest),
       ),
       end = Math.ceil(query.to / finest) * finest;
     // [resolution, from, to) spans; the last one is the middle of the range.
@@ -3684,9 +2357,7 @@ export class Store {
       const [resolution, start, stop] = spans.pop()!,
         first = Math.min(
           stop,
-          Math.ceil(
-            Math.max(start, this.historyStart(query, coarser)) / coarser,
-          ) * coarser,
+          Math.ceil(Math.max(start, startOf(coarser)) / coarser) * coarser,
         ),
         last = Math.max(first, Math.floor(stop / coarser) * coarser);
       spans.push(
@@ -3709,6 +2380,7 @@ export class Store {
       from,
       to: Math.min(end, now),
       boundaries,
+      spans,
       columns: `SUM(value) AS value,SUM(count) AS count,SUM(sum) AS sum,json_array(${counts}) AS buckets`,
       // CROSS JOIN: one index range per span.
       rows: `(VALUES ${spans.map(() => "(?,?,?)").join(",")}) CROSS JOIN rollups WHERE resolution=column1 AND bucket>=column2 AND bucket<column3 AND ${where.join(" AND ")}`,
@@ -3745,27 +2417,37 @@ export class Store {
         };
   }
   /**
-   * The totals of two periods of equal length, one after the other, that end
-   * with the last whole slot of the range. The slot being filled would read as
-   * a fall, and so would one whose last reports, sent every 15 seconds, are
-   * still on their way. Uses the finest slot whose history reaches back to the
-   * start of both; undefined when none does, or when either recorded nothing.
+   * Two periods of equal length, one after the other, that end with the last
+   * whole slot of the range. The slot being filled would read as a fall, and
+   * so would one whose last reports, sent every 15 seconds, are still on
+   * their way. Uses the finest slot whose history reaches back to the start of
+   * both; undefined when none does.
    */
-  metricComparison(query: Query) {
+  comparedPeriods(
+    query: Query,
+    startOf: HistoryStart = (step) => this.historyStart(query, step),
+  ) {
     const reported = Math.min(query.to, Date.now() - 20000);
     for (const slot of [60000, 300000, 3600000]) {
       const length = Math.floor((query.to - query.from) / slot) * slot,
         to = Math.floor(reported / slot) * slot,
         from = to - length;
-      if (!length || this.historyStart(query, slot) > from - length) continue;
-      const current = this.metricTotal({ ...query, from, to }, slot),
-        previous = this.metricTotal(
-          { ...query, from: from - length, to: from },
-          slot,
-        );
-      return current && previous && { current, previous };
+      if (length && startOf(slot) <= from - length)
+        return { slot, from, to, length };
     }
     return undefined;
+  }
+  /** The totals of both; undefined when either recorded nothing. */
+  metricComparison(query: Query) {
+    const periods = this.comparedPeriods(query);
+    if (!periods) return undefined;
+    const { slot, from, to, length } = periods,
+      current = this.metricTotal({ ...query, from, to }, slot),
+      previous = this.metricTotal(
+        { ...query, from: from - length, to: from },
+        slot,
+      );
+    return current && previous && { current, previous };
   }
   /**
    * The same per service and route: the `limit` busiest, and how many there
@@ -3798,79 +2480,24 @@ export class Store {
       }),
     };
   }
-  traces(scope: Scope, traceId: string) {
-    const spans = this.all<SpanRow & { producerRetained: string | null }>(
-      "SELECT s.app,s.environment,s.service,s.instance,s.trace,s.id,s.parent,s.link,s.name,s.kind,s.start,s.duration,s.error,s.attributes,s.received,s.boundary,s.capture_reason,s.producer,s.job,s.otel_kind,s.status_code,s.status_message,s.trace_state,s.otel_attributes,s.events,s.links,s.dropped_attributes,s.dropped_events,s.dropped_links,s.resource,p.id AS producerRetained FROM spans s LEFT JOIN spans p ON p.app=s.app AND p.environment=s.environment AND p.trace=json_extract(s.producer,'$.traceId') AND p.id=json_extract(s.producer,'$.spanId') AND p.service=json_extract(s.producer,'$.service') WHERE s.app=? AND s.environment=? AND s.trace=? ORDER BY s.start,s.id LIMIT ?",
+  /**
+   * How long metric rows stay here once ClickHouse has them. Packets still add
+   * to a row until five minutes after its slot ends. Health reads the minutes
+   * of the freshness limit, and an hour back whether a service counts its own
+   * requests.
+   */
+  private recentMetricMs(scope: Scope, resolution: number, staleSeconds: number) {
+    const recent = evictionFloorMs + 2 * resolution;
+    if (resolution !== 60000) return recent;
+    const cadence = this.one<{ seconds: number | null }>(
+      "SELECT MAX(json_extract(config,'$.expectedCadenceSeconds')) AS seconds FROM services WHERE app=? AND environment=?",
       scope.app,
       scope.environment,
-      traceId,
-      this.config.maxSpans,
+    )!.seconds;
+    return Math.max(
+      recent,
+      Math.max(staleSeconds, 2 * (cadence ?? 0)) * 1000 + 600000,
     );
-    const known = new Set(spans.map((s) => s.id));
-    // Resources are stored once and referenced; a trace lists the ones its
-    // spans use (normally one per service instance).
-    const resourceIds = [
-      ...new Set(spans.flatMap((s) => (s.resource === null ? [] : [s.resource]))),
-    ];
-    const resources = resourceIds.length
-      ? this.all<{ id: number; attributes: string; dropped_attributes: number }>(
-          `SELECT id,attributes,dropped_attributes FROM span_resources WHERE id IN (${resourceIds.map(() => "?").join(",")}) ORDER BY id`,
-          ...resourceIds,
-        ).map((row) => ({
-          id: row.id,
-          attributes: JSON.parse(row.attributes) as Record<string, unknown>,
-          droppedAttributesCount: row.dropped_attributes,
-        }))
-      : [];
-    return {
-      id: traceId,
-      // Partial: a retained span's parent is missing, or spans were cut
-      // from the trace for a cycle or depth (a height-0 trace_gaps row), or
-      // are being cut (a trace_cuts row, #222).
-      partial:
-        spans.some((s) => s.parent && !known.has(s.parent)) ||
-        !!this.one(
-          "SELECT 1 FROM trace_gaps WHERE app=? AND environment=? AND trace=? AND height=0 UNION ALL SELECT 1 FROM trace_cuts WHERE app=? AND environment=? AND trace=? LIMIT 1",
-          ...[1, 2].flatMap(() => [scope.app, scope.environment, traceId]),
-        ),
-      coverage: "retained_only" as const,
-      spans: spans.map((s) => ({
-        app: s.app,
-        environment: s.environment,
-        service: s.service,
-        instance: s.instance,
-        trace: s.trace,
-        id: s.id,
-        parent: s.parent,
-        link: s.link,
-        name: s.name,
-        kind: s.kind,
-        start: s.start,
-        duration: s.duration,
-        error: s.error,
-        attributes: JSON.parse(s.attributes),
-        received: s.received,
-        boundary: s.boundary,
-        captureReason: s.capture_reason,
-        job: s.job ? (JSON.parse(s.job) as NonNullable<Span["job"]>) : null,
-        producerLink: s.producer
-          ? {
-              ...(JSON.parse(s.producer) as NonNullable<Span["producer"]>),
-              evidence: "source_reported" as const,
-              retained: !!s.producerRetained,
-            }
-          : null,
-        linkState: s.producer
-          ? ("source_reported" as const)
-          : s.link
-            ? ("legacy_unverified" as const)
-            : ("none" as const),
-        missingParent: !!s.parent && !known.has(s.parent),
-        // The OpenTelemetry (protocol v2) view; additive.
-        otel: otelView(s),
-      })),
-      resources,
-    };
   }
   async backup(name = `backup-${Date.now()}.sqlite`) {
     if (!/^backup-[0-9]+\.sqlite$/.test(name))
@@ -3914,7 +2541,8 @@ export class Store {
     try {
       if (due(this.nextCopyCheckAt, 3600000)) {
         this.nextCopyCheckAt = now + 3600000;
-        expirePreMigrationCopy(this.config.dataDir, now);
+        if (this.memoryTraces || this.historyCopied)
+          expirePreMigrationCopy(this.config.dataDir, now);
       }
       const pressure = (report.pressure =
         this.storage().pressure !== "normal");
@@ -3922,10 +2550,13 @@ export class Store {
       const scopes = this.all<Scope>(
         "SELECT DISTINCT app,environment FROM services ORDER BY app,environment",
       );
-      const scopedSteps = 15;
+      const scopedSteps = 11;
+      // Traces from before ClickHouse: nothing reads or writes them any more.
+      // They go with the copy made before the upgrade, which also has them.
+      const legacyTraces = now - 7 * 86400000;
+      const legacySpans = this.one("SELECT 1 FROM spans LIMIT 1");
       const global: [string, string, number][] = [
         ["receipts", "received", now - 600000],
-        ["trace_quota", "bucket", now - 120000],
         ["actor_nonces", "expires", now],
         [
           "instances",
@@ -3934,11 +2565,14 @@ export class Store {
         ],
         ["source_sampling", "received", now - 86400000],
         ["queue_latest", "received", now - 86400000],
+        ["spans", "received", legacyTraces],
+        // Without an index on age alone: they go once no span needs them.
+        ["trace_summaries", "rowid", legacySpans ? 0 : Number.MAX_SAFE_INTEGER],
+        ["span_resources", "rowid", legacySpans ? 0 : Number.MAX_SAFE_INTEGER],
         ["ingest_quota", "bucket", now - 120000],
         ["custom_quota", "bucket", now - 120000],
         ["metric_growth", "bucket", now - 25 * 3600000],
         ["source_ingest_quota", "bucket", now - 120000],
-        ["span_quota", "bucket", now - 120000],
         ["span_rejects", "bucket", now - 25 * 3600000],
         [
           "audit",
@@ -4002,12 +2636,18 @@ export class Store {
               policy.hourlyDays,
             ];
             const resolutions = [60000, 300000, 3600000];
+            // Until ClickHouse is known to hold the history, all of it stays.
+            const recent = !this.memoryTraces && this.historyCopied;
+            const metricMs = (i: number) =>
+              recent
+                ? this.recentMetricMs(scope, resolutions[i], policy.staleSeconds)
+                : durations[i] * 86400000;
             if (step < 3) {
               deleted = releaseMetricStorage(
                 this,
                 scope,
                 resolutions[step],
-                now - durations[step] * 86400000,
+                now - metricMs(step),
                 remaining,
               );
               const pending = resolutions.some(
@@ -4017,7 +2657,7 @@ export class Store {
                     scope.app,
                     scope.environment,
                     resolution,
-                    now - durations[i] * 86400000,
+                    now - metricMs(i),
                   ),
               );
               this.run(
@@ -4039,7 +2679,8 @@ export class Store {
                 now - durations[i] * 86400000,
                 remaining,
               ).changes;
-            } else if (step === 10) {
+            } else if (step === 9) {
+              if (!this.memoryTraces && !this.historyCopied) continue;
               // Size-based retention for the whole app (#190).
               const evicted = evictMetricStorage(
                 this,
@@ -4049,39 +2690,15 @@ export class Store {
               );
               deleted = evicted.deleted;
               report.pending ||= evicted.pending;
-            } else if (step === 11) {
+            } else if (step === 10) {
               deleted = this.releaseSeries(scope, now, remaining);
-            } else if (step === 12) {
-              // Size-based trace retention for the whole app (#213).
-              const evicted = evictTraceStorage(
-                this,
-                scopes.filter((other) => other.app === scope.app),
-                now,
-                remaining,
-              );
-              deleted = evicted.deleted;
-              report.pending ||= evicted.pending;
-            } else if (step === 13) {
-              const refreshed = this.refreshSummaries(scope, bodyStarted + 20);
-              deleted = refreshed.rows;
-              report.pending ||= refreshed.pending;
-            } else if (step === 14) {
-              const finished = this.finishCuts(scope, now, bodyStarted + 20);
-              deleted = finished.rows;
-              report.pending ||= finished.pending;
-            } else if (step === 6) {
-              deleted = this.expireTraces(
-                scope,
-                now - policy.traceHours * 3600000,
-                remaining,
-              );
             } else {
               const spec = [
-                ["events", "received", policy.eventDays * 86400000],
+                ["events", "received", recent ? 0 : policy.eventDays * 86400000],
                 ["observations", "received", policy.minuteDays * 86400000],
                 ["incidents", "resolved", policy.incidentDays * 86400000],
               ] as const;
-              const [table, column, duration] = spec[step - 7];
+              const [table, column, duration] = spec[step - 6];
               deleted = this.run(
                 `DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE app=? AND environment=? AND ${column}<? LIMIT ?)`,
                 scope.app,
@@ -4123,7 +2740,6 @@ export class Store {
           }
           remaining -= deleted;
           report.deletedRows += deleted;
-          // A trace is deleted whole, so the last one may exceed the allowance.
           report.pending ||= remaining <= 0;
         }
       });
@@ -4169,325 +2785,6 @@ export class Store {
       this.lastMaintenance = report;
     }
     return report;
-  }
-  /**
-   * One step of a cut (#184, #222) below `frame.parent`, whose children lie
-   * `frame.keep` levels above the depth limit. With keep 0 they are cut: at
-   * most `limit` of them are deleted, with a cut mark for each of the first
-   * `room`, their estimated bytes and errors read as one aggregate each.
-   * Otherwise they all stay. Returns the deletions (the spans, the change to
-   * the trace's estimated bytes, errors, marks), the spans read, whether the
-   * frame is finished, and the frames below it: its children that have
-   * children, one level closer to the limit.
-   */
-  private cutStep(
-    scope: Scope,
-    trace: string,
-    frame: CutFrame,
-    limit: number,
-    room: number,
-  ) {
-    const children = this.all<{ rowid: number; id: string; service: string }>(
-      `SELECT rowid,id,service FROM spans WHERE app=? AND environment=? AND trace=? AND parent=?${frame.keep ? "" : " LIMIT ?"}`,
-      scope.app,
-      scope.environment,
-      trace,
-      frame.parent,
-      ...(frame.keep ? [] : [limit]),
-    );
-    const ids = JSON.stringify(children.map((span) => span.id));
-    const below = children.length
-      ? this.all<{ parent: string }>(
-          "SELECT DISTINCT parent FROM spans WHERE app=? AND environment=? AND trace=? AND parent IN (SELECT value FROM json_each(?))",
-          scope.app,
-          scope.environment,
-          trace,
-          ids,
-        ).map((row) => ({
-          parent: row.parent,
-          keep: Math.max(0, frame.keep - 1),
-        }))
-      : [];
-    const cut = {
-      spans: frame.keep ? [] : children,
-      bytes: 0,
-      failed: 0,
-      marks: 0,
-    };
-    if (cut.spans.length) {
-      const rowids = JSON.stringify(children.map((span) => span.rowid));
-      const gone = this.one<{ bytes: number; failed: number }>(
-        `SELECT SUM(${spanBytesSql}) AS bytes,SUM(error IS NOT NULL) AS failed FROM spans WHERE rowid IN (SELECT value FROM json_each(?))`,
-        rowids,
-      )!;
-      this.run(
-        "DELETE FROM spans WHERE rowid IN (SELECT value FROM json_each(?))",
-        rowids,
-      );
-      cut.bytes = -gone.bytes;
-      cut.failed = gone.failed;
-      if (room > 0) {
-        const marked = JSON.stringify(
-          children.slice(0, room).map((span) => span.id),
-        );
-        cut.marks = this.run(
-          "INSERT INTO trace_gaps SELECT ?,?,?,value,0 FROM json_each(?) WHERE true ON CONFLICT(app,environment,trace,parent) DO UPDATE SET height=0",
-          scope.app,
-          scope.environment,
-          trace,
-          marked,
-        ).changes;
-        cut.bytes += this.one<{ bytes: number }>(
-          `SELECT SUM(${markBytesSql}) AS bytes FROM trace_gaps WHERE app=? AND environment=? AND trace=? AND parent IN (SELECT value FROM json_each(?))`,
-          scope.app,
-          scope.environment,
-          trace,
-          marked,
-        )!.bytes;
-      }
-    }
-    return {
-      cut,
-      read: children.length,
-      // A full batch of cut children may have left more.
-      done: !!frame.keep || children.length < limit,
-      below,
-    };
-  }
-  /**
-   * Records a cut frame for maintenance. A span reached again is kept at the
-   * nearer of the two limits: levels only grow as ancestors arrive.
-   */
-  private saveCut(scope: Scope, trace: string, frame: CutFrame) {
-    return this.run(
-      "INSERT INTO trace_cuts VALUES(?,?,?,?,?) ON CONFLICT(app,environment,trace,parent) DO UPDATE SET keep=min(keep,excluded.keep)",
-      scope.app,
-      scope.environment,
-      trace,
-      frame.parent,
-      frame.keep,
-    ).changes;
-  }
-  /**
-   * Finishes the cuts a packet left in trace_cuts (#222): deletes the stored
-   * spans below each, a batch of at most cutBatchSpans at a time, at least
-   * one batch, until `deadline` (performance.now()), with the marks, span
-   * and error counts, rejected-span counts and ledger charges the packet's
-   * own cut gives. A trace left with no span goes with its summary, marks
-   * and rows; another keeps exact counts and its summary is recomputed by
-   * refreshSummaries. Returns the rows deleted or written.
-   */
-  finishCuts(scope: Scope, now: number, deadline: number) {
-    let rows = 0;
-    for (;;) {
-      if (rows && performance.now() >= deadline)
-        return { rows, pending: true };
-      const next = this.one<CutFrame & { trace: string }>(
-        "SELECT trace,parent,keep FROM trace_cuts WHERE app=? AND environment=? LIMIT 1",
-        scope.app,
-        scope.environment,
-      );
-      if (!next) return { rows, pending: false };
-      const { trace, ...frame } = next;
-      const stored = readSummary(this, scope, trace);
-      const step = stored
-        ? this.cutStep(
-            scope,
-            trace,
-            frame,
-            cutBatchSpans,
-            this.config.maxSpans - stored.marks,
-          )
-        : undefined;
-      if (!step || step.done)
-        rows += this.run(
-          "DELETE FROM trace_cuts WHERE app=? AND environment=? AND trace=? AND parent=?",
-          scope.app,
-          scope.environment,
-          trace,
-          frame.parent,
-        ).changes;
-      for (const below of step?.below ?? [])
-        rows += this.saveCut(scope, trace, below);
-      const cut = step?.cut;
-      if (!cut?.spans.length) continue;
-      rows += cut.spans.length + cut.marks;
-      const removed = new Map<string, number>();
-      for (const span of cut.spans)
-        removed.set(span.service, (removed.get(span.service) ?? 0) + 1);
-      for (const [service, count] of removed)
-        this.run(
-          "INSERT INTO span_rejects(app,environment,service,bucket,reason,spans) VALUES(?,?,?,?,?,?) ON CONFLICT(app,environment,service,bucket,reason) DO UPDATE SET spans=spans+excluded.spans",
-          scope.app,
-          scope.environment,
-          service,
-          Math.floor(now / 3600000) * 3600000,
-          "trace_cycle_or_depth",
-          count,
-        );
-      if (cut.spans.length === stored!.summary.spans) {
-        // The trace's last spans: nothing of it stays (#203).
-        const rest = deleteTraceRows(this, scope, trace, [
-          ["trace_gaps", markBytesSql],
-          ["trace_summaries", summaryBytesSql],
-          ["trace_refresh", "0"],
-          ["trace_cuts", "0"],
-        ]);
-        rows += rest.rows;
-        chargeTraceStorage(
-          this,
-          scope,
-          cut.bytes - rest.bytes,
-          -1,
-          -stored!.kept,
-        );
-        continue;
-      }
-      this.run(
-        "UPDATE trace_summaries SET spans=spans-?,errors=errors-?,marks=marks+? WHERE app=? AND environment=? AND trace=?",
-        cut.spans.length,
-        cut.failed,
-        cut.marks,
-        scope.app,
-        scope.environment,
-        trace,
-      );
-      this.run(
-        "INSERT OR IGNORE INTO trace_refresh VALUES(?,?,?)",
-        scope.app,
-        scope.environment,
-        trace,
-      );
-      chargeTraceStorage(this, scope, cut.bytes, 0);
-    }
-  }
-  /**
-   * Recomputes from their spans the summaries that ingest left wider than
-   * their trace after a cut (#203), at least one, until `deadline`
-   * (performance.now()). A trace holds at most HM_MAX_SPANS spans, so each
-   * one is a bounded read. Returns the refresh rows deleted.
-   */
-  refreshSummaries(scope: Scope, deadline: number) {
-    let rows = 0;
-    const page = this.all<{ trace: string }>(
-      "SELECT trace FROM trace_refresh WHERE app=? AND environment=? LIMIT 64",
-      scope.app,
-      scope.environment,
-    );
-    for (const { trace } of page) {
-      if (rows && performance.now() >= deadline)
-        return { rows, pending: true };
-      const before = readSummary(this, scope, trace)!.bytes;
-      const after = writeSummary(
-        this,
-        scope,
-        trace,
-        summarize(traceSpans(this, scope, trace)),
-      );
-      if (after !== before) chargeTraceStorage(this, scope, after - before, 0);
-      rows += this.run(
-        "DELETE FROM trace_refresh WHERE app=? AND environment=? AND trace=?",
-        scope.app,
-        scope.environment,
-        trace,
-      ).changes;
-    }
-    return { rows, pending: page.length === 64 };
-  }
-  /**
-   * Trace retention is per trace: a trace expires when its newest span was
-   * received before the cutoff, and its spans, summary and missing-parent rows
-   * are deleted together, so a retained trace is never partial and no summary
-   * outlives its spans. Resources no span references any more go with them.
-   * Returns deleted rows; at least one whole trace per call.
-   */
-  expireTraces(scope: Scope, before: number, allowance: number) {
-    // The kept failed traces are the oldest.
-    const kept = this.deleteTraces(scope, before, allowance, allowance, true).rows;
-    return kept >= allowance
-      ? kept
-      : kept +
-          this.deleteTraces(scope, before, allowance - kept, allowance, false)
-            .rows;
-  }
-  /**
-   * Sets a failed trace aside from the ordinary history, with its estimated
-   * bytes at this moment, which its deletion or its next span refunds.
-   */
-  private keepTrace(scope: Scope, trace: string) {
-    const own = (table: string) =>
-      `${table}.app=trace_summaries.app AND ${table}.environment=trace_summaries.environment AND ${table}.trace=trace_summaries.trace`;
-    return this.one<{ kept: number; spans: number }>(
-      `UPDATE trace_summaries SET kept=${summaryBytesSql}+(SELECT COALESCE(SUM(${spanBytesSql}),0) FROM spans WHERE ${own("spans")})+(SELECT COALESCE(SUM(${markBytesSql}),0) FROM trace_gaps WHERE ${own("trace_gaps")}) WHERE app=? AND environment=? AND trace=? RETURNING kept,spans`,
-      scope.app,
-      scope.environment,
-      trace,
-    )!;
-  }
-  /**
-   * Deletes the scope's oldest traces received before `before`, whole and
-   * oldest first, at most `limit` of them, until `allowance` rows are deleted
-   * (at least one trace), and refunds their estimated bytes to the trace
-   * storage ledger. Shared by retention and size-based eviction (#213). They
-   * are the kept failed traces or, without `kept`, those of the ordinary
-   * history; with `keepFailed` the failed ones of these are kept instead of
-   * deleted, and the rows read for that count like deleted ones.
-   */
-  deleteTraces(
-    scope: Scope,
-    before: number,
-    allowance: number,
-    limit: number,
-    kept: boolean,
-    keepFailed = false,
-  ) {
-    let deleted = 0,
-      traces = 0,
-      bytes = 0,
-      keptTraces = 0,
-      keptBytes = 0;
-    const expired = this.all<{ trace: string; errors: number; kept: number }>(
-      "SELECT trace,errors,kept FROM trace_summaries WHERE app=? AND environment=? AND (kept>0)=? AND received<? ORDER BY received LIMIT ?",
-      scope.app,
-      scope.environment,
-      Number(kept),
-      before,
-      Math.max(1, Math.min(limit, allowance)),
-    );
-    for (const { trace, errors, kept: bytesKept } of expired) {
-      if (deleted && deleted >= allowance) break;
-      if (keepFailed && errors) {
-        const set = this.keepTrace(scope, trace);
-        deleted += 1 + set.spans;
-        keptBytes += set.kept;
-        keptTraces++;
-        continue;
-      }
-      const removed = deleteTraceRows(this, scope, trace, [
-        ["spans", spanBytesSql],
-        ["trace_gaps", markBytesSql],
-        ["trace_summaries", summaryBytesSql],
-        ["trace_refresh", "0"],
-        ["trace_cuts", "0"],
-      ]);
-      deleted += removed.rows;
-      bytes += removed.bytes;
-      keptBytes -= bytesKept;
-      traces++;
-    }
-    if (traces || keptTraces)
-      chargeTraceStorage(this, scope, -bytes, -traces, keptBytes);
-    // Not after keeping traces: those batches repeat until one frees enough,
-    // and this reads every resource that is still in use.
-    if (!keptTraces && deleted < allowance)
-      deleted += this.run(
-        "DELETE FROM span_resources WHERE id IN (SELECT r.id FROM span_resources r WHERE r.app=? AND r.environment=? AND r.last_used<? AND NOT EXISTS(SELECT 1 FROM spans s WHERE s.resource=r.id) LIMIT ?)",
-        scope.app,
-        scope.environment,
-        before,
-        allowance - deleted,
-      ).changes;
-    return { rows: deleted, traces, keptTraces };
   }
   close() {
     if (!this.db.open) {

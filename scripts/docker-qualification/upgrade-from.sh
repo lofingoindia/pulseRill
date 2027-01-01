@@ -3,9 +3,10 @@
 # project using deploy/ as shipped:
 #   install OLD with ./pulserill.sh install (fresh .env) -> seed data -> digest
 #   every table -> ./pulserill.sh update NEW -> every pre-upgrade row is still
-#   present and unchanged -> ./pulserill.sh rollback -> OLD runs exactly the
-#   pre-upgrade rows again -> quick_check ok. (data-digest.mjs: the collector's
-#   live counters must keep their keys and never go down.) Seeds metrics,
+#   present and unchanged, metrics and events in SQLite or ClickHouse ->
+#   ./pulserill.sh rollback -> OLD runs exactly the pre-upgrade rows again ->
+#   quick_check ok. (data-digest.mjs: the collector's live counters must keep
+#   their keys and never go down.) Seeds metrics,
 #   events and traces; the image ID of the running container is checked, since
 #   two releases can share a version label.
 #
@@ -44,6 +45,10 @@ dc stop pulserill >/dev/null 2>&1
 check "digest of every table before the upgrade" digest before.json
 check "the seed holds metrics, events and traces" has_rows before.json rollups events spans
 
+# The prior release had no ClickHouse service or passwords. Leave the
+# operator's remaining Compose project and SQLite volume unchanged.
+dc down --timeout 20 >/dev/null 2>&1
+sed -i '/^HM_CLICKHOUSE_/d; /^COMPOSE_FILE=/d' "$DEPLOY/.env"
 # --- Upgrade with the documented command ---
 check "update to the new release" ops update "$NEW"
 check "running version is the new release" equals "$(running_version)" "$(version_of "$NEW")"
@@ -93,6 +98,9 @@ check "and still serves its data" expect_console 40
 # right after an update that succeeded: the configured image is unchanged and
 # the earlier update's rollback is gone, so rollback can never restore that
 # older backup over newer data.
+# The first upgrade's volume contains later rollup versions. Start with a
+# fresh history target for the SQLite-only state restored by the old release.
+printf '\nPULSERILL_CLICKHOUSE_VOLUME=%s-reupgrade\n' "$ID" >> "$DEPLOY/.env"
 check "an update that succeeds" ops update "$NEW"
 PRE="$(env_value PULSERILL_ROLLBACK_BACKUP)"
 check "records its rollback" test -n "$PRE"

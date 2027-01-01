@@ -1,0 +1,67 @@
+# Local ClickHouse. Keep this as an override so upgrades preserve compose.yaml.
+# Only the application joins both networks. There are no host port bindings.
+services:
+  pulserill:
+    networks:
+      - traces
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    environment:
+      # Here too: an installation from before these keeps its compose.yaml.
+      HM_ALERT_FORMAT: ${HM_ALERT_FORMAT:-}
+      HM_ALERT_URL: ${HM_ALERT_URL:-}
+      HM_ALERT_IPS: ${HM_ALERT_IPS:-}
+      HM_ALERT_TOKEN: ${HM_ALERT_TOKEN:-}
+      PULSERILL_CLICKHOUSE_BACKUP_S3: ${PULSERILL_CLICKHOUSE_BACKUP_S3:-}
+      PULSERILL_CLICKHOUSE_BACKUP_BASE: ${PULSERILL_CLICKHOUSE_BACKUP_BASE:-}
+      HM_CLICKHOUSE_URL: http://clickhouse:8123
+      HM_CLICKHOUSE_DATABASE: pulserill
+      HM_MAX_SPANS_PER_SECOND: ${HM_MAX_SPANS_PER_SECOND:-2000}
+      HM_SPAN_BURST_SECONDS: ${HM_SPAN_BURST_SECONDS:-3600}
+      HM_CLICKHOUSE_DEDUP_WINDOW: ${HM_CLICKHOUSE_DEDUP_WINDOW:-100000}
+      HM_REQUESTS_PER_MINUTE: ${HM_REQUESTS_PER_MINUTE:-120}
+      HM_TRACE_REQUESTS_PER_MINUTE: ${HM_TRACE_REQUESTS_PER_MINUTE:-6000}
+      HM_CLICKHOUSE_COLD_AFTER_DAYS: ${HM_CLICKHOUSE_COLD_AFTER_DAYS:-}
+      HM_CLICKHOUSE_READ_USER: pulserill_read
+      HM_CLICKHOUSE_READ_PASSWORD: ${HM_CLICKHOUSE_READ_PASSWORD:?run ./pulserill.sh install}
+      HM_CLICKHOUSE_WRITE_USER: pulserill_write
+      HM_CLICKHOUSE_WRITE_PASSWORD: ${HM_CLICKHOUSE_WRITE_PASSWORD:?run ./pulserill.sh install}
+      HM_CLICKHOUSE_MIGRATE_USER: pulserill_migrate
+      HM_CLICKHOUSE_MIGRATE_PASSWORD: ${HM_CLICKHOUSE_MIGRATE_PASSWORD:?run ./pulserill.sh install}
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.8.78.4
+    restart: unless-stopped
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "5"
+    environment:
+      CLICKHOUSE_DB: pulserill
+      CLICKHOUSE_SKIP_USER_SETUP: "1"
+      HM_CLICKHOUSE_READ_SHA256: ${HM_CLICKHOUSE_READ_SHA256:?run ./pulserill.sh install}
+      HM_CLICKHOUSE_WRITE_SHA256: ${HM_CLICKHOUSE_WRITE_SHA256:?run ./pulserill.sh install}
+      HM_CLICKHOUSE_MIGRATE_SHA256: ${HM_CLICKHOUSE_MIGRATE_SHA256:?run ./pulserill.sh install}
+    networks:
+      - traces
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+      - ./clickhouse-backups:/backups
+      - ./clickhouse-config.xml:/etc/clickhouse-server/config.d/pulserill.xml:ro
+      - ./clickhouse-users.xml:/etc/clickhouse-server/users.d/pulserill.xml:ro
+    # Use the built-in client. A ClickHouse image need not include a shell.
+    healthcheck:
+      test: ["CMD", "clickhouse-client", "--host", "127.0.0.1", "--database", "pulserill", "--query", "SELECT throwIf(uptime() < 3)"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+    stop_grace_period: 60s
+
+networks:
+  traces:
+
+volumes:
+  clickhouse-data:
+    name: ${PULSERILL_CLICKHOUSE_VOLUME:-${COMPOSE_PROJECT_NAME}_clickhouse-data}

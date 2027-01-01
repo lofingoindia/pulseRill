@@ -314,7 +314,7 @@ test(
         });
         assert.equal(response.status, 200);
         const list = (await response.json()).data as { id: string }[],
-          spans: ReturnType<typeof f.store.traces>["spans"] = [];
+          spans: ReturnType<typeof import("../../src/trace-detail.js").memoryDetail>["spans"] = [];
         for (const item of list) {
           const detail = await fetch(
             endpoint + "/v1/traces/" + item.id + "?" + query,
@@ -1039,7 +1039,7 @@ test(
           await flush();
           const evidence = JSON.stringify({
             metrics: f.store.all("SELECT * FROM rollups"),
-            spans: f.store.all("SELECT * FROM spans"),
+            spans: f.store.memoryTraces.rows,
           });
           assert.equal(evidence.includes("NATIVE-OWNER-ONLY"), false);
           assert.equal(evidence.includes(key), false);
@@ -1539,7 +1539,7 @@ test(
             ),
             1,
           );
-          const evidence = JSON.stringify(f.store.all("SELECT * FROM spans"));
+          const evidence = JSON.stringify(f.store.memoryTraces.rows);
           assert.equal(evidence.includes("NATIVE-OWNER-ONLY"), false);
           assert.equal(evidence.includes(key), false);
         },

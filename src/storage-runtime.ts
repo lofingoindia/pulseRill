@@ -33,10 +33,11 @@ type Work = {
   state: "queued" | "running" | "settled";
   detached: boolean;
   responseStarted?: boolean;
-  /** An OTLP export (POST /v1/traces); see limits.otlp. */
+  /** An OTLP export (POST /v1/traces). */
   otlp: boolean;
-  /** A native trace packet; see limits.traces. */
-  traces: boolean;
+  /** An OTLP export or a native trace packet; see limits.traceWrites. */
+  traceWrite: boolean;
+  readPool?: "traces" | "history";
   /** A console password check; see limits.auth. */
   auth: boolean;
   timer: ReturnType<typeof setTimeout>;
@@ -72,6 +73,16 @@ const hopHeaders = new Set([
 /** By the matched route: the URL can spell the same path in other ways. */
 const isExport = (request: FastifyRequest) =>
   isOtlpExport(request.method, request.routeOptions.url ?? request.url);
+
+/** The path as the storage owner's router reads it: decoded, without the query. */
+function routedPath(request: FastifyRequest) {
+  const path = request.url.split(/[?#]/, 1)[0];
+  try {
+    return decodeURI(path);
+  } catch {
+    return path;
+  }
+}
 
 type StartupPhase = "initializing" | "migrating" | "checking";
 type StartupLog = (fields: object, message: string) => void;
@@ -113,13 +124,12 @@ export function awaitStorageStartup(
         ? `schema migration ${work.from} -> ${work.to}`
         : work?.phase === "copying"
           ? `copy of the database before schema migration ${work.from} -> ${work.to}`
-        : "integrity check";
-    // A migration commits in steps (the schema 12 summary backfill in
-    // batches, #127): only the step in progress is undone.
+        : work?.phase === "history" ? "ClickHouse bootstrap and SDK history import" : "integrity check";
+    // Each history page can be replayed after a crash.
     const undone = () =>
       work?.phase === "migrating"
         ? "the step in progress was rolled back; finished steps are kept and the next start continues"
-        : "the database is unchanged";
+        : work?.phase === "history" ? "the next start resumes the import" : "the database is unchanged";
     const workTimeout = () => {
       report.log.error(
         { event: "storage_startup_work_timeout", phase: work?.phase },
@@ -146,7 +156,7 @@ export function awaitStorageStartup(
       since = Date.now();
       // /readyz reports the copy as part of the migration it belongs to.
       report.phase(
-        work?.phase === "copying" ? "migrating" : (work?.phase ?? "initializing"),
+        work?.phase === "copying" || work?.phase === "history" ? "migrating" : (work?.phase ?? "initializing"),
       );
       clearTimeout(timer);
       clearInterval(heartbeat);
@@ -183,6 +193,7 @@ export function awaitStorageStartup(
           ? `migrating schema ${work.from} -> ${work.to}; this can take a few minutes on a large database`
           : work.phase === "copying"
             ? `copying the database before migrating schema ${work.from} -> ${work.to}; this can take a few minutes on a large database`
+          : work.phase === "history" ? "Preparing ClickHouse tables and resuming SDK history import"
           : "checking database integrity after an unclean shutdown; this can take a few minutes on a large database",
       );
     };
@@ -308,13 +319,12 @@ export async function createStorageRuntime(
     // limited, so eight of any size can be read at once with others beside.
     unreadBytes: 128 * 1024 ** 2,
     unreadAnswerBytes: 12 * 1024 ** 2,
-    // Running OTLP exports. One can take a few hundred milliseconds (chunked,
-    // see otlp.ts) and holds up to HM_MAX_OTLP_DECODED_BYTES inflated, so
-    // they never take every slot and their inflated bodies stay bounded.
-    otlp: 2,
-    // Running native trace packets. One brings up to 1000 spans, so they too
-    // leave slots to heartbeats, metrics and reads.
-    traces: 4,
+    // Running OTLP exports and native trace packets. They spend their time
+    // waiting for ClickHouse to confirm a shared insert, not in the storage
+    // owner, so they hold none of its slots or queue places. As many as the
+    // ingest worker takes; `traceBytes` bounds their inflated bodies.
+    traceWrites: 64,
+    traceBytes: 64 * 1024 ** 2,
     queueMs: 250,
     // Ingest waits longer for its slot. A sender that is refused pauses for
     // seconds, so a burst is better stored a little late than sent again. The
@@ -370,13 +380,16 @@ export async function createStorageRuntime(
       timer: ReturnType<typeof setTimeout>;
     }
   >();
+  const activeReads = { traces: 0, history: 0 };
   let nextId = 0,
     queuedBytes = 0,
     unreadBytes = 0,
     uploading = 0,
     active = 0,
-    otlpActive = 0,
-    tracesActive = 0,
+    traceWrites = 0,
+    /** Trace writes queued or running, and their bytes. */
+    traceHeld = 0,
+    traceBytes = 0,
     authActive = 0,
     nextClass = 0;
   let backendPort = 0,
@@ -387,7 +400,7 @@ export async function createStorageRuntime(
     queuePeak = 0,
     retainedQueuePeak = 0,
     bytePeak = 0,
-    otlpPeak = 0,
+    traceWritePeak = 0,
     authPeak = 0;
   /** A refusal by the front: OTLP exports get a google.rpc.Status. */
   const refuse = (
@@ -397,6 +410,10 @@ export async function createStorageRuntime(
     code: string,
   ) => {
     reply.header("Cache-Control", "no-store");
+    // Ingest is always safe to send again; so is a refused trace search.
+    if (statusCode === 503 && !reply.hasHeader("Retry-After") &&
+        (isExport(request) || routedPath(request).startsWith("/v1/ingest/") || code === "trace_busy"))
+      reply.header("Retry-After","1");
     if (!isExport(request))
       return reply.code(statusCode).send({ error: code });
     const failure = otlpFailure(request.headers["content-type"], statusCode, code);
@@ -499,14 +516,15 @@ export async function createStorageRuntime(
       }
     }
     if (item.state === "running" && item.auth) authActive--;
-    else if (item.state === "running") {
-      active--;
-      otlpActive -= Number(item.otlp);
-      tracesActive -= Number(item.traces);
-    }
+    else if (item.state === "running" && item.readPool) activeReads[item.readPool]--;
+    else if (item.state === "running" && item.traceWrite) traceWrites--;
+    else if (item.state === "running") active--;
     item.state = "settled";
     work.delete(item.id);
-    queuedBytes -= item.bytes;
+    if (item.traceWrite) {
+      traceHeld--;
+      traceBytes -= item.bytes;
+    } else queuedBytes -= item.bytes;
     pump();
   }
   /** Takes an answer off the unread ones: its caller has it, or never will. */
@@ -587,7 +605,7 @@ export async function createStorageRuntime(
   // Observed below; a failure while the listener opens must not go unhandled.
   startup.catch(() => {});
   function pump() {
-    while (!failed && !stopping && active < limits.active) {
+    while (!failed && !stopping) {
       let item: Work | undefined;
       for (let visited = 0; visited < queues.length; visited++) {
         const queue = queues[nextClass];
@@ -597,8 +615,7 @@ export async function createStorageRuntime(
         const index = queue.findIndex(
           (queued) =>
             queued.state === "queued" &&
-            (!queued.otlp || otlpActive < limits.otlp) &&
-            (!queued.traces || tracesActive < limits.traces),
+            (queued.traceWrite ? traceWrites < limits.traceWrites : active < limits.active),
         );
         if (index >= 0) {
           item = queue.splice(index, 1)[0];
@@ -623,12 +640,9 @@ export async function createStorageRuntime(
     answering.add(item);
     item.reply.raw.once("close", () => answering.delete(item));
     if (item.auth) authPeak = Math.max(authPeak, ++authActive);
-    else {
-      active++;
-      otlpActive += Number(item.otlp);
-      otlpPeak = Math.max(otlpPeak, otlpActive);
-      tracesActive += Number(item.traces);
-    }
+    else if (item.readPool) activeReads[item.readPool]++;
+    else if (item.traceWrite) traceWritePeak = Math.max(traceWritePeak, ++traceWrites);
+    else active++;
     const requestMs = item.auth ? limits.authRequestMs : limits.requestMs;
     clearTimeout(item.timer);
     item.timer = setTimeout(() => {
@@ -777,15 +791,23 @@ export async function createStorageRuntime(
     }
     // A password check's memory is bounded by limits.auth and its 64 KiB
     // body limit, so it takes nothing from the shared budgets below.
+    const traceWrite = isExport(request) || request.routeOptions.url === "/v1/ingest/traces";
+    // A gzip body ends with its inflated size, and inflation stops at the limit.
+    const inflated = traceWrite && payload.byteLength > 18 &&
+        request.headers["content-encoding"]?.trim().toLowerCase() === "gzip"
+      ? Math.min(payload.readUInt32LE(payload.byteLength - 4), config.otlpDecodedBytes)
+      : 0;
     const bytes = auth
       ? 0
-      : payload.byteLength +
+      : Math.max(payload.byteLength, inflated) +
         Buffer.byteLength(JSON.stringify(request.headers)) +
         1024;
     if (
       !auth &&
-      (work.size - authActive >= limits.requests ||
-        queuedBytes + bytes > limits.bytes)
+      (traceWrite
+        ? traceHeld >= limits.requests || traceBytes + bytes > limits.traceBytes
+        : work.size - authActive - traceHeld >= limits.requests ||
+          queuedBytes + bytes > limits.bytes)
     ) {
       rejected++;
       if (isExport(request))
@@ -795,7 +817,21 @@ export async function createStorageRuntime(
         .header("Retry-After", "1")
         .send({ error: "storage_capacity" });
     }
+    // Keep history fan-out (five parallel charts in Performance) independent
+    // of trace detail, password checks and ordinary storage transactions.
+    const resource = request.method === "GET" || request.method === "HEAD"
+      ? /^\/(?:v1|console\/api)\/(traces|service-map|metrics|events)(?:\/|$)/.exec(routedPath(request))?.[1]
+      : undefined;
+    const readPool = !resource ? undefined :
+      resource === "traces" || resource === "service-map" ? "traces" : "history";
+    // One page asks for several charts at once: wait for a slot for a moment.
+    const full = () => readPool && activeReads[readPool] >= (readPool === "traces" ? 4 : 12);
+    for (const until = performance.now() + 2000; full() && performance.now() < until; ) await pause(25);
+    if (reply.raw.destroyed) return reply.hijack();
+    if (failed || stopping) return refuse(request, reply, 503, "storage_unavailable");
+    if (full()) return refuse(request, reply, 503, "trace_busy");
     const item = {
+      readPool,
       id: String(++nextId),
       request,
       reply,
@@ -805,10 +841,11 @@ export async function createStorageRuntime(
       state: "queued",
       detached: false,
       otlp: isExport(request),
-      traces: request.routeOptions.url === "/v1/ingest/traces",
+      traceWrite,
       auth,
     } as Work;
-    if (auth) {
+    if (auth || readPool) {
+      queuedBytes += bytes;
       work.set(item.id, item);
       reply.raw.once("close", () => {
         item.detached = true;
@@ -818,7 +855,7 @@ export async function createStorageRuntime(
     }
     // OTLP exports are ingest: they share the ingest class with native
     // packets instead of competing with management writes.
-    const ingest = request.url.startsWith("/v1/ingest/") || item.otlp;
+    const ingest = routedPath(request).startsWith("/v1/ingest/") || traceWrite;
     item.timer = setTimeout(() => {
       if (item.state !== "queued") return;
       rejected++;
@@ -829,8 +866,11 @@ export async function createStorageRuntime(
       settle(item);
     }, ingest ? limits.ingestQueueMs : limits.queueMs);
     work.set(item.id, item);
-    queuedBytes += bytes;
-    queuePeak = Math.max(queuePeak, work.size - authActive);
+    if (traceWrite) {
+      traceHeld++;
+      traceBytes += bytes;
+    } else queuedBytes += bytes;
+    queuePeak = Math.max(queuePeak, work.size - authActive - traceHeld);
     bytePeak = Math.max(bytePeak, queuedBytes);
     queues[ingest ? 0 : request.method === "GET" ? 1 : 2].push(item);
     retainedQueuePeak = Math.max(
@@ -859,6 +899,10 @@ export async function createStorageRuntime(
     { bodyLimit: config.otlpDecodedBytes },
     forward,
   );
+  if (process.env.HM_GATEWAY_SECRET) {
+    app.post("/internal/gateway/operations", {bodyLimit: 70000}, forward);
+    app.post("/internal/gateway/admission", {bodyLimit: 70000}, forward);
+  }
   for (const [method, url] of authRoutes)
     app.route({
       method,
@@ -959,14 +1003,15 @@ export async function createStorageRuntime(
       execution: {
         owner: "worker",
         active,
+        traceWrites,
         pending: work.size,
-        bytes: queuedBytes,
+        bytes: queuedBytes + traceBytes,
         uploading,
         unread: unreadBytes,
         queuePeak,
         retainedQueuePeak,
         bytePeak,
-        otlpPeak,
+        traceWritePeak,
         authPeak,
         rejected,
         unknown,

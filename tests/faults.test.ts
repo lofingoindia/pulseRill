@@ -1,3 +1,4 @@
+import { memoryDetail } from "../src/trace-detail.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import Database from "better-sqlite3";
@@ -615,9 +616,7 @@ test("clock windows, overlap, registered version, trace cycles and instance chur
     const traceId = "a".repeat(32),
       a = "a".repeat(16),
       b = "b".repeat(16);
-    assert.throws(
-      () =>
-        f.store.ingestTraces(
+    const cycle = f.store.ingestTraces(
           {
             ...batch,
             spans: [
@@ -644,9 +643,11 @@ test("clock windows, overlap, registered version, trace cycles and instance chur
             ],
           },
           f.credential,
-        ),
-      /trace_cycle_or_depth/,
-    );
+        );
+    assert.equal(cycle.rejectedSpans, 0);
+    const detail = memoryDetail(f.store, f.scope, traceId);
+    assert.equal(detail.partial, true);
+    assert.deepEqual(detail.spans, []);
     const response = await monitor.app.inject({
       url: "/v1/metrics?app=restaurant&environment=test&from=1&to=1791532800000",
       headers: { authorization: "Bearer " + f.read.token },

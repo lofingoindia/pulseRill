@@ -320,6 +320,23 @@ test("a burst of ingest waits for slots that a read is refused for after a quart
   }
 });
 
+test("a percent-encoded path gets the same slots as the plain one", async () => {
+  const r = await mounted();
+  try {
+    const held = Array.from({ length: r.runtime.limits.active }, () => r.call("GET", "/fixture/hold"));
+    while ((await r.runtime.snapshot()).execution.active < r.runtime.limits.active) await pause(5);
+    // Without a credential: 401 is the storage owner's own answer.
+    for (const [method, path] of [
+      ["GET", "/v1/metrics?app=a"], ["GET", "/v1/%6Detrics?app=a"], ["GET", "/v1/%74races"],
+      ["POST", "/v1/%69ngest/metrics"],
+    ] as const)
+      assert.equal((await r.call(method, path)).status, 401, path);
+    for (const reply of await Promise.all(held)) assert.equal(reply.status, 200);
+  } finally {
+    await r.close();
+  }
+});
+
 test("native trace packets leave storage slots to other requests", async () => {
   const r = await mounted();
   try {

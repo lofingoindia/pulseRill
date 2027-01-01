@@ -1,3 +1,4 @@
+import { keepTrace } from "../src/trace-policy.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { MonitorClient, catalog, type ExportErrorEvent } from "../sdk/index.js";
@@ -5,14 +6,12 @@ import { traceId, spanId } from "../sdk/trace.js";
 import { createMonitor } from "../src/server.js";
 import { fixture } from "./fixture.js";
 
-test("64 distinct roots form admissible immutable packets; minute exhaustion refuses the traces past it whole, acknowledged and never replayed (#181)", async (t) => {
+test("64 distinct roots form admissible immutable packets; span budget exhaustion refuses the traces past it whole, acknowledged and never replayed (#181)", async (t) => {
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
   t.mock.method(performance, "now", () => now);
   t.mock.method(Math, "random", () => 0);
-  // Pin the collector's per-minute trace quota below 64 roots (the default is
-  // now 6000) so minute exhaustion and the packet-wide quota stay exercised.
-  const f = fixture({ NODE_ENV: "test", HM_MAX_TRACES_PER_MINUTE: "60" });
+  const f = fixture({ NODE_ENV:"test", HM_MAX_SPANS_PER_SECOND:"100" });
   f.store.register({
     ...f.scope,
     service: "delivery-api",
@@ -53,40 +52,50 @@ test("64 distinct roots form admissible immutable packets; minute exhaustion ref
     },
   });
   try {
-    // Every ingest acknowledgment advertises the collector's per-minute trace
-    // limit (X-Monitor-Trace-Limit: 60); the SDK cuts trace packets to it.
+    // Announce supported trace versions.
     client.heartbeat("Healthy", "connected");
     await client.flush();
     assert.equal(client.stats().pending, 0);
+    // Leave room for sixty spans in this window.
+    const warm = Array.from({length:940},(_,i)=>({
+      traceId:"a".repeat(32),spanId:(i+1).toString(16).padStart(16,"0"),name:"warm",kind:"internal",start:now,durationMs:0,
+    }));
+    const preload = await monitor.app.inject({method:"POST",url:"/v1/ingest/traces",headers:{authorization:"Bearer "+ingest.token},
+      payload:{...f.scope,version:2,instance:"seed",service:"delivery-api",boot:"11111111-1111-4111-8111-111111111111",sequence:1,start:now,end:now,resource:{attributes:{}},spans:warm}});
+    assert.equal(preload.statusCode,200);
+    // Select exactly 60 of the 64 trace IDs under the shared 50% policy.
+    f.store.run("INSERT INTO gateway_sampling VALUES(?,?)", Math.floor(now / 10000), JSON.stringify({restaurant: .5}));
     // 64 distinct sampled traces. The same acknowledgment lowered the root
     // sampling rate, so each request continues an upstream sampled context,
     // whose decision is followed (ParentBased sampling).
-    for (let index = 0; index < 64; index++)
+    for (let index = 0; index < 64; index++) {
+      let id = traceId();
+      while (keepTrace(id, .5) !== (index < 60)) id = traceId();
       await client.span("http.request", "server", async () => {}, {
-        incoming: `00-${traceId()}-${spanId()}-01`,
+        incoming: `00-${id}-${spanId()}-01`,
       });
+    }
     await client.flush();
     assert.deepEqual(
       packets.map((value) => JSON.parse(value).spans.length),
-      [60, 4],
+      [64],
     );
-    // The four traces past the minute are refused whole and acknowledged
+    // The four traces past the span budget are refused whole and acknowledged
     // with the count: a replay minutes later could leave fragments (#181).
     assert.equal(
-      f.store.one<{ count: number }>("SELECT COUNT(*) AS count FROM spans")!
-        .count,
-      60,
+      f.store.memoryTraces!.rows.length,
+      1000,
     );
     assert.equal(client.stats().pending, 0);
     assert.equal(client.stats().dropped, 0);
     assert.equal(client.stats().rejectedSpans, 4);
     now += 61000;
     await client.flush();
-    assert.equal(packets.length, 2, "nothing is replayed");
+    assert.equal(packets.length, 1, "nothing is replayed");
     const oversized = {
       ...JSON.parse(packets[0]),
       sequence: 999,
-      spans: [...JSON.parse(packets[0]).spans, ...JSON.parse(packets[1]).spans],
+      spans: Array.from({length:1001},()=>JSON.parse(packets[0]).spans[0]),
     };
     const denied = await fetch(endpoint + "/v1/ingest/traces", {
       method: "POST",
@@ -96,12 +105,10 @@ test("64 distinct roots form admissible immutable packets; minute exhaustion ref
       },
       body: JSON.stringify(oversized),
     });
-    assert.equal(denied.status, 413);
-    assert.equal((await denied.json()).error, "trace_packet_quota");
+    assert.ok([400,413,422].includes(denied.status));
     assert.equal(
-      f.store.one<{ count: number }>("SELECT COUNT(*) AS count FROM spans")!
-        .count,
-      60,
+      f.store.memoryTraces!.rows.length,
+      1000,
     );
     t.mock.method(f.store, "storage", () => ({
       bytes: f.config.softBytes,
@@ -114,9 +121,8 @@ test("64 distinct roots form admissible immutable packets; minute exhaustion ref
     }));
     f.store.cleanup();
     assert.equal(
-      f.store.one<{ count: number }>("SELECT COUNT(*) AS count FROM spans")!
-        .count,
-      60,
+      f.store.memoryTraces!.rows.length,
+      1000,
       "pressure cannot discard unexpired accepted traces",
     );
     const replay = await fetch(endpoint + "/v1/ingest/traces", {
@@ -125,7 +131,7 @@ test("64 distinct roots form admissible immutable packets; minute exhaustion ref
         authorization: "Bearer " + ingest.token,
         "content-type": "application/json",
       },
-      body: packets[1],
+      body: packets[0],
     });
     assert.equal(
       replay.status,

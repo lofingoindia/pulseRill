@@ -1,18 +1,31 @@
 // Pure helpers for trace search and the trace waterfall. No React, so the
 // tree, windowing and parsing rules are unit-tested (tests/traces.test.ts).
-import type { Capacity, Span } from "../api/types.js";
+import type { ServiceMap, Span } from "../api/types.js";
 import { formatAttribute, maskAttribute } from "./attributes.js";
 import { filterValueLabel } from "./labels.js";
 import { num } from "./metrics.js";
 
-/** How far back failed traces go, when that is further than the others. */
-export const failedTraceHours = ({
-  effectiveHours,
-  failedEffectiveHours,
-}: Pick<Capacity["traces"], "effectiveHours" | "failedEffectiveHours">) =>
-  failedEffectiveHours !== undefined && failedEffectiveHours > effectiveHours
-    ? failedEffectiveHours
-    : undefined;
+// The Console's relative clock keeps moving while a user pages. Carry the
+// first page's bounds with its opaque continuation, including on empty pages.
+// Filter changes and First page already clear the cursor and resume live time.
+export function nextTraceCursor(
+  cursor: string | null | undefined,
+  url: string | undefined,
+) {
+  if (!cursor || !url) return;
+  const query = new URLSearchParams(url.slice(url.indexOf("?") + 1));
+  const from = query.get("from"),
+    to = query.get("to");
+  return from && to ? `${from},${to},${cursor}` : cursor;
+}
+
+export function traceSelection(cursor: string | null): Record<string, string> {
+  if (!cursor) return {};
+  const bounds = /^(\d{1,13}),(\d{1,13}),(.+)$/.exec(cursor);
+  return bounds
+    ? { from: bounds[1], to: bounds[2], cursor: bounds[3] }
+    : { cursor };
+}
 
 /** One row of the waterfall, in display (pre-)order. */
 export type TraceNode =
@@ -368,3 +381,22 @@ export function spanTime(milliseconds: number) {
 
 /** Minimum-duration presets of trace search, in milliseconds. */
 export const durationPresets = ["100", "500", "1000", "5000"];
+
+/** A pair is committed atomically so both fields describe the same span. */
+export function attributeSelection(attributeKey: string, attributeValue: string) {
+  if (!attributeKey || attributeKey.length > 128 || !attributeValue || attributeValue.length > 2048)
+    return { error: "Enter both an attribute key and its exact value." };
+  if (maskAttribute(attributeKey, attributeValue) !== undefined && attributeValue !== "[REDACTED]")
+    return { error: "This attribute is sensitive. Search for [REDACTED] instead." };
+  return { selection: { attributeKey, attributeValue } };
+}
+
+export function serviceConnections(edges: ServiceMap["edges"]) {
+  const maximum = edges.reduce((n, edge) => Math.max(n, edge.calls), 1);
+  return edges.map(edge => ({
+    ...edge,
+    meanMs: edge.calls ? edge.durationMs / edge.calls : 0,
+    weight: edge.calls / maximum,
+  })).sort((a, b) => b.calls - a.calls || b.errors - a.errors ||
+    a.source.localeCompare(b.source) || a.target.localeCompare(b.target));
+}

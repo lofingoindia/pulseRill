@@ -164,8 +164,11 @@ test("screenshots: More filters opening, three frames", async ({
   await settled(page);
   // Slow the real transition down so the middle frame can be captured; the
   // shipped duration is --pr-duration-fast (150 ms).
-  await page.addStyleTag({
-    content: ":root { --pr-duration-fast: 2400ms !important; }",
+  // The security policy refuses a style element, as it should.
+  await page.evaluate(() => {
+    const slow = new CSSStyleSheet();
+    slow.replaceSync(":root { --pr-duration-fast: 2400ms !important; }");
+    document.adoptedStyleSheets = [slow];
   });
   const filters = page.getByRole("group", { name: "Trace filters" });
   const region = await filters.boundingBox();

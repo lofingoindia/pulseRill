@@ -22,7 +22,7 @@ Console calls are session-protected; the gateway attaches installed read authori
 | diagnostics              | /v1/diagnostics                         | desired/effective/applied diagnostic state                                          |
 | settings, capacity       | /v1/settings, /v1/capacity              | effective policy and accounting                                                     |
 | audit                    | /v1/settings/audit                      | signed mutation history                                                             |
-| Console stream           | /v1/stream through actual loopback HTTP | sequence/timestamp invalidation                                                     |
+| Console stream           | /v1/stream through actual loopback HTTP | sequence, timestamp and ClickHouse state as invalidation                            |
 
 Descriptions, Console accounts/security audit and zero-environment app identities use narrow scoped Console services on the existing Store. They do not alter telemetry contracts.
 

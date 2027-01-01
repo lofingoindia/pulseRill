@@ -16,5 +16,6 @@ data/
 test-results/
 playwright-report/
 deploy/backups/
+deploy/clickhouse-backups/
 deploy/.pulserill.lock
 sdk/LICENSE

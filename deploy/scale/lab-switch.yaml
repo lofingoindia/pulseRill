@@ -1,0 +1,5 @@
+# Only the disposable upgrade lab uses this overlay.
+services:
+  gateway:
+    environment:
+      HM_CLICKHOUSE_SHARDS: '[["https://ch2:8443","https://ch1:8443"]]'

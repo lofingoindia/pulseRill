@@ -1,0 +1,10 @@
+<clickhouse>
+  <users>
+    <pulserill_read>
+      <grants replace="1">
+        <query>GRANT SELECT ON pulserill.*</query>
+        <query>GRANT REMOTE ON *.*</query>
+      </grants>
+    </pulserill_read>
+  </users>
+</clickhouse>

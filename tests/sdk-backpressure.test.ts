@@ -220,9 +220,7 @@ test("an older collector's trace quota 429 cannot block independent metrics or h
     );
     assert.deepEqual(errors, ["trace_quota"]);
     assert.equal(
-      f.store.one<{ count: number }>(
-        "SELECT COUNT(*) AS count FROM spans WHERE service='quota-api'",
-      )!.count,
+      f.store.memoryTraces.rows.filter(row => row.service === "quota-api").length,
       3,
       "the retried packet and the one held behind it are stored",
     );
@@ -314,9 +312,7 @@ test("an older collector's v2 span quota 429 holds only trace packets and retrie
     assert.equal(answers.at(-1), "traces:200");
     assert.equal(client.stats().dropped, 0);
     assert.equal(
-      f.store.one<{ count: number }>(
-        "SELECT COUNT(*) AS count FROM spans WHERE service='span-quota-api'",
-      )!.count,
+      f.store.memoryTraces.rows.filter(row => row.service === "span-quota-api").length,
       1,
     );
   } finally {

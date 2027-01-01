@@ -1,0 +1,28 @@
+{$PULSERILL_DOMAIN} {
+  encode zstd gzip
+  request_body {
+    max_size 4MiB
+  }
+  @export {
+    method POST
+    path /v1/traces /v1/ingest/traces
+  }
+  respond /internal* 404
+  respond @export 404
+  reverse_proxy 127.0.0.1:4187 {
+    flush_interval -1
+    transport http {
+      keepalive 30s
+    }
+  }
+}
+
+https://control.internal:9443 {
+  tls /tls/node.pem /tls/node.key
+  handle /internal/gateway/* {
+    reverse_proxy 127.0.0.1:4187
+  }
+  handle {
+    respond 404
+  }
+}

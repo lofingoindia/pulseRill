@@ -10,7 +10,7 @@ import {
 } from "react";
 import { useSearchParams, useLocation } from "react-router-dom";
 import { apiUrl, request } from "../api/client";
-import type { Catalog, Envelope, Service } from "../api/types";
+import type { Capacity, Catalog, Envelope, Service } from "../api/types";
 import { useAuth } from "../features/auth/context";
 // The server rotates streams on purpose; a reconnect that has not produced a
 // signal within this period is reported as a disconnect.
@@ -50,6 +50,7 @@ const ScopeContext = createContext<ScopeState | null>(null);
 const LiveContext = createContext<{
   live: string;
   lastSignal: number | null;
+  clickhouse?: Capacity["traces"]["disk"];
 }>({ live: "Connecting", lastSignal: null });
 export const useLive = () => useContext(LiveContext);
 export function ScopeProvider({ children }: { children: ReactNode }) {
@@ -61,7 +62,8 @@ export function ScopeProvider({ children }: { children: ReactNode }) {
   const [tick, setTick] = useState(0),
     [clock, setClock] = useState(() => Math.floor(Date.now() / 1000) * 1000),
     [live, setLive] = useState("Connecting"),
-    [lastSignal, setLastSignal] = useState<number | null>(null);
+    [lastSignal, setLastSignal] = useState<number | null>(null),
+    [clickhouse, setClickhouse] = useState<Capacity["traces"]["disk"]>();
   // `invalidate` re-reads the scoped resources (stream changes, fallback
   // polling); `refresh` also re-reads the catalog (Refresh control, retry,
   // tab return, back online).
@@ -165,10 +167,12 @@ export function ScopeProvider({ children }: { children: ReactNode }) {
         const data = JSON.parse(event.data) as {
           at: number;
           sequence?: number;
+          clickhouse?: Capacity["traces"]["disk"];
         };
         clearTimeout(grace);
         grace = undefined;
         setLastSignal(data.at);
+        setClickhouse(data.clickhouse);
         setLive("Live");
         failures = 0;
         healthy = true;
@@ -299,7 +303,10 @@ export function ScopeProvider({ children }: { children: ReactNode }) {
       catalogRefresh,
     ],
   );
-  const status = useMemo(() => ({ live, lastSignal }), [live, lastSignal]);
+  const status = useMemo(
+    () => ({ live, lastSignal, clickhouse }),
+    [live, lastSignal, clickhouse],
+  );
   return (
     <ScopeContext.Provider value={state}>
       <LiveContext.Provider value={status}>{children}</LiveContext.Provider>

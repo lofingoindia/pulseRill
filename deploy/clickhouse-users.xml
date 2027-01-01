@@ -1,0 +1,36 @@
+<clickhouse>
+  <!-- Keep the image's passwordless bootstrap user restricted to loopback. -->
+  <users>
+    <default>
+      <networks replace="1"><ip>127.0.0.1</ip><ip>::1</ip></networks>
+    </default>
+    <pulserill_read>
+      <password_sha256_hex from_env="HM_CLICKHOUSE_READ_SHA256"/>
+      <networks><ip>::/0</ip></networks>
+      <grants>
+        <query>GRANT SELECT ON pulserill.*</query>
+      </grants>
+    </pulserill_read>
+    <pulserill_write>
+      <password_sha256_hex from_env="HM_CLICKHOUSE_WRITE_SHA256"/>
+      <networks><ip>::/0</ip></networks>
+      <grants>
+        <query>GRANT INSERT ON pulserill.*</query>
+        <!-- The materialized views read each inserted block as this user. -->
+        <query>GRANT SELECT ON pulserill.spans</query>
+      </grants>
+    </pulserill_write>
+    <pulserill_migrate>
+      <password_sha256_hex from_env="HM_CLICKHOUSE_MIGRATE_SHA256"/>
+      <networks><ip>::/0</ip></networks>
+      <grants>
+        <query>GRANT SELECT, INSERT, CREATE DATABASE, CREATE TABLE, CREATE VIEW, ALTER, DROP TABLE, DROP VIEW, BACKUP ON pulserill.*</query>
+        <query>GRANT SELECT ON system.disks</query>
+        <query>GRANT SELECT ON system.parts</query>
+        <query>GRANT SELECT ON system.tables</query>
+        <query>GRANT SELECT ON system.backups</query>
+        <query>GRANT S3 ON *.*</query>
+      </grants>
+    </pulserill_migrate>
+  </users>
+</clickhouse>

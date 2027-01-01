@@ -4,6 +4,9 @@
 # Callers set RC (image) before sourcing; RESULTS may be overridden.
 set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# Below 15% free PulseRill rightly accepts no traces, and the run needs about 4 GB.
+df --output=avail,size "$(docker info -f '{{.DockerRootDir}}')" | awk 'NR == 2 { exit $1 < $2 * 0.15 + 4194304 }' ||
+  { echo "Docker's disk needs 15% + 4 GB of free space" >&2; exit 2; }
 ID="pq$(date +%s)"
 WORK="$(mktemp -d)"
 DEPLOY="$WORK/deploy" STATE="$WORK/state" Q="$REPO/scripts/docker-qualification"
@@ -26,6 +29,11 @@ check() { # check NAME COMMAND...
 dc() { (cd "$DEPLOY" && docker compose "$@"); }
 ops() { (cd "$DEPLOY" && ./pulserill.sh "$@"); }
 env_value() { sed -n "s/^$1=//p" "$DEPLOY/.env" | tail -1; }
+within() { # within SECONDS COMMAND...: until the command succeeds
+  local end=$(( $(date +%s) + $1 )); shift
+  until "$@"; do [ "$(date +%s)" -lt "$end" ] || return 1; sleep 1; done
+}
+healthy() { [ "$(docker inspect -f '{{.State.Health.Status}}' "$(dc ps -q pulserill)" 2>/dev/null)" = healthy ]; }
 equals() { [ "$1" = "$2" ] || { echo "expected '$2', got '$1'"; return 1; }; }
 extra_cleanup() { :; }
 cleanup() {
@@ -33,7 +41,7 @@ cleanup() {
   dc down --timeout 20 >/dev/null 2>&1
   for v in $(docker volume ls -q | grep -E "^(${ID}-|${ID}_)"); do docker volume rm -f "$v" >/dev/null; done
   mountpoint -q "$DEPLOY/backups" 2>/dev/null && umount "$DEPLOY/backups"
-  docker run --rm -v "$WORK:/w" --user 0 --entrypoint rm "$RC" -rf /w/deploy/backups >/dev/null 2>&1
+  docker run --rm -v "$WORK:/w" --user 0 --entrypoint rm "$RC" -rf /w/deploy/backups /w/deploy/clickhouse-backups >/dev/null 2>&1
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -76,11 +84,12 @@ kept_copy() { dc exec -T pulserill sh -c 'ls /data/pre-migration/*.sqlite'; }
 no_kept_copy() { dc exec -T pulserill sh -c '! ls /data/pre-migration/*.sqlite'; }
 quick_check() { dc run --rm --no-deps -T pulserill node /app/dist/src/operator.js check | grep -q '"quick_check":"ok"'; }
 # digest OUT [BEFORE]: row-level digest of every table (data-digest.mjs); with
-# BEFORE, fails unless every BEFORE row is still present. Collector stopped.
+# BEFORE, fails unless every BEFORE row is still present. Collector stopped,
+# ClickHouse running.
 DIGEST="$WORK/digest"; mkdir -p "$DIGEST"; chmod 777 "$DIGEST" # written by the container's uid 1000
 # has_rows DIGEST TABLE...: the seed really reached these tables.
 has_rows() { node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));for(const t of process.argv.slice(2)){console.log(t,d.tables[t]?.count);if(!(d.tables[t]?.count>0))process.exit(1)}' "$DIGEST/$1" "${@:2}"; }
-digest() { dc run --rm --no-deps -T -v "$Q:/q:ro" -v "$DIGEST:/digest" pulserill node /q/data-digest.mjs "/digest/$1" ${2:+"/digest/$2"}; }
+digest() { dc run --rm --no-deps -T -v "$Q:/q:ro" -v "$DIGEST:/digest" pulserill node /q/data-digest.mjs "/digest/$1" ${2:+"/digest/$2"} ${3:-}; }
 
 # Fresh install exactly as deploy/README.md describes: the one install command
 # (Owner bootstrap through a real terminal, start), then MFA. INSTALL_ARGS and

@@ -20,59 +20,21 @@ async function withDrops(page: Page, dropped: TraceDrops | undefined) {
   });
 }
 
-test("trace history: failed traces kept for longer are named, and only then", async ({
+test("trace retention: a low disk warning links to capacity settings", async ({
   page,
   monitor,
 }) => {
   register(monitor, { service: "api", type: "api" });
   await signIn(page);
-  let failedEffectiveHours: number | undefined = 31.4;
-  const shorten = (traces: Record<string, unknown>) =>
-    Object.assign(traces, {
-      effectiveHours: 2.5,
-      failedEffectiveHours,
-      evictedTraces: 81234,
-      lastEvictedAt: Date.now(),
-    });
   await page.route(/\/console\/api\/(capacity|settings)\?/, async (route) => {
     const response = await route.fetch();
     const body = await response.json();
-    shorten((body.data.capacity ?? body.data).traces);
+    Object.assign((body.data.capacity ?? body.data).traces, { configuredDays: 7, disk: "low_disk" });
     await route.fulfill({ response, json: body });
   });
-  const tag = page.getByRole("link", { name: /Trace history shortened/ }),
-    tip = page.getByRole("tooltip").filter({ hasText: "2.5 h of 48 h are kept." }),
-    card = page
-      .locator(".capacity-card")
-      .filter({ hasText: "Trace history kept" });
-  await page.goto(`/traces?${scope}`);
-  await tag.focus();
-  await expect(tip).toContainText("Failed traces go back 31.4 h.");
-  await tag.click();
-  await expect(card).toContainText("2.5 h");
-  await expect(card).toContainText("failed traces go back 31.4 h");
-  // An empty list explains itself with the history of the traces it is about.
-  const empty = page.locator(".empty"),
-    since = (hours: number, status = "") =>
-      `/traces?${scope}${status}&from=${Date.now() - hours * HOUR}&to=${Date.now() - (hours - 1) * HOUR}`;
-  await page.goto(since(20, "&status=error"));
-  await expect(empty).toContainText("No failed traces in this time range");
-  await settled(page);
-  await expect(empty).not.toContainText("deleted");
-  await page.goto(since(40, "&status=error"));
-  await expect(empty).toContainText("Failed traces older than 31.4 h may have been deleted.");
-  await page.goto(since(20, "&minDurationMs=1000"));
-  await expect(empty).toContainText("Traces are kept for 2.5 h, and");
-  // As far back as the others, or not reported by an older collector.
-  for (failedEffectiveHours of [2.5, undefined]) {
-    await page.goto(`/traces?${scope}`);
-    await tag.focus();
-    await expect(tip).toBeVisible();
-    await expect(tip).not.toContainText("Failed traces");
-    await page.goto(`/settings?${scope}&section=capacity`);
-    await expect(card).toContainText("oldest removed for space");
-    await expect(card).not.toContainText("failed traces");
-  }
+  await page.goto("/traces?" + scope);
+  await page.getByRole("link", { name: "ClickHouse low disk" }).click();
+  await expect(page.locator(".capacity-card").filter({ hasText: "Trace retention" })).toContainText("7 days");
 });
 
 test("trace drops: nothing extra from an older collector", async ({
@@ -161,7 +123,7 @@ for (const scheme of ["light", "dark"] as const)
     // The custom tooltip explains the fix; no native title tooltip.
     await drops.locator(".drop-chip").hover();
     await expect(
-      page.getByRole("tooltip").filter({ hasText: /HM_MAX_TRACES_PER_MINUTE/ }),
+      page.getByRole("tooltip").filter({ hasText: /HM_MAX_SPANS_PER_SECOND/ }),
     ).toBeVisible();
     await expect(drops.locator("[title]")).toHaveCount(0);
     await settled(page);

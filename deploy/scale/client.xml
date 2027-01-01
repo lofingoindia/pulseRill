@@ -1,0 +1,9 @@
+<config>
+  <openSSL>
+    <client>
+      <caConfig>/tls/ca.pem</caConfig>
+      <verificationMode>strict</verificationMode>
+      <invalidCertificateHandler><name>RejectCertificateHandler</name></invalidCertificateHandler>
+    </client>
+  </openSSL>
+</config>

@@ -101,6 +101,7 @@ const credentials = new Map<
   string,
   {
     credential: ReturnType<typeof store.authenticate>;
+    token: string;
     boot: string;
     seq: number;
   }
@@ -129,6 +130,7 @@ for (const source of ordered) {
   });
   credentials.set(source.service, {
     credential: store.authenticate(`Bearer ${token}`),
+    token,
     boot: randomUUID(),
     seq: 1,
   });
@@ -358,70 +360,64 @@ const span = (
   attributes,
 });
 const trace = "4bf92f3577b34da6a3ce929d0e0e4736";
-store.ingestTraces(
-  {
-    ...identity(
-      "web-api",
-      Math.floor((Date.now() - 1) / minute) * minute,
-      Date.now() - 1,
-    ),
-    spans: [
-      span(
-        trace,
-        "00f067aa0ba902b7",
-        undefined,
-        "http.request",
-        "http.request",
-        0,
-        182,
-      ),
-      span(
-        trace,
-        "00f067aa0ba902b8",
-        "00f067aa0ba902b7",
-        "db.query",
-        "db.query",
-        12,
-        48,
-      ),
-      span(
-        trace,
-        "00f067aa0ba902b9",
-        "00f067aa0ba902b7",
-        "http.client",
-        "http.client",
-        70,
-        96,
-      ),
-    ],
-  } as never,
-  credentials.get("web-api")!.credential as never,
-);
-store.ingestTraces(
-  {
-    ...identity(
-      "order-worker",
-      Math.floor((Date.now() - 1) / minute) * minute,
-      Date.now() - 1,
-    ),
-    spans: [
-      span(
-        "a".repeat(32),
-        "b".repeat(16),
-        "c".repeat(16),
-        "worker.run",
-        "worker.run",
-        0,
-        830,
-        "failed",
-        {
-          operation: "run",
-        },
-      ),
-    ],
-  } as never,
-  credentials.get("order-worker")!.credential as never,
-);
+async function exportTraces(service: string, spans: ReturnType<typeof span>[]) {
+  const end = Date.now() - 1;
+  const response = await monitor.app.inject({
+    method: "POST",
+    url: "/v1/ingest/traces",
+    headers: { authorization: `Bearer ${credentials.get(service)!.token}` },
+    payload: {
+      ...identity(service, Math.floor(end / minute) * minute, end),
+      spans,
+    },
+  });
+  if (response.statusCode !== 200 || response.json().data.rejectedSpans)
+    throw Error("The demo trace export failed");
+}
+await exportTraces("web-api", [
+  span(
+    trace,
+    "00f067aa0ba902b7",
+    undefined,
+    "http.request",
+    "server",
+    0,
+    182,
+  ),
+  span(
+    trace,
+    "00f067aa0ba902b8",
+    "00f067aa0ba902b7",
+    "db.query",
+    "database",
+    12,
+    48,
+  ),
+  span(
+    trace,
+    "00f067aa0ba902b9",
+    "00f067aa0ba902b7",
+    "http.client",
+    "client",
+    70,
+    96,
+  ),
+]);
+await exportTraces("order-worker", [
+  span(
+    "a".repeat(32),
+    "b".repeat(16),
+    "c".repeat(16),
+    "worker.run",
+    "worker",
+    0,
+    830,
+    "failed",
+    {
+      operation: "run",
+    },
+  ),
+]);
 const queueSnapshot = () =>
   store.ingestQueues(
     {

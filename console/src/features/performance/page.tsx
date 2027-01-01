@@ -299,9 +299,13 @@ export default function PerformancePage() {
               : "—"}
           </strong>
           <small>
-            {failures == null
-              ? "No errors reported"
-              : `${num(failures)} errors`}
+            {failures != null
+              ? `${num(failures)} errors`
+              : errors.value
+                ? "No errors reported"
+                : errors.error
+                  ? "Couldn't load"
+                  : "Loading"}
           </small>
         </div>
         <div>

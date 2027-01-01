@@ -1,3 +1,4 @@
+import { spanRow } from "../src/trace-row.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -186,9 +187,10 @@ test("protocol v1 trace packets validate and store exactly as before", async () 
     });
     assert.equal(response.statusCode, 200, response.body);
     assert.equal(response.json().data.duplicate, false);
-    const rows = f.store.all<Record<string, unknown>>(
-      "SELECT trace,id,parent,link,name,kind,start,duration,error,attributes,boundary,capture_reason,producer,job FROM spans ORDER BY id",
-    );
+    const rows = f.store.memoryTraces!.rows.map(row=>{
+      const {trace,id,parent,link,name,kind,start,duration,error,attributes,boundary,capture_reason,producer,job} = spanRow(row);
+      return {trace,id,parent,link,name,kind,start,duration,error,attributes,boundary,capture_reason,producer,job};
+    }).sort((a,b)=>a.id.localeCompare(b.id));
     assert.deepEqual(rows, [
       {
         trace: "1".repeat(32),
@@ -429,9 +431,7 @@ test("over-limit v2 data is accepted and truncated; hostile v2 packets are rejec
     start: now - 10,
     durationMs: 1,
   };
-  const count = (table: string) =>
-    f.store.one<{ count: number }>(`SELECT COUNT(*) AS count FROM ${table}`)!
-      .count;
+  const count = (table:string) => table==="spans" ? f.store.memoryTraces!.rows.length : f.store.memoryTraces!.tokens.size;
   try {
     const large = await monitor.app.inject({
       method: "POST",
@@ -594,8 +594,7 @@ test("a trace packet has one version: mixed v1 and v2 shapes are rejected", asyn
     });
     assert.equal(metrics.statusCode, 400, metrics.body);
     assert.equal(
-      f.store.one<{ count: number }>("SELECT COUNT(*) AS count FROM spans")!
-        .count,
+      f.store.memoryTraces!.rows.length,
       0,
     );
   } finally {
@@ -740,7 +739,7 @@ test("limit defaults are raised, old values and env names still work", () => {
   const env = { HM_DATA_DIR: "/tmp/unused" };
   const defaults = configuration(env);
   assert.equal(defaults.maxSpans, 2000);
-  assert.equal(defaults.maxTracesPerMinute, 6000);
+  assert.equal(defaults.maxSpansPerSecond, 2000);
   assert.equal(defaults.traceBodyBytes, 1048576);
   assert.equal(defaults.bodyBytes, 262144);
   const old = configuration({
@@ -749,17 +748,9 @@ test("limit defaults are raised, old values and env names still work", () => {
     HM_MAX_TRACES_PER_MINUTE: "60",
   });
   assert.equal(old.maxSpans, 64);
-  assert.equal(old.maxTracesPerMinute, 60);
+  assert.equal(old.maxSpansPerSecond, defaults.maxSpansPerSecond);
   assert.equal(configuration({ ...env, HM_MAX_SPANS: "10000" }).maxSpans, 10000);
-  assert.equal(
-    configuration({ ...env, HM_MAX_TRACES_PER_MINUTE: "60000" })
-      .maxTracesPerMinute,
-    60000,
-  );
   assert.throws(() => configuration({ ...env, HM_MAX_SPANS: "10001" }));
-  assert.throws(() =>
-    configuration({ ...env, HM_MAX_TRACES_PER_MINUTE: "60001" }),
-  );
   assert.throws(() =>
     configuration({ ...env, HM_MAX_TRACE_BODY_BYTES: String(4194305) }),
   );
@@ -813,7 +804,7 @@ test("a 1500-span trace sent in large v2 packets through the storage runtime is 
       });
       assert.equal(response.status, 200, await response.text());
       assert.equal(response.headers.get("x-monitor-span-limit"), "2000");
-      assert.equal(response.headers.get("x-monitor-trace-limit"), "6000");
+      assert.equal(response.headers.get("x-monitor-trace-limit"), "120000");
     }
     const detail = await fetch(
       `${endpoint}/v1/traces/${traceId}?${new URLSearchParams(f.scope)}`,
@@ -882,23 +873,23 @@ test("review fixes: raw resource service.name is checked, HM_MAX_SPANS is per tr
     );
     assert.equal(wide.statusCode, 200, wide.body);
 
-    // One trace with 65 spans still hits the per-trace cap. Changed in the
-    // span-storage PR: v2 drops over-limit spans one by one (#19, #32), so the
-    // first 64 are stored and the 65th is counted, instead of a 413 for the
-    // whole packet. v1 keeps its packet-wide rejection (below).
-    const before = f.store.one<{ count: number }>("SELECT COUNT(*) AS count FROM spans")!.count;
+    // Store all spans. Only the detail response is capped.
+    const before = f.store.memoryTraces!.rows.length;
     const deep = await post(
       v2Packet(Array.from({ length: 65 }, (_, i) => span(500, i + 500)), now, 3),
     );
     assert.equal(deep.statusCode, 200, deep.body);
-    assert.equal(deep.json().data.rejectedSpans, 1);
-    assert.deepEqual(deep.json().data.rejectReasons, { trace_span_limit: 1 });
+    assert.equal(deep.json().data.rejectedSpans, 0);
+    assert.deepEqual(deep.json().data.rejectReasons, {});
     assert.equal(
-      f.store.one<{ count: number }>("SELECT COUNT(*) AS count FROM spans")!.count,
-      before + 64,
+      f.store.memoryTraces!.rows.length,
+      before + 65,
     );
 
-    // v1 keeps its packet-wide cap.
+    const detail = await monitor.app.inject({url:"/v1/traces/"+hex(500,32)+"?"+new URLSearchParams(f.scope),headers:{authorization:"Bearer "+f.read.token}});
+    assert.equal(detail.json().data.spans.length,64);
+    assert.equal(detail.json().data.partial,true);
+    // The v1 wire schema still caps packets at 128.
     const v1 = v1Packet(now);
     const wideV1 = await post({
       ...v1,
@@ -909,8 +900,7 @@ test("review fixes: raw resource service.name is checked, HM_MAX_SPANS is per tr
         spanId: hex(i + 900, 16),
       })),
     });
-    assert.equal(wideV1.statusCode, 413, wideV1.body);
-    assert.equal(wideV1.json().error, "span_limit");
+    assert.equal(wideV1.statusCode, 200, wideV1.body);
 
     // Event time is epoch ms and may carry sub-millisecond precision.
     const fractional = await post(

@@ -407,9 +407,8 @@ test("a fixed corpus of 600+ malformed OTLP requests never fails the collector o
     assert.equal(f.store.one<{ result: string }>("PRAGMA integrity_check")!.result ?? "ok", "ok");
     // Prototype keys were stored as plain attributes, in both encodings.
     // "__proto__" is dropped and counted as dropped.
-    const prototypeRows = f.store.all<{ attributes: string; dropped: number }>(
-      "SELECT otel_attributes AS attributes,dropped_attributes AS dropped FROM spans WHERE otel_attributes LIKE '%hasOwnProperty%'",
-    );
+    const prototypeRows = f.store.memoryTraces!.rows.filter(row=>Object.hasOwn(row.attributes,"hasOwnProperty"))
+      .map(row=>({attributes:JSON.stringify(row.attributes),dropped:row.dropped_attributes}));
     assert.equal(prototypeRows.length, 2);
     for (const row of prototypeRows) {
       const value = JSON.parse(row.attributes);

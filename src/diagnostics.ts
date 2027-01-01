@@ -163,23 +163,12 @@ export function diagnosticView(store: Store, source: Source, now = Date.now()) {
     control.expiresAt === null
       ? 0
       : Math.max(0, Math.ceil((control.expiresAt - now) / 1000));
-  // Stored trace payload is bounded by what ingest admits in the window: app
-  // packets per minute times the trace body limit (the span quota is no bound:
-  // it counts v2 spans only), and the storage headroom (trace packets are
-  // refused at soft pressure, so at most one admitted packet crosses it). The old estimate multiplied traces per minute
-  // by spans per trace by 2 KiB and ignored both the request budget and
-  // storage, so it exceeded the volume by orders of magnitude.
   const storage = store.storage();
-  const remainingMinutes = Math.ceil(remainingSeconds / 60);
-  const payloadBytesUpperEstimate = remainingSeconds
-    ? Math.min(
-        remainingMinutes *
-          store.ingestionBudget().appBatchesPerMinute *
-          store.config.traceBodyBytes,
-        Math.max(0, store.config.softBytes - storage.bytes) +
-          store.config.traceBodyBytes,
-      )
-    : 0;
+  // Legacy fields are ceilings derived from the span budget. A trace has
+  // at least one span, and what was left unused before the window can be used in it.
+  const ceiling = 60 * store.config.maxSpansPerSecond;
+  const remaining = remainingSeconds && (remainingSeconds+store.config.spanBurstSeconds)*store.config.maxSpansPerSecond;
+  const payloadBytesUpperEstimate = Math.min(Number.MAX_SAFE_INTEGER,remaining*store.config.otlpDecodedBytes);
   const rejects = store.all<{ reason: string; spans: number }>(
     "SELECT reason,SUM(spans) AS spans FROM span_rejects WHERE app=? AND environment=? AND service=? AND bucket>=? GROUP BY reason ORDER BY reason",
     source.app,
@@ -202,14 +191,14 @@ export function diagnosticView(store: Store, source: Source, now = Date.now()) {
       maxOrdinaryRate: store.config.maxSampleRate,
       maxDiagnosticRate: store.config.maxDiagnosticSampleRate,
       maxDurationSeconds: store.config.maxDiagnosticSeconds,
-      maxTracesPerMinute: store.config.maxTracesPerMinute,
+      maxTracesPerMinute: ceiling,
       maxSpansPerTrace: store.config.maxSpans,
       maxSpansPerSecond: store.config.maxSpansPerSecond,
     },
     budget: {
-      sharedEnvironmentTracesPerMinute: store.config.maxTracesPerMinute,
+      sharedEnvironmentTracesPerMinute: ceiling,
       remainingTraceCeiling:
-        Math.ceil(remainingSeconds / 60) * store.config.maxTracesPerMinute,
+        remaining,
       estimatedAdditionalTraces: null,
       estimateReason: "workload_unknown",
       payloadBytesUpperEstimate,

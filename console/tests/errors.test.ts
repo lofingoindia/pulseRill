@@ -30,6 +30,15 @@ test("common load failures read as short plain text", () => {
     plainError(new ApiError(502, "bad_gateway")).text,
     "Couldn't reach the collector.",
   );
+  // It was reached: what is missing is ClickHouse, or a free place.
+  assert.match(
+    plainError(new ApiError(503, "clickhouse_unavailable")).text,
+    /^ClickHouse is unavailable\./,
+  );
+  assert.match(
+    plainError(new ApiError(503, "trace_busy")).text,
+    /^Trace searches are busy\./,
+  );
   const detail = plainError(new ApiError(502, "bad_gateway")).detail ?? "";
   assert.match(detail, /HTTP 502/);
   assert.match(detail, /bad_gateway/);

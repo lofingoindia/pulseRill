@@ -1,9 +1,19 @@
 // SQL that turns a current database back into an older schema, for tests
 // that need an installation created by an earlier release. Each constant
-// undoes exactly one migration in src/migrations.ts.
+// undoes a migration plus any later additive history tables.
+
+/** Undo migration 20 (pending metric and event history). */
+export const revertSchema20 = `
+DROP TABLE IF EXISTS gateway_exclusions;
+DROP TABLE IF EXISTS gateway_operations;
+DROP TABLE IF EXISTS gateway_sampling;
+DROP TABLE IF EXISTS history_pending;
+DELETE FROM metadata WHERE key LIKE 'history\\_%' ESCAPE '\\';
+PRAGMA user_version = 19;
+`;
 
 /** Undo migration 19 (failed traces kept beyond the ordinary history). */
-export const revertSchema19 = `
+export const revertSchema19 = revertSchema20 + `
 DROP INDEX trace_summaries_expiry;
 ALTER TABLE trace_summaries DROP COLUMN kept;
 ALTER TABLE trace_storage DROP COLUMN kept_bytes;

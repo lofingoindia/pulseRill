@@ -30,6 +30,13 @@ function messageFor(code: string, status: number) {
       "This key's state changed. Refresh its metadata before retrying.",
     collector_unavailable:
       "The collector is unavailable. Your last measurements may be stale.",
+    clickhouse_unavailable:
+      "ClickHouse is unavailable. Your last measurements may be stale.",
+    query_limit:
+      "This search reads too much data. Choose a shorter time range or add a filter.",
+    trace_busy: "Trace searches are busy. Try again in a few seconds.",
+    console_read_capacity:
+      "Too many queries are running. Try again in a few seconds.",
     custom_storage_reservation:
       "This definition's estimated daily growth is over the collector's per-definition limit. Lower its series limit.",
     auth_rate_limit:

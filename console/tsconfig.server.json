@@ -11,6 +11,6 @@
     "outDir": "dist-server",
     "types": ["node"]
   },
-  "include": ["server/**/*.ts"],
+  "include": ["server/**/*.ts", "../src/*-worker.ts"],
   "exclude": ["tests/browser/**"]
 }

@@ -27,7 +27,7 @@ export const filterKeyLabels: Record<string, string> = {
   vhost: "Virtual host",
 };
 
-const legacy = "Not recorded (older SDK)";
+const legacy = "Not recorded";
 export const filterValueLabels: Record<string, Record<string, string>> = {
   kind: {
     server: "Incoming request",
@@ -139,7 +139,7 @@ export function alertOutcomeLabel(
 /** Plain label for how a job span links to the trace that queued it. */
 export const linkStateLabels: Record<string, string> = {
   none: "Not linked",
-  legacy_unverified: "Not recorded (older SDK)",
+  legacy_unverified: "Not recorded",
   source_reported: "Reported by the service",
 };
 

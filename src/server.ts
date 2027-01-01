@@ -1,3 +1,10 @@
+import { historyEvents, historyRuntime, historyStart } from "./history.js";
+import type { Identity as HistoryIdentity } from "./protocol.js";
+import { registerGatewayControl } from "./gateway-control.js";
+import { readMetrics } from "./trace-metrics.js";
+import { refreshTraceHealth } from "./trace-health.js";
+import { traceRuntime } from "./trace-runtime.js";
+import { ClickHouseError } from "./clickhouse.js";
 import Fastify, {
   LogController,
   type FastifyRequest,
@@ -56,7 +63,9 @@ import {
   type Registration,
   type Scope,
 } from "./protocol.js";
-import { traceList } from "./traces.js";
+import { serviceMap } from "./service-map.js";
+import { traceList, traceRead } from "./trace-read.js";
+import { traceDetail } from "./trace-detail.js";
 import { decodedBody, otlpOperation, registerOtlp } from "./otlp.js";
 import { isOtlpExport, otlpFailure, otlpRetryAfter } from "./otlp-wire.js";
 
@@ -112,6 +121,8 @@ const traceQuerySchema = querySchema.extend({
     .regex(/^\d{1,10}$/)
     .optional(),
   spanKind: spanKindV2.optional(),
+  attributeKey: z.string().min(1).max(128).optional(),
+  attributeValue: z.string().min(1).max(2048).optional(),
 });
 const eventQuerySchema = querySchema
   .omit({ cursor: true, instance: true })
@@ -191,6 +202,19 @@ export async function createMonitor(
 ) {
   const config = options.config ?? configuration(),
     store = options.store ?? new Store(config);
+  // What is said before the log exists is logged as soon as it does.
+  const early: Parameters<Store["warn"]>[] = [];
+  store.warn = (...line) => { early.push(line); };
+  const gateway = await traceRuntime(store).catch(error=>{store.close();throw error;});
+  const history = store.memoryTraces ? undefined : await historyRuntime(store).catch(async error => {
+    await gateway.close();
+    store.close();
+    throw error;
+  });
+  // An outage may have ended just before this start, and the first copy of the
+  // history can take long: an open trace incident resolves only on a full
+  // window of evidence.
+  if (history) store.tracesLostAt = Date.now();
   const app = Fastify<Server>({
     ...(options.transport
       ? {
@@ -294,11 +318,14 @@ export async function createMonitor(
   // Trace quota drops (#224), already limited to one line a minute per scope
   // and reason.
   store.warn = (fields, message) => app.log.warn(fields, message);
+  for (const line of early) store.warn(...line);
   if (config.softLimited)
     app.log.warn(
       { softBytes: config.softBytes, hardBytes: config.hardBytes },
       "HM_STORAGE_SOFT_MB is above 70% of HM_STORAGE_HARD_MB; 70% is used",
     );
+  if (process.env.HM_MAX_TRACES_PER_MINUTE)
+    app.log.warn("HM_MAX_TRACES_PER_MINUTE has no effect any more; use HM_MAX_SPANS_PER_SECOND");
   const loopDelay = monitorEventLoopDelay({ resolution: 20 });
   if (options.timers !== false) loopDelay.enable();
   let cpuStart = process.cpuUsage(),
@@ -337,6 +364,7 @@ export async function createMonitor(
   // principal). Failed authentication is counted per client address group so
   // token guessing is slowed without ever limiting valid credentials by IP.
   const credentialRates = new MinuteLimiter(100000, options.rateLimitNow),
+    traceRates = new MinuteLimiter(100000, options.rateLimitNow),
     failedAuthRates = new MinuteLimiter(10000, options.rateLimitNow);
   const routes: {
     method: string;
@@ -352,6 +380,7 @@ export async function createMonitor(
     reply.header("Cache-Control", "private, no-store");
     if (stopped) throw new MonitorError(503, "shutting_down");
     const path = request.routeOptions.url;
+    if (process.env.HM_GATEWAY_SECRET && path?.startsWith("/internal/gateway/")) return;
     if (path === "/healthz" || path === "/readyz") return;
     // No matched route: answer the fixed 404 here, before the body is read or
     // parsed, so a mistyped path is not reported as a credential error and an
@@ -431,19 +460,26 @@ export async function createMonitor(
       }
       rateKey += ":" + assertion.actor;
     }
+    if (request.method === "POST" && credential.spec.role === "ingest" &&
+        (path === "/v1/traces" || path === "/v1/ingest/traces")) {
+      if (traceRates.hit(credential.id) > config.traceRequestsPerMinute)
+        throw new MonitorError(429, "rate_limit");
+      credentials.set(request, credential);
+      return;
+    }
     if (credentialRates.hit(rateKey) > config.requestsPerMinute)
       throw new MonitorError(429, "rate_limit");
     credentials.set(request, credential);
   });
   app.setErrorHandler((error, _request, reply) => {
-    const safe = error instanceof MonitorError ? error : null;
-    // Per-minute budgets reopen at the next minute; say when, as OTLP does,
-    // so a client retries then instead of guessing. Only a v1 trace packet is
-    // still refused with trace_quota; v2 and OTLP drop refused traces and
-    // answer 200 (#181).
+    const safe = error instanceof MonitorError ? error
+      : error instanceof ClickHouseError
+        ? error.limit ? new MonitorError(413, "query_limit") : new MonitorError(503, "clickhouse_unavailable", undefined, 1)
+        : null;
+    // Rate limits reopen at the next minute.
     if (
       safe &&
-      ["rate_limit", "ingest_quota", "source_ingest_quota", "trace_quota"].includes(safe.code)
+      ["rate_limit", "ingest_quota", "source_ingest_quota"].includes(safe.code)
     )
       reply.header("Retry-After", String(otlpRetryAfter(safe.code)));
     if (safe?.retryAfter) reply.header("Retry-After", String(safe.retryAfter));
@@ -451,6 +487,7 @@ export async function createMonitor(
       safe?.statusCode ??
       ((error as { statusCode?: number }).statusCode ||
         (error instanceof z.ZodError ? 422 : 503));
+    if (statusCode === 503 && !reply.hasHeader("Retry-After")) reply.header("Retry-After","1");
     if (statusCode >= 500 && Date.now() - lastWarning >= 60000) {
       lastWarning = Date.now();
       app.log.warn({ code: "collector_operation_failed" });
@@ -467,8 +504,8 @@ export async function createMonitor(
     });
   });
   app.addHook("onSend", async (request, reply, payload) => {
-    if (request.url.startsWith("/v1/ingest/") && [200, 413, 429].includes(reply.statusCode)) {
-      reply.header("X-Monitor-Trace-Limit", String(config.maxTracesPerMinute));
+    if (request.routeOptions.url?.startsWith("/v1/ingest/") && [200, 413, 429].includes(reply.statusCode)) {
+      reply.header("X-Monitor-Trace-Limit", String(config.maxSpansPerSecond * 60));
       reply.header("X-Monitor-Span-Limit", String(config.maxSpans));
       // An SDK sends a metric newer than 1.0 only to a collector that says so.
       reply.header("X-Monitor-Unknown-Metrics", "dropped");
@@ -667,6 +704,7 @@ export async function createMonitor(
   }
   // Trace packets may be gzip-compressed (about tenfold smaller). The body is
   // inflated after authentication, and never past the trace body limit.
+  const bodies = new WeakMap<FastifyRequest,Buffer>();
   let traceContext!: FastifyInstance;
   await app.register(async (context) => {
     traceContext = context;
@@ -681,7 +719,7 @@ export async function createMonitor(
           request.headers["content-encoding"],
           config.traceBodyBytes,
         ).then(
-          (decoded) => parse(request, decoded.toString("utf8"), done),
+          (decoded) => { bodies.set(request,decoded); parse(request, decoded.toString("utf8"), done); },
           (error) =>
             done(
               error instanceof MonitorError
@@ -716,13 +754,6 @@ export async function createMonitor(
       (body: unknown, credential: Credential) =>
         store.ingestEvents(eventsSchema.parse(body), credential),
     ],
-    [
-      "traces",
-      // Protocol v1 or v2, selected by `version`; see tracesV2Schema.
-      tracesPacketSchema,
-      (body: unknown, credential: Credential) =>
-        store.ingestTraces(tracesPacketSchema.parse(body), credential),
-    ],
   ] as const)
     route(
       "POST",
@@ -733,6 +764,8 @@ export async function createMonitor(
         const accepted = await groupCommit(() =>
           ingest(request.body, credentials.get(request)!),
         );
+        if (kind === "metrics" || kind === "events")
+          await history?.confirm(kind, request.body as HistoryIdentity);
         const sampling = samplingAcknowledgment(
           store,
           request.body as Scope & { service: string },
@@ -746,18 +779,24 @@ export async function createMonitor(
           sampling,
         });
       },
-      // A v2 trace packet holds up to 1000 spans, more than the generic body
-      // limit allows; only this route gets the larger trace body limit.
-      kind === "traces"
-        ? { app: traceContext, bodyLimit: config.traceBodyBytes }
-        : undefined,
     );
 
+  route("POST","/v1/ingest/traces","ingest",
+    {body:z.toJSONSchema(tracesPacketSchema,{target:"draft-7"})},
+    async request=>{
+      const packet = tracesPacketSchema.parse(request.body);
+      const {duplicate,rejectedSpans,rejectReasons} = await gateway.send({
+        packet, credential:auth(request,"ingest"),now:Date.now(),body:bodies.get(request)!,
+      });
+      const sampling = samplingAcknowledgment(store,packet);
+      return result({duplicate,sequence:store.sequence(),rejectedSpans,rejectReasons,
+        sampleRate:sampling.ordinaryRate,traceMetadataVersion:1,traceProtocolVersions:[1,2],sampling});
+    },{app:traceContext,bodyLimit:config.traceBodyBytes});
+
   await registerOtlp(app, {
-    store,
     config,
     authorize: (request) => auth(request, "ingest"),
-    groupCommit,
+    ingest: (body,encoding,credential,now) => gateway.send({body,encoding,credential,now}),
     failed: (statusCode) => {
       if (statusCode >= 500 && Date.now() - lastWarning >= 60000) {
         lastWarning = Date.now();
@@ -816,7 +855,8 @@ export async function createMonitor(
       service.environment,
       service.service,
     );
-    const evidence = serviceEvidence(store, service);
+    const { tracesLost, ...evidence } = serviceEvidence(store, service);
+    void tracesLost;
     return {
       ...service,
       status:
@@ -931,39 +971,12 @@ export async function createMonitor(
       return result(serviceView(service));
     },
   );
-  route("GET", "/v1/metrics", "read", { querystring: queryJson }, (request) => {
+  route("GET", "/v1/metrics", "read", { querystring: queryJson }, async (request) => {
     const q = query(request);
     q.limit = Number(
       (request.query as InputQuery).limit ?? config.maxQueryPoints,
     );
-    q.resolution = store.retainedResolution(
-      q,
-      // The chart of the previous period is drawn next to this one.
-      q.compare ? 2 * q.from - q.to : q.from,
-      q.resolution,
-    );
-    const timeline = () => {
-      while (true) {
-        try {
-          return store.metrics(q);
-        } catch (error) {
-          if (!(
-            error instanceof MonitorError &&
-            error.code === "query_series_too_large" &&
-            coarsen(q)
-          ))
-            throw error;
-        }
-      }
-    };
-    const answer =
-      q.aggregate === "route"
-        ? store.routeTotals(q)
-        : {
-            points: timeline(),
-            total: store.metricTotal(q),
-            ...(q.compare ? { comparison: store.metricComparison(q) } : {}),
-          };
+    const answer = await readMetrics(store,q,()=>coarsen(q));
     return result({
       resolution: q.resolution,
       from: q.from,
@@ -1009,7 +1022,7 @@ export async function createMonitor(
     "/v1/events",
     "read",
     { querystring: z.toJSONSchema(eventQuerySchema, { target: "draft-7" }) },
-    (request) => {
+    async (request) => {
       const q = query(request, eventQuerySchema.parse(request.query)),
         limit = Math.min(q.limit, 100);
       if (
@@ -1043,7 +1056,7 @@ export async function createMonitor(
           filters.push(`${field}=?`);
           params.push(value);
         }
-      const rows = store.all<{ id: number; measured: number }>(
+      const rows = history ? await historyEvents(store,q,limit+1) : store.all<{ id: number; measured: number }>(
         `SELECT id,app,environment,service,measured,received,code,severity,duration FROM events WHERE ${filters.join(" AND ")} ORDER BY measured DESC,id DESC LIMIT ?`,
         ...params,
         limit + 1,
@@ -1182,57 +1195,72 @@ export async function createMonitor(
       return result({ acknowledged: true });
     },
   );
+  function traceQuery(request: FastifyRequest) {
+    const { status, rootName, minDurationMs, spanKind, attributeKey, attributeValue, ...shared } =
+      traceQuerySchema.parse(request.query);
+    const q = query(request, shared);
+    return {
+      ...q,
+      limit: Math.min(q.limit, 100),
+      status, rootName, spanKind, attributeKey, attributeValue,
+      minDurationMs: minDurationMs === undefined ? undefined : Number(minDurationMs),
+    };
+  }
   route(
     "GET",
     "/v1/traces",
     "read",
     { querystring: z.toJSONSchema(traceQuerySchema, { target: "draft-7" }) },
-    (request) => {
-      const input = traceQuerySchema.parse(request.query);
-      const { status, rootName, minDurationMs, spanKind, ...shared } = input;
-      const q = query(request, shared);
-      const page = traceList(store, {
-        ...q,
-        limit: Math.min(q.limit, 100),
-        status,
-        rootName,
-        minDurationMs:
-          minDurationMs === undefined ? undefined : Number(minDurationMs),
-        spanKind,
-      });
+    async (request) => {
+      const page = await traceRead(() => traceList(store, traceQuery(request)));
       return result(page.data, page.nextCursor);
     },
+  );
+  route(
+    "GET",
+    "/v1/service-map",
+    "read",
+    { querystring: z.toJSONSchema(traceQuerySchema, { target: "draft-7" }) },
+    async (request) => result(await traceRead(() => serviceMap(store, traceQuery(request)))),
   );
   route(
     "GET",
     "/v1/traces/:id",
     "read",
     { querystring: queryJson, params: paramsJson },
-    (request) => {
+    async (request) => {
       const q = query(request),
         id = paramSchema.parse(request.params).id;
       if (!/^[a-f0-9]{32}$/.test(id))
         throw new MonitorError(422, "invalid_trace_id");
-      const trace = store.traces(q, id);
-      if (!trace.spans.length) throw new MonitorError(404, "trace_not_found");
+      const trace = await traceRead(()=>traceDetail(store,q,id));
+      if (!trace.spans.length && !trace.partial) throw new MonitorError(404, "trace_not_found");
       return result(trace);
     },
   );
-  route("GET", "/v1/settings", "read", { querystring: queryJson }, (request) =>
-    result({
-      ...store.settings(query(request)),
+  // The capacity report says where the history starts, if ClickHouse answers.
+  const findHistoryStart = async (scope: Scope) => {
+    if (history && !store.clickhouseUnavailable)
+      await historyStart(store, scope).catch(() => undefined);
+  };
+  route("GET", "/v1/settings", "read", { querystring: queryJson }, async (request) => {
+    const q = query(request);
+    await findHistoryStart(q);
+    return result({
+      ...store.settings(q),
       externalAlertsConfigured: !!config.alertUrl,
-    }),
-  );
+    });
+  });
   const capacityQuery = z.object({ app: code, environment: code }).strict();
   route(
     "GET",
     "/v1/capacity",
     "read",
     { querystring: z.toJSONSchema(capacityQuery, { target: "draft-7" }) },
-    (request) => {
+    async (request) => {
       const scope = capacityQuery.parse(request.query);
       store.authorized(auth(request, "read"), scope);
+      await findHistoryStart(scope);
       return result(storageCapacity(store, scope));
     },
   );
@@ -1438,7 +1466,7 @@ export async function createMonitor(
         client.close();
         continue;
       }
-      client.send(event, { sequence, at: Date.now() });
+      client.send(event, { sequence, at: Date.now(), clickhouse: store.clickhouseStatus });
     }
   }
   routes.push({
@@ -1510,15 +1538,17 @@ export async function createMonitor(
       rotation.unref();
       reply.raw.on("close", () => client.close());
       clients.add(client);
-      client.send("snapshot", { sequence: store.sequence(), at: Date.now() });
+      client.send("snapshot", { sequence: store.sequence(), at: Date.now(), clickhouse: store.clickhouseStatus });
     },
   );
+  if (process.env.HM_GATEWAY_SECRET) await registerGatewayControl(app,store);
   app.get("/healthz", async () => ({ status: stopped ? "stopping" : "alive" }));
   app.get("/readyz", async (_request, reply) => {
     const storage = store.storage();
     const unavailable =
       stopped ||
       storage.failure ||
+      !gateway.ready() || history?.ready() === false ||
       storage.pressure === "hard" ||
       // Outages would go unnoticed; far above one slow maintenance pass.
       (options.timers !== false && performance.now() - lastEvaluated > 120000);
@@ -1612,7 +1642,7 @@ export async function createMonitor(
     };
     return {
       openapi: "3.1.0",
-      info: { title: "PulseRill", version: "1.0.0" },
+      info: { title: "PulseRill", version: "2.0.0" },
       components: {
         securitySchemes: { bearerAuth: { type: "http", scheme: "bearer" } },
       },
@@ -1632,6 +1662,21 @@ export async function createMonitor(
         }
       }
     };
+    let evaluating = false;
+    const evaluate = async () => {
+      if (evaluating) return;
+      evaluating = true;
+      try {
+        await refreshTraceHealth(store);
+        if (stopped) return;
+        sampleRuntime();
+        evaluateHealth(store);
+        lastEvaluated = performance.now();
+        publish("heartbeat");
+      } catch {
+        if (!stopped) app.log.warn({code:"health_evaluation_failed"});
+      } finally { evaluating = false; }
+    };
     timers.push(
       setInterval(
         () =>
@@ -1644,16 +1689,7 @@ export async function createMonitor(
       ),
     );
     timers.push(
-      setInterval(
-        () =>
-          guarded(() => {
-            sampleRuntime();
-            evaluateHealth(store);
-            lastEvaluated = performance.now();
-            publish("heartbeat");
-          }),
-        15000,
-      ),
+      setInterval(()=>void evaluate(),15000),
     );
     // Counted in ticks: after the clock is turned back, a deadline on it would
     // not come until the old time returned.
@@ -1695,7 +1731,7 @@ export async function createMonitor(
     for (const timer of timers) clearInterval(timer);
     for (const client of clients) client.close();
   });
-  app.addHook("onClose", async () => store.close());
+  app.addHook("onClose", async () => {try {await history?.close(); await gateway.close();} finally { store.close(); }});
   try {
     if (options.mountConsole) await options.mountConsole(app, store);
     await app.ready();

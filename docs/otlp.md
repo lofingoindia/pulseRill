@@ -81,7 +81,7 @@ node --require @opentelemetry/auto-instrumentations-node/register app.js
 | `OTEL_SERVICE_NAME`                                             | the registered service (required with a services credential)                                              |
 | `OTEL_RESOURCE_ATTRIBUTES`                                      | `service.namespace=<app>,deployment.environment.name=<environment>,service.instance.id=<unique instance>` |
 
-Use a `BatchSpanProcessor` (the default of the Node and Python SDK setups): a `SimpleSpanProcessor` sends one request per span and soon meets `HM_REQUESTS_PER_MINUTE` (120 per credential by default). The default batch of 512 spans is about 170 KB of protobuf.
+Use a `BatchSpanProcessor` (the default of the Node and Python SDK setups): a `SimpleSpanProcessor` sends one request per span and soon meets `HM_TRACE_REQUESTS_PER_MINUTE` (6,000 per credential by default). The default batch of 512 spans is about 170 KB of protobuf.
 
 The body may be at most `HM_MAX_OTLP_DECODED_BYTES` (default and maximum 4 MiB, the proxy's limit) as sent and after gzip decompression; inflation stops at the limit. An 8192-span batch of ordinary HTTP spans is 1.4–2.7 MB of protobuf, so it fits; the same batch in OTLP JSON is about three times larger and does not.
 
@@ -102,7 +102,7 @@ Values are made into ids: characters an id does not allow become `-` (`order ser
 
 A protocol v2 packet carries its identity in the packet; its `resource` may repeat `service.name`, `service.namespace`, `deployment.environment.name` and `service.instance.id` but not contradict them (`422 resource_service_mismatch`, `422 resource_identity_mismatch`). They decide authorization and where spans are stored, so a contradiction is a misconfiguration to fix, not to overwrite silently.
 
-Instance admission bounds the instances a source's spans come from: at most `HM_MAX_INSTANCES` (or the source's `maxInstances`) distinct instances that sent spans in the last five minutes; another is refused as `instance_identity_limit` until one of them has been idle for five minutes, so new instance ids on every restart or deploy keep working. Trace instances, from any credential and route, are counted apart from the instances that send metrics, heartbeats, queues and events, and are not listed in health: a services credential cannot take a source's health instance slots. What the server spans say about requests does count for health, see [requests, errors and health](#requests-errors-and-health).
+Trace requests use the [span rate and trace-ID sampling](clickhouse.md). HTTP 200 reports dropped spans in rejectReasons or OTLP partial_success. Retry 429 and 503 with the same bytes after Retry-After.
 
 ## Credentials
 
@@ -121,9 +121,9 @@ The collector counts the server spans of `POST /v1/traces` as requests, so a ser
 - Each stored span of kind `SERVER` is one request, HTTP or not (gRPC, for example). A span that was refused, or stored by an earlier attempt of the same export, is not counted. One that was stored and then deleted because its trace is too deep stays counted. If a proxy or a framework adds a second server span to a request under the same `service.name`, both count.
 - A 5xx answer is an error, and 504 also a timeout. A 4xx answer is not an error. Without a status of 400 or more, a span with status `ERROR` is one.
 - The labels are the method and the outcome. There is no route, so the Performance page shows these requests as "No route", and no instance: the counts are those of the service.
-- **A service that sends `http.requests` itself, as the PulseRill SDK does, is not counted from its traces**, because its spans are the same requests. This is decided for the whole service: do not mix instances that send the metric with instances that send only traces. Counting from traces stops with the first such packet and starts an hour after the last one. The SDK sends the metric only when there were requests, so for a service with both, the first requests after more than an hour without any count twice in charts and totals; health does not count them twice.
+- **A service that sends `http.requests` itself, as the PulseRill SDK does, is not counted from its traces**, because its spans are the same requests. This is decided for the whole service: do not mix instances that send the metric with instances that send only traces. Counting from traces stops with the minute of the first such metric and starts an hour after the last one, whichever arrives first. Only a request whose span ends in the minute before the service's first metric in over an hour counts twice in charts and totals, such as one that ends right at the end of a minute; health does not count it twice.
 - **Sampling.** Only received spans can be counted. With head sampling (`OTEL_TRACES_SAMPLER_ARG`, for example) the number of requests is too low, while the error rate and the latency stay right on average. A sampler that prefers failed or slow traces, such as the Collector's tail sampling, makes both too high, and healthy services can look Degraded: count before you sample, or turn the alerts of the environment off. A higher error-rate threshold helps only a service with at least 100 received requests in five minutes, fewer than half of them failed.
-- They take about four series for each request method of a service, 2 MB of disk a day when every minute has successful and failed requests, and use the same series ceilings (`HM_MAX_SERIES`, `HM_MAX_APP_SERIES`) and the same metric storage share of the app as sent metrics. When a ceiling refuses them, the spans are stored all the same, but the numbers and health miss those requests. The collector's log says so once an hour per service (`span_requests_uncounted`). They use up no metric points (`HM_MAX_APP_POINTS_PER_MINUTE`): the span and trace quotas bound them.
+- Counts and latency buckets live in service_minute for 180 days.
 
 What health makes of them, over the last five minutes:
 
@@ -152,32 +152,28 @@ Failures are a `google.rpc.Status` in the request's encoding (JSON for any other
 | 401    | `unauthorized`                                                                                        | no                                               |
 | 403    | `credential_scope_denied`                                                                             | no                                               |
 | 413    | `body_limit`, `decoded_body_limit`: over `HM_MAX_OTLP_DECODED_BYTES`                                  | no; send smaller batches                         |
-| 415    | `unsupported_media_type`, `unsupported_encoding`                                                      | no                                               |
-| 429    | `rate_limit`, or no span stored and a retry can succeed (`ingest_quota`, `source_ingest_quota`, `instance_identity_limit`: `Retry-After` is when the oldest active instance goes idle) | after `Retry-After` |
-| 503    | `storage_pressure`, `storage_capacity` (the storage worker is busy: the export could not start within 1.5 seconds; or [too many large bodies](error-codes.md) were still arriving), `collector_unavailable` | after `Retry-After`  |
-
-A large batch is never refused whole for its span count. Spans that fit are stored and the rest are reported in `partial_success`, for example `20 of 1500 spans rejected: span_conflict 12; too_old 8`; per-source refusals name the sources (`source_disabled 40 (the service is disabled: shop/production/billing)`). Rejection reasons:
+| 429 | Temporary gateway saturation | after Retry-After |
+| 503 | ClickHouse unavailable or storage pressure | after Retry-After |
+| 503    | `storage_pressure`, `storage_capacity` (64 trace writes are waiting for ClickHouse and the export could not start within 1.5 seconds; or [too many large bodies](error-codes.md) were still arriving), `collector_unavailable` | after `Retry-After`  |
+An invalid row is a permanent client error. Partial acceptance reports the rejected count and reasons.
+A packet that cannot fit even an empty gateway allocation can receive 413. Spans admitted by the shared sampling policy are stored and the rest are reported in `partial_success`, for example `20 of 1500 spans rejected: span_quota 12, too_old 8`; per-source refusals name the sources (`source_disabled 40 (the service is disabled: shop/production/billing)`). Rejection reasons:
 
 | Reason                                                                     | Meaning                                                                                                        |
 | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `missing_service_name`                                                     | no `service.name` and a services credential                                                                    |
 | `invalid_resource`, `invalid_scope`, `invalid_span`                        | that part is malformed or outside the protocol v2 limits; the rest is stored                                   |
 | `scope_denied`, `source_denied`, `unknown_source`, `source_disabled`       | the resource's source is refused (see Identity and Credentials)                                                |
-| `instance_identity_limit`, `source_ingest_quota`                           | the source's instance or batch limits (see Identity)                                                           |
-| `span_window`                                                              | spans past `HM_MAX_SPANS_PER_SECOND` × 10 in one request; never stored, retrying them does not help           |
-| `span_quota`, `trace_quota`                                                | a new trace while the app's 10-second span window or per-minute trace quota is full: refused whole, with its later spans until `HM_OTLP_MAX_SPAN_AGE_SECONDS` after its last refused span (within the bounds in [error codes](error-codes.md)), never with a 429, even when nothing of the request is stored; a stored trace's spans past twice the window (`span_quota`) |
+| `span_quota` | The app sent more than `HM_MAX_SPANS_PER_SECOND` on average over `HM_SPAN_BURST_SECONDS` (an hour), so traces are sampled |
 | `clock_skew`, `too_old`                                                    | ends more than `HM_TRACE_CLOCK_SKEW_MS` ahead, or more than `HM_OTLP_MAX_SPAN_AGE_SECONDS` (1 hour) ago        |
-| `span_conflict`                                                            | the span id is already stored with other content                                                               |
-| `trace_span_limit`, `trace_cycle_or_depth`                                 | the trace's `HM_MAX_SPANS` or `HM_MAX_TRACE_DEPTH`, counted across every service of the trace; a span the request stored and a later cut in the same request deleted ([distributed tracing](distributed-tracing.md)) is counted here too, unless the cut went past the 1000 spans one storage transaction may cut (shared by the request's resource groups and any requests committed with them) and maintenance deleted it; while such a cut that will empty a trace is pending, a span that repeats or hangs below one it has yet to delete is refused and not stored later ([API reference](api-reference.md)) |
-| `ingest_quota`, `storage_pressure`                                         | the app or the collector refuses the rest of the request                                                       |
 
-OTLP has no packet receipt, so a retry is matched span by span: a span already stored with the same content (an earlier attempt of the same export, for example after a 429 or 503 that came after part of the request was stored) is accepted again, neither stored twice nor rejected.
-
-The storage worker stores a request in chunks of 500 spans, so other requests (reads included) are served between chunks, and the network front runs at most two exports at once. `npm run measure:otlp` measures this on your hardware; see [testing and performance](testing-and-performance.md).
+Retry with the identical payload. The [deduplication window](clickhouse.md) is bounded.
 
 ## The OpenTelemetry Collector
 
 ```yaml
+extensions:
+  file_storage:
+    directory: /var/lib/otelcol/queue
 receivers:
   otlp:
     protocols:
@@ -189,19 +185,24 @@ exporters:
     encoding: proto # gzip is the default compression
     headers:
       authorization: "Bearer ${env:PULSERILL_INGEST_TOKEN}"
+    retry_on_failure:
+      enabled: true
+      max_elapsed_time: 0s
     sending_queue:
+      storage: file_storage
       batch:
         flush_timeout: 1s
         min_size: 8192 # spans
         max_size: 8192 # 4096 for both with encoding: json
 service:
+  extensions: [file_storage]
   pipelines:
     traces:
       receivers: [otlp]
       exporters: [otlp_http/pulserill]
 ```
 
-Use a services credential, and keep a batch under the span window (`HM_MAX_SPANS_PER_SECOND` × 10, 20000 by default) and under 4 MiB decoded. `max_size` bounds the batch: without it, larger batches are passed on. Below the span limit a batch of 8192 does not fill within a second, so `flush_timeout: 1s` sends about one request a second, well under `HM_REQUESTS_PER_MINUTE` (120). At a sustained rate over `HM_MAX_SPANS_PER_SECOND`, new traces are refused whole in `partial_success` (`span_quota`), which the exporter does not retry; raise the limit for more. `npm run test:interop` runs this configuration in a real OpenTelemetry Collector (contrib 0.167.0). There is no logs or metrics endpoint, so give PulseRill's exporter a `traces` pipeline only.
+Mount persistent writable storage at /var/lib/otelcol/queue. Choose a batch smaller than the decoded byte and gateway burst limits. Use a services credential. Monitor queue capacity. After an outage the Collector sends its queue as fast as it can: PulseRill stores all of it as long as the app stays below `HM_MAX_SPANS_PER_SECOND` on average over an hour. Spans older than `HM_OTLP_MAX_SPAN_AGE_SECONDS`, one hour, are refused. A retry after the dedup window may inflate counts.
 
 ## Next.js
 

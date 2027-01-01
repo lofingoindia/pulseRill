@@ -428,7 +428,14 @@ case " $* " in
   # The oneoff labels of the collector and of a verification that still runs.
   *" compose ps -a"*) printf 'False\\nTrue\\n' ;;
   *" compose rm "*) rm -f "$FAKE/half-replaced"; event "remove the collector" ;;
+  *" clickhouse-client "*) event "\${*: -1}"; echo 1 ;;
+  *" clickhouse df "*) exec df -Pk "\${*: -1}" ;;
+  *" clickhouse mv "*)
+    event "mv \${*: -2}"
+    [ -e "$FAKE/other-disk" ] || { mkdir -p "$FAKE/deploy/clickhouse-backups" && touch "$FAKE/deploy/clickhouse-backups/$(basename "\${*: -1}")"; } ;;
+  # It waits for a healthy ClickHouse, unless told to start the collector alone.
   *" compose up "*)
+    if [ -e "$FAKE/clickhouse-down" ] && [[ " $* " != *" --no-deps "* ]]; then event "up waits"; exit 1; fi
     [ ! -e "$FAKE/slow-up" ] || "$NODE" -e "$SLOW_UP" || exit
     # Interrupted while it replaces the container, it makes the next one fail.
     if [ -e "$FAKE/replace" ]; then mv "$FAKE/replace" "$FAKE/half-replaced"; event replacing; exec sleep 60; fi
@@ -450,7 +457,8 @@ function deployment() {
   const root = f.allocation.directory;
   const deploy = join(root, "deploy");
   mkdirSync(join(deploy, "backups"), { recursive: true });
-  cpSync("deploy/pulserill.sh", join(deploy, "pulserill.sh"));
+  for (const file of ["pulserill.sh", "clickhouse.yaml", "clickhouse-config.xml", "clickhouse-users.xml"])
+    cpSync(join("deploy", file), join(deploy, file));
   writeFileSync(join(deploy, ".env"), "PULSERILL_IMAGE=pulserill:old\n");
   mkdirSync(join(root, "bin"));
   writeFileSync(join(root, "bin", "docker"), fakeDocker, { mode: 0o700 });
@@ -502,6 +510,59 @@ test("pulserill.sh backup starts the collector again before it verifies the copy
   } finally {
     f.allocation.cleanup();
   }
+});
+
+test("pulserill.sh backup starts the collector again while ClickHouse is down", linux, async () => {
+  const f = deployment();
+  try {
+    writeFileSync(join(f.root, "clickhouse-down"), "");
+    writeFileSync(join(f.deploy, ".env"), "PULSERILL_IMAGE=pulserill:old\nCOMPOSE_FILE=compose.yaml:clickhouse.yaml\n");
+    const { code, stderr } = await f.run("backup");
+    assert.equal(code, 0, stderr);
+    assert.deepEqual(f.events().slice(0, 3), ["stop", "backup /backups --copy-only", "up"]);
+    assert.match(stderr, /NOTE: this backup has .* It does not have the traces, metrics and events in ClickHouse/);
+  } finally {
+    f.allocation.cleanup();
+  }
+});
+
+test("pulserill.sh backup --clickhouse writes an archive named like the backup", linux, async () => {
+  const f = deployment();
+  try {
+    writeFileSync(join(f.deploy, ".env"), "PULSERILL_IMAGE=pulserill:old\nCOMPOSE_FILE=compose.yaml:clickhouse.yaml\n");
+    const disk = (available: number) => writeFileSync(join(f.root, "bin", "df"),
+      `#!/bin/sh\necho Filesystem\necho disk 1000 0 ${available} 0% /\n`, { mode: 0o700 });
+    disk(250);
+    const full = await f.run("backup", "--clickhouse");
+    assert.equal(full.code, 1);
+    assert.match(full.stderr, /a quarter of the disk must stay free[^]*is complete without it/);
+    rmSync(join(f.deploy, "backups", f.backups()[0]), { recursive: true });
+    disk(251);
+    // A disk mounted there while ClickHouse runs is not where it writes.
+    writeFileSync(join(f.root, "other-disk"), "");
+    const hidden = await f.run("backup", "--clickhouse");
+    assert.equal(hidden.code, 1);
+    assert.match(hidden.stderr, /ClickHouse does not see the disk at/);
+    assert.equal((await f.run("restore", join("backups", f.backups()[0]), "--clickhouse")).code, 1);
+    rmSync(join(f.deploy, "backups", f.backups()[0]), { recursive: true });
+    rmSync(join(f.root, "other-disk"));
+    const { code, stderr } = await f.run("backup", "--clickhouse");
+    assert.equal(code, 0, stderr);
+    const [name] = f.backups();
+    assert.deepEqual(f.events().slice(-2), [
+      `BACKUP DATABASE pulserill TO File('/backups/partial-${name}.tar')`,
+      `mv /backups/partial-${name}.tar /backups/${name}.tar`,
+    ]);
+    assert.ok(!/NOTE/.test(stderr), stderr);
+  } finally {
+    f.allocation.cleanup();
+  }
+});
+
+test("the ClickHouse configuration files have no comment that stops the server", () => {
+  for (const file of ["clickhouse-config.xml", "clickhouse-users.xml"])
+    for (const [, comment] of readFileSync(join("deploy", file), "utf8").matchAll(/<!--([^]*?)-->/g))
+      assert.doesNotMatch(comment, /--|-$/, file);
 });
 
 test("pulserill.sh backup accepts the complete backup of a release without --copy-only", linux, async () => {

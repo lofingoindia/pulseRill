@@ -204,9 +204,7 @@ CREATE INDEX series_active ON series(app,environment,service,last_seen);
     version: 15,
     sql: `
 CREATE TABLE trace_storage (app TEXT NOT NULL, environment TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0, traces INTEGER NOT NULL DEFAULT 0, evicted_traces INTEGER NOT NULL DEFAULT 0, last_evicted INTEGER, PRIMARY KEY(app,environment));
-DELETE FROM trace_gaps WHERE NOT EXISTS(SELECT 1 FROM trace_summaries s WHERE s.app=trace_gaps.app AND s.environment=trace_gaps.environment AND s.trace=trace_gaps.trace);
 ALTER TABLE trace_summaries ADD COLUMN marks INTEGER NOT NULL DEFAULT 0;
-UPDATE trace_summaries SET marks=cut.marks FROM (SELECT app,environment,trace,COUNT(*) AS marks FROM trace_gaps WHERE height=0 GROUP BY app,environment,trace) AS cut WHERE trace_summaries.app=cut.app AND trace_summaries.environment=cut.environment AND trace_summaries.trace=cut.trace;
 CREATE TABLE trace_refresh (app TEXT NOT NULL, environment TEXT NOT NULL, trace TEXT NOT NULL, PRIMARY KEY(app,environment,trace)) WITHOUT ROWID;
 `,
   },
@@ -244,6 +242,28 @@ ALTER TABLE trace_summaries ADD COLUMN kept INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE trace_storage ADD COLUMN kept_bytes INTEGER NOT NULL DEFAULT 0;
 DROP INDEX trace_summaries_expiry;
 CREATE INDEX trace_summaries_expiry ON trace_summaries(app,environment,kept>0,received);
+`,
+  },
+  {
+    version: 20,
+    sql: `
+DELETE FROM metadata WHERE key='trace_summary_backfill';
+CREATE TABLE IF NOT EXISTS gateway_exclusions (
+  token TEXT PRIMARY KEY, cutoff INTEGER NOT NULL, oldest INTEGER NOT NULL, denied TEXT NOT NULL, ratio REAL, expires INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS gateway_exclusions_expiry ON gateway_exclusions(expires);
+CREATE TABLE IF NOT EXISTS gateway_operations (
+  app TEXT NOT NULL, environment TEXT NOT NULL, service TEXT NOT NULL, names TEXT NOT NULL,
+  PRIMARY KEY(app,environment,service)
+);
+CREATE TABLE IF NOT EXISTS gateway_sampling (bucket INTEGER PRIMARY KEY, ratios TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS history_pending (
+  version INTEGER PRIMARY KEY AUTOINCREMENT, packet TEXT NOT NULL UNIQUE,
+  target TEXT NOT NULL, created INTEGER NOT NULL, retry_at INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS history_delivery ON history_pending(retry_at,version);
+INSERT OR IGNORE INTO metadata VALUES('history_rollups_cursor',0),('history_events_cursor',0),('history_pending_bytes',0);
+INSERT INTO sqlite_sequence(name,seq) SELECT 'events',0 WHERE NOT EXISTS(SELECT 1 FROM sqlite_sequence WHERE name='events');
 `,
   },
 ];

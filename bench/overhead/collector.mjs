@@ -1,3 +1,4 @@
+import { traceReader, traceTable } from "../../dist/src/trace-read.js";
 // A real PulseRill collector for the "healthy" T6v2 cases, in its own process
 // on the load-generator cores. Uses a throwaway data directory (inside the
 // run's output directory when BENCH_COLLECTOR_DIR is set, so a killed run
@@ -85,13 +86,10 @@ try {
   });
   monitor = await createMonitor({ config, store, logger: false });
   await monitor.app.listen({ host: "127.0.0.1", port: 0 });
-  const countSpans = store.db.prepare(
-    "SELECT COUNT(*) AS count FROM spans WHERE app = ? AND environment = ? AND instance = ?",
-  );
   const countRejects = store.db.prepare(
     "SELECT reason, SUM(spans) AS spans FROM span_rejects WHERE app = ? AND environment = ? AND service = ? GROUP BY reason",
   );
-  bench = createServer((incoming, outgoing) => {
+  bench = createServer(async (incoming, outgoing) => {
     const url = new URL(incoming.url, "http://bench");
     if (url.pathname === "/rejects") {
       const reasons = Object.fromEntries(
@@ -103,11 +101,13 @@ try {
       return outgoing.end(JSON.stringify({ reasons }));
     }
     if (url.pathname !== "/spans") return outgoing.writeHead(404).end();
-    const { count } = countSpans.get(
-      identity.app,
-      identity.environment,
-      url.searchParams.get("instance") ?? "",
-    );
+    const rows = await traceReader().query(
+      "SELECT count() AS count FROM " + traceTable("spans") +
+        " WHERE app={app:String} AND environment={env:String} AND service={service:String} AND instance={instance:String}",
+      { app: identity.app, env: identity.environment, service: identity.service, instance: url.searchParams.get("instance") ?? "" },
+    ).catch(() => null);
+    if (!rows) return outgoing.writeHead(503).end();
+    const {count} = rows[0];
     outgoing.writeHead(200, { "content-type": "application/json" });
     outgoing.end(JSON.stringify({ count }));
   });

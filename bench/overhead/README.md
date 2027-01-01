@@ -10,27 +10,53 @@ against 3.0 µs). Those runs predate later SDK optimizations.
 
 Counted run 6, the first under v5 and with the optimized SDK, ended
 INCONCLUSIVE with two gates in FAIL. The A/A check needed its retry, so the run
-hit the 1200 s deadline before the real-I/O and stress cases:
+hit the 1200 s deadline before the real-I/O and stress cases. Its metrics cases
+in µs per operation: `metrics-healthy` 1.86 [1.49, 2.22] INCONCLUSIVE,
+`metrics-down` 2.11 [1.88, 2.35] FAIL, `metrics-unresponsive` 2.56 [2.16, 2.96]
+FAIL.
+
+Counted run 7 (commit `dc42821`, January 2027) is the first with every case. Its
+collector stores traces and metrics in ClickHouse, those of the runs before it in
+SQLite. It ended in FAIL:
 
 | Case                   | Verdict      | Added CPU µs per operation (95 % CI) | Budget |
 | ---------------------- | ------------ | ------------------------------------ | ------ |
-| `metrics-healthy`      | INCONCLUSIVE | 1.86 [1.49, 2.22]                    | 1.5    |
-| `metrics-down`         | FAIL         | 2.11 [1.88, 2.35]                    | 1.5    |
-| `metrics-unresponsive` | FAIL         | 2.56 [2.16, 2.96]                    | 1.5    |
-| `tracing-healthy`      | PASS         | 2.12 [1.95, 2.30]                    | 3.0    |
-| `tracing-down`         | PASS         | 1.96 [1.64, 2.28]                    | 3.0    |
-| `tracing-unresponsive` | INCONCLUSIVE | 2.53 [2.08, 2.97]                    | 3.0    |
+| `metrics-healthy`      | FAIL         | 1.75 [1.60, 1.90]                    | 1.5    |
+| `metrics-down`         | FAIL         | 1.97 [1.79, 2.14]                    | 1.5    |
+| `metrics-unresponsive` | INCONCLUSIVE | 1.72 [1.48, 1.95]                    | 1.5    |
+| `tracing-healthy`      | PASS         | 2.52 [2.29, 2.75]                    | 3.0    |
+| `tracing-down`         | PASS         | 1.48 [1.27, 1.69]                    | 3.0    |
+| `tracing-unresponsive` | PASS         | 1.92 [1.71, 2.13]                    | 3.0    |
+
+The latency with real I/O is INCONCLUSIVE by its gate, because the A/A check
+resolved 0.25 ms on one of six routes only, but four routes got slower by more
+than their interval:
+
+| Case    | Route    | Added p95 ms (95 % CI) |
+| ------- | -------- | ---------------------- |
+| `io-10` | read     | 0.18 [0.04, 0.33]      |
+| `io-10` | write    | 0.83 [0.52, 1.14]      |
+| `io-10` | outbound | 0.20 [0.05, 0.35]      |
+| `io-50` | write    | 2.10 [0.75, 3.45]      |
+
+Comparing the baseline with itself gave ±3.1 ms for the writes of `io-50`, so that
+row says little. The latency condition of the [GO reading](#how-a-verdict-is-reached)
+is not met on `io-10` either. `tracing-stress` is INCONCLUSIVE: the collector's quotas
+made the SDK drop spans, every one of them counted in `stats()`.
+
+`bench:abba` saw no difference in CPU between this SDK and the one before the move
+to ClickHouse (`5b03317`) in any of its cases.
 
 **Do not read the rows as the cost of an outage.** The cases differ only in
 the answer to one export per process pair. Measured on its own, an export takes
 1 to 5 ms of CPU in all three (14 to 16 ms for the first of a process): at most
-about 0.03 µs per operation when spread over a pair. Only
-`metrics-unresponsive` is higher than `healthy` by more than the interval of
-their difference (0.70 against about 0.54 µs), which is most likely noise
-between cases, but no run has shown that.
+about 0.03 µs per operation when spread over a pair. `metrics-unresponsive` was
+0.70 µs above `metrics-healthy` in run 6 and 0.03 µs below it in run 7, so that
+was noise. `metrics-down` was 0.2 µs above it in both, within their intervals.
 
 Against OpenTelemetry's metrics SDK (`pulserill-vs-otel`) the CPU ratio was
-+0.37 % [-2.22, 3.03]: INCONCLUSIVE, level within noise.
++0.37 % [-2.22, 3.03] in run 6 and +0.67 % [-1.52, 2.91] in run 7: INCONCLUSIVE,
+level within noise.
 
 ```bash
 npm run bench:overhead                                  # full, counted run (~17-18 min on 4 vCPUs, close to the 20 min deadline; the A/A-retry path exceeds it)
@@ -107,8 +133,9 @@ use) and the outbound call with `span()`, with runtime metrics on. That is
 **26.3 instrumented operations per request** on average (1 request wrapper +
 the route's queries + 1 span on the outbound route, weighted by the mix;
 `operationsPerRequest()` computes it from `preregistration.json`). The arms
-are pinned to one CPU each; the load generator and the collector are pinned to
-the other CPUs. Nothing reserves those two CPUs, so the kernel and other
+are pinned to one CPU each; the load generator, the collector and its ClickHouse
+are pinned to the other CPUs. Docker's own port proxy is not pinned, which can add
+a little noise to both arms. Nothing reserves those two CPUs, so the kernel and other
 tenants can still run there. Running both at once means such host noise
 (other tenants, frequency changes) hits both arms alike, which is the point of
 the method (Bulej et al., *Duet Benchmarking*, ICPE 2020).
@@ -472,8 +499,8 @@ Linux, Node 24, `taskset` and at least 4 CPUs in the process's affinity
 list for a counted environment (`scripts/bench-overhead.sh` gives the first
 two allowed CPUs to the arms and the rest to the load generator, the collector
 and the two database processes of the real-I/O cases). Elsewhere it runs
-unpinned, and that run is not counted. Nothing else is needed: no Docker, no
-external database.
+unpinned, and that run is not counted. Docker is needed for the collector's
+ClickHouse, which `npm run bench:overhead` starts and removes.
 
 ## Diagnostics
 

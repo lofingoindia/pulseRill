@@ -6,10 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-Contains SDK version 1.1.0.
+Contains SDK version 1.1.1.
 
 ### Added
 
+- **ClickHouse 26.8 is required** and holds traces, metrics and events. SQLite keeps accounts, settings, incidents and what is on its way to ClickHouse ([which database holds what](docs/storage-retention.md#which-database-holds-what)). Use the new installer and allow at least 4 GB RAM. The first start copies the metric and event history and verifies it before SQLite drops anything. Traces are not copied; they stay in the pre-update backup.
+- Filter spans by attribute and explore cross-service calls in the Console. A Collector tail sampling guide is available.
+- `./pulserill.sh backup --clickhouse` and `restore --clickhouse` include traces, metrics and events, on the local disk or in S3.
+- A limit on trace requests per credential, `HM_TRACE_REQUESTS_PER_MINUTE` (6,000).
+- `GET /v1/capacity` and the Console say how many accepted packets wait for ClickHouse, in `delivery`.
+- The Console says on every page when ClickHouse does not answer or its disk is almost full. Each event of `GET /v1/stream` carries this state as `clickhouse`.
+- Experimental: separate HTTPS ingest gateways with replicated shards and Keeper, and older spans on S3.
+- SDK 1.1.1 preserves trace packets on timeout. Lists and details check completeness on read. Trace admission uses a per-app span rate.
 - Two guides, [Node.js monitoring](docs/nodejs-monitoring.md) and an [OpenTelemetry tracing walkthrough](docs/opentelemetry-tracing.md), and an [index of all documentation](docs/README.md).
 - The Console says when no alert receiver is configured, in Settings and on the incident page, and names what became of each alert: pending, accepted, to be retried, or not sent and why. `GET /v1/settings` and `GET /v1/incidents/:id` carry `externalAlertsConfigured`, and an alert's `outcome` has the new values `expired`, `muted`, `no_receiver` and `not_announced`. See [the runbook](docs/incident-runbook.md).
 - A tested [Fastify section](docs/web-frameworks.md#fastify): one `onRequest` hook names requests by the route Fastify matched.
@@ -31,6 +39,9 @@ Contains SDK version 1.1.0.
 
 ### Changed
 
+- `HM_MAX_SPANS_PER_SECOND` is an average over `HM_SPAN_BURST_SECONDS` (3,600) instead of a limit for each ten seconds. A Collector or an SDK that delivers its queue after an outage no longer loses spans to `span_quota`.
+- Metrics and events are kept for the configured days whatever their size. An app's storage share no longer shortens its history, and `409 metric_retention_capacity` is gone.
+- `./pulserill.sh` prints the last log lines when PulseRill does not become healthy, and the log says why ClickHouse is unavailable.
 - Large request bodies share 16 MiB while they arrive, not counting the first 64 KiB of each. Past it the oldest unfinished body is refused with `503 storage_capacity` and `Retry-After: 1`, and can be sent again unchanged. Before, uploads that never finished could hold several hundred MiB. See [error codes](docs/error-codes.md).
 - A request must arrive whole, headers and body, within 10 seconds, and this is now checked every 2 seconds. Late requests get 408; before, a slow one could keep its connection for up to 90 seconds.
 - `HEAD` on `/v1/stream` and `/console/stream` answers 404. It opened a stream that nobody read.

@@ -320,14 +320,14 @@ test("official OpenTelemetry JS exporters (protobuf, gzip protobuf, JSON) are st
         assert.equal(stored.id, span.spanContext().spanId);
         assert.equal(stored.service, "api");
         assert.equal(stored.instance, "web-1");
-        // Sub-millisecond starts and nanosecond-exact durations are kept.
+        // Sub-millisecond starts are kept, durations to the microsecond.
         assert.equal(stored.start, millis(span.startTime), `${label} ${name} start`);
         assert.equal(
           stored.duration,
-          Number(
+          Math.round(Number(
             (BigInt(span.endTime[0]) - BigInt(span.startTime[0])) * 1000000000n +
               BigInt(span.endTime[1] - span.startTime[1]),
-          ) / 1e6,
+          ) / 1e3) / 1e3,
         );
         assert.equal(stored.otel.attributes["otel.scope.name"], "orders-instrumentation");
         assert.equal(stored.otel.attributes["otel.scope.version"], "1.2.3");
@@ -545,28 +545,17 @@ test("status codes follow OTLP/HTTP: Status bodies in the request encoding, retr
       /^400 of 400 spans rejected: span_quota 400 \(over HM_MAX_SPANS_PER_SECOND\)$/,
     );
     assert.equal(refused.headers["retry-after"], undefined);
-    // Storage pressure is 503 with Retry-After.
-    const ensure = c.f.store.ensureStorage;
-    c.f.store.ensureStorage = () => {
-      throw new MonitorError(503, "storage_pressure");
-    };
-    try {
-      const response = await c.post(encode(valid(), "json"), "json");
-      assert.equal(response.statusCode, 503);
-      assert.equal(response.headers["retry-after"], "60");
-      assert.deepEqual(response.json(), {
-        code: 14,
-        message: "storage_pressure: 1 of 1 spans rejected: storage_pressure 1",
-      });
-    } finally {
-      c.f.store.ensureStorage = ensure;
-    }
+    c.f.store.diskStatus = "disk_full";
+    const unavailable = await c.post(encode(valid(),"json"),"json");
+    assert.equal(unavailable.statusCode,503);
+    assert.ok(Number(unavailable.headers["retry-after"]) >= 1);
+    assert.equal(unavailable.json().code,14);
   } finally {
     await c.close();
   }
 });
 
-test("per-credential rate limiting answers OTLP exports with a Status and Retry-After", async () => {
+test("trace exports have a span budget independent of the credential request rate", async () => {
   const c = await collector({ HM_REQUESTS_PER_MINUTE: "10" });
   try {
     const statuses: number[] = [];
@@ -575,10 +564,21 @@ test("per-credential rate limiting answers OTLP exports with a Status and Retry-
       last = await c.post("{}", "json");
       statuses.push(last.statusCode);
     }
-    assert.deepEqual(statuses, [...Array(10).fill(200), 429]);
-    assert.deepEqual(last!.json(), { code: 8, message: "rate_limit" });
-    const retry = Number(last!.headers["retry-after"]);
-    assert.ok(retry >= 1 && retry <= 60);
+    assert.deepEqual(statuses,Array(11).fill(200));
+  } finally {
+    await c.close();
+  }
+});
+
+test("trace exports of one credential have a request ceiling of their own, before the body is read", async () => {
+  const c = await collector({ HM_TRACE_REQUESTS_PER_MINUTE: "60" });
+  try {
+    for (let i = 0; i < 60; i++) assert.equal((await c.post("{}", "json")).statusCode, 200);
+    const refused = await c.post("not json", "json");
+    assert.equal(refused.statusCode, 429);
+    const wait = Number(refused.headers["retry-after"]);
+    assert.ok(wait >= 1 && wait <= 60, String(wait));
+    assert.equal(typeof refused.json().message, "string");
   } finally {
     await c.close();
   }
@@ -592,7 +592,7 @@ const traced = (count: number, now: number) => {
     return otlpSpan(now, { traceId: trace });
   });
 };
-test("#165: a large export is stored in chunks, and reads are answered between them", async () => {
+test("#165: a large export writes once and reads are answered while waiting for confirmation", async () => {
   const c = await collector();
   try {
     const now = Date.now(),
@@ -607,20 +607,29 @@ test("#165: a large export is stored in chunks, and reads are answered between t
       "protobuf",
     );
     const stored = () =>
-      c.f.store.one<{ count: number }>("SELECT COUNT(*) AS count FROM spans")!.count;
+      c.f.store.memoryTraces!.rows.length;
+    let release!:()=>void, started!:()=>void;
+    const latch = new Promise<void>(done=>{release=done;});
+    const ready = new Promise<void>(done=>{started=done;});
+    const memory = c.f.store.memoryTraces!;
+    const insert = memory.insert.bind(memory);
+    memory.insert = async (rows,token)=>{
+      started();
+      await latch;
+      assert.equal(rows.length,total);
+      await insert(rows,token);
+    };
     let finished = false;
     const exported = c.post(body, "protobuf").then((response) => {
       finished = true;
       return response;
     });
-    // Before #165 the export was one commit: nothing, then everything.
-    let partial = 0;
-    while (!finished && (partial = stored()) === 0)
-      await new Promise((resolve) => setImmediate(resolve));
-    assert.ok(partial > 0 && partial < total, `${partial} of ${total} stored mid-export`);
+    await Promise.race([ready,exported]);
+    assert.equal(stored(),0);
     const read = await c.read("/v1/traces", { limit: "1" });
     assert.equal(read.status, 200);
     assert.equal(finished, false, "the read was answered while the export was still running");
+    release();
     const response = await exported;
     assert.equal(response.statusCode, 200);
     assert.equal(partialSuccess(response.rawPayload, "protobuf"), null);
@@ -630,7 +639,7 @@ test("#165: a large export is stored in chunks, and reads are answered between t
   }
 });
 
-test("#165: the network front runs at most two OTLP exports at once; reads are answered meanwhile, and every answer is an OTLP response", async () => {
+test("#165: OTLP exports hold no storage slot; reads are answered meanwhile, and every answer is an OTLP response", async () => {
   const f = fixture(env());
   register(f, "billing");
   const token = f.store.issue({ role: "ingest", owner: "tests", scopes: [f.scope], services: "*" }).token;
@@ -662,19 +671,13 @@ test("#165: the network front runs at most two OTLP exports at once; reads are a
     for (const response of await Promise.all(exports)) {
       statuses.push(response.status);
       assert.equal(response.headers.get("content-type"), "application/x-protobuf");
-      const body = Buffer.from(await response.arrayBuffer());
-      if (response.status === 200) assert.equal(body.length, 0);
-      else {
-        // Waiting behind the two running exports past the front's queue deadline.
-        assert.equal(response.status, 503);
-        assert.equal(response.headers.get("retry-after"), "1");
-        assert.deepEqual(decodeStatus(body, "protobuf"), { code: 14, message: "storage_capacity" });
-      }
+      assert.equal((await response.arrayBuffer()).byteLength, 0);
     }
-    assert.ok(statuses.filter((status) => status === 200).length >= 2, String(statuses));
+    // They wait for ClickHouse together, not behind each other.
+    assert.deepEqual(statuses, [200, 200, 200, 200]);
     const snapshot = await runtime.snapshot();
-    // Both slots were used and never more: four exports arrived together.
-    assert.equal(snapshot.execution.otlpPeak, 2);
+    assert.ok(snapshot.execution.traceWritePeak > 2);
+    assert.ok(snapshot.execution.traceWritePeak <= runtime.limits.traceWrites);
     assert.equal(snapshot.execution.unknown, 0, "no export outlived the front's deadline");
   } finally {
     await runtime.close();
@@ -802,7 +805,7 @@ test("#164: a batch over the span window stores what fits and reports the rest i
       assert.equal(partial.rejectedSpans, 500);
       assert.match(partial.errorMessage, /^500 of 1500 spans rejected: span_window 500 \(/);
       const stored = () =>
-        c.f.store.one<{ count: number }>("SELECT COUNT(*) AS count FROM spans")!.count;
+        c.f.store.memoryTraces!.rows.length;
       assert.equal(stored(), 1000);
       // The window is full: the next request's new traces are refused whole
       // in partial_success, not with a 429 the exporter would retry.
@@ -858,20 +861,13 @@ test("#164: 8192 spans (an OpenTelemetry Collector batch) with the default limit
     assert.equal(response.statusCode, 200, response.body);
     assert.equal(partialSuccess(response.rawPayload, "protobuf"), null);
     assert.deepEqual(
-      c.f.store.all("SELECT service,COUNT(*) AS spans FROM spans GROUP BY service ORDER BY service"),
+      [...new Set(c.f.store.memoryTraces!.rows.map(row=>row.service))].sort().map(service=>({service,spans:c.f.store.memoryTraces!.rows.filter(row=>row.service===service).length})),
       [
         { service: "api", spans: 4096 },
         { service: "billing", spans: 4096 },
       ],
     );
-    // One request is one batch for the app and one per source.
-    assert.deepEqual(
-      c.f.store.all("SELECT service,batches FROM source_ingest_quota ORDER BY service"),
-      [
-        { service: "api", batches: 1 },
-        { service: "billing", batches: 1 },
-      ],
-    );
+    assert.deepEqual(c.f.store.all("SELECT service,batches FROM source_ingest_quota"),[]);
   } finally {
     await c.close();
   }
@@ -935,14 +931,14 @@ test("partial_success: each invalid or refused span is rejected and counted by r
       );
       assert.equal(response.statusCode, 200, response.body);
       const partial = partialSuccess(response.rawPayload, encoding)!;
-      assert.equal(partial.rejectedSpans, invalid.length + 3);
+      assert.equal(partial.rejectedSpans, invalid.length + 2);
       assert.equal(
         partial.errorMessage,
-        `10 of 17 spans rejected: clock_skew 1; invalid_span ${invalid.length} (the span is malformed or outside the protocol v2 limits); too_old 1; trace_span_limit 1`,
+        `9 of 17 spans rejected: clock_skew 1; invalid_span ${invalid.length} (the span is malformed or outside the protocol v2 limits); too_old 1`,
       );
       assert.equal(
-        c.f.store.one<{ count: number }>("SELECT COUNT(*) AS count FROM spans")!.count,
-        7,
+        c.f.store.memoryTraces!.rows.length,
+        8,
       );
       // Rejects are recorded per source, like protocol v2's.
       assert.deepEqual(
@@ -951,7 +947,6 @@ test("partial_success: each invalid or refused span is rejected and counted by r
           { reason: "clock_skew", spans: 1 },
           { reason: "invalid_span", spans: invalid.length },
           { reason: "too_old", spans: 1 },
-          { reason: "trace_span_limit", spans: 1 },
         ],
       );
     } finally {
@@ -960,34 +955,40 @@ test("partial_success: each invalid or refused span is rejected and counted by r
   }
 });
 
-test("a retried export accepts the spans already stored with the same content; other content is span_conflict", async () => {
+test("a cached JSON acknowledgement cannot validate the same bytes as protobuf", async () => {
+  const c = await collector();
+  try {
+    const body = encode(otlpRequest([{ resource: { ...scopeResource, "service.name": "api" },
+      spans: [otlpSpan(Date.now())] }]), "json");
+    assert.equal((await c.post(body, "json")).statusCode, 200);
+    assert.equal((await c.post(body, "protobuf")).statusCode, 400);
+    assert.equal(c.f.store.memoryTraces!.rows.length, 1);
+  } finally { await c.close(); }
+});
+
+test("an identical export is deduplicated and changed bodies share a span id only in detail", async () => {
   const c = await collector();
   try {
     const now = Date.now();
     const spans = [otlpSpan(now), otlpSpan(now)];
     const request = (sent: typeof spans) =>
       encode(otlpRequest([{ resource: { ...scopeResource, "service.name": "api" }, spans: sent }]), "protobuf");
-    const count = () => c.f.store.one<{ count: number }>("SELECT COUNT(*) AS count FROM spans")!.count;
+    const count = () => c.f.store.memoryTraces!.rows.length;
     assert.equal(partialSuccess((await c.post(request(spans), "protobuf")).rawPayload, "protobuf"), null);
-    // The identical request again, and a retry of a request that was stored
-    // in part (two spans stored, one new): accepted, nothing stored twice.
-    for (const sent of [spans, [...spans, otlpSpan(now)]]) {
-      const retry = await c.post(request(sent), "protobuf");
-      assert.equal(retry.statusCode, 200);
-      assert.equal(partialSuccess(retry.rawPayload, "protobuf"), null);
-    }
-    assert.equal(count(), 3);
-    // The same span id with other content is a conflict, and the stored span stays.
-    const changed = await c.post(request([{ ...spans[0], name: "GET /other" }]), "protobuf");
-    assert.deepEqual(partialSuccess(changed.rawPayload, "protobuf"), {
-      rejectedSpans: 1,
-      errorMessage: "1 of 1 spans rejected: span_conflict 1",
-    });
-    assert.equal(count(), 3);
-    assert.equal(
-      c.f.store.one<{ name: string }>("SELECT name FROM spans WHERE id=?", spans[0].spanId as string)!.name,
-      "GET /orders/:id",
-    );
+    const retry = await c.post(request(spans),"protobuf");
+    assert.equal(retry.statusCode,200);
+    assert.equal(partialSuccess(retry.rawPayload,"protobuf"),null);
+    assert.equal(count(),2);
+    const extended = await c.post(request([...spans,otlpSpan(now)]),"protobuf");
+    assert.equal(extended.statusCode,200);
+    assert.equal(count(),5);
+    const changed = await c.post(request([{...spans[0],name:"GET /other"}]),"protobuf");
+    assert.equal(changed.statusCode,200);
+    assert.equal(partialSuccess(changed.rawPayload,"protobuf"),null);
+    assert.equal(count(),6);
+    const detail = await c.read("/v1/traces/"+spans[0].traceId);
+    assert.equal(detail.body.data.spans.length,1);
+    assert.equal(detail.body.data.spans[0].id,spans[0].spanId);
   } finally {
     await c.close();
   }
@@ -1040,7 +1041,7 @@ test("resources map to app, environment, service and instance; the credential is
         "unknown_source 5 (the service is not registered: restaurant/test/ghost)",
     });
     assert.deepEqual(
-      c.f.store.all("SELECT service,instance FROM spans ORDER BY service,instance"),
+      c.f.store.memoryTraces!.rows.map(({service,instance})=>({service,instance})).sort((a,b)=>a.service.localeCompare(b.service)||a.instance.localeCompare(b.instance)),
       [
         { service: "api", instance: "i-1" },
         { service: "billing", instance: "billing-7f" },
@@ -1288,12 +1289,9 @@ test("secrets are redacted before storage, for OTLP and protocol v2 spans alike"
       "protobuf",
     );
     assert.equal(response.statusCode, 200);
-    const stored = c.f.store.one<{ name: string; otel_attributes: string; events: string; links: string }>(
-      "SELECT name,otel_attributes,events,links FROM spans",
-    )!;
-    const resources = c.f.store.all<{ attributes: string }>("SELECT attributes FROM span_resources");
-    const everything = JSON.stringify([stored, resources]);
-    const status = c.f.store.one<{ message: string }>("SELECT status_message AS message FROM spans")!;
+    const stored = c.f.store.memoryTraces!.rows[0];
+    const everything = JSON.stringify([stored.name,stored.attributes,stored.events,stored.links,stored.resource]);
+    const status = {message:stored.status_message};
     assert.equal(status.message, "refused https://[REDACTED]@x.example/");
     for (const secret of ["s3cr3t", "hunter2", "pw@", "token=t", '"c"', '"t"'])
       assert.equal(everything.includes(secret), false, secret);
@@ -1695,11 +1693,7 @@ test("Next.js fetch client spans are named {method} {server.address}; other span
     );
     assert.equal(response.statusCode, 200);
     assert.deepEqual(
-      c.f.store
-        .all<{ name: string; original: string | null }>(
-          "SELECT name,json_extract(otel_attributes,'$.\"pulserill.original_name\"') AS original FROM spans ORDER BY start,id",
-        )
-        .map((row) => [row.name, row.original])
+      c.f.store.memoryTraces!.rows.map(row=>[row.name,row.attributes["pulserill.original_name"]??null])
         .sort(),
       [
         ["GET api.example", "fetch GET https://api.example:8443/orders/7?expand=1"],

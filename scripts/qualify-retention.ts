@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setImmediate as yieldLoop } from "node:timers/promises";
 import Database from "better-sqlite3";
+import { clickHouse } from "../src/clickhouse.js";
 import { configuration } from "../src/config.js";
 import { Store, type Credential } from "../src/store.js";
 import { createMonitor } from "../src/server.js";
@@ -27,6 +28,7 @@ import { collectQualificationChecks } from "./qualification-checks.mjs";
 
 // Actual storage/maintenance transactions with accelerated logical time. This is
 // intentionally separate from real-time soak and source-overhead acceptance.
+// The ClickHouse of scripts/with-test-clickhouse.sh holds the history.
 const days = Number(process.env.STORAGE_QUALIFICATION_DAYS ?? 4);
 const viewerCount = Number(process.env.STORAGE_QUALIFICATION_VIEWERS ?? 20);
 const diagnosticStopOnOverrun =
@@ -172,6 +174,7 @@ async function startApi() {
             if (data)
               assert.deepEqual(Object.keys(JSON.parse(data.slice(6))).sort(), [
                 "at",
+                "clickhouse",
                 "sequence",
               ]);
           }
@@ -189,10 +192,14 @@ async function startApi() {
 }
 async function stopApi() {
   for (const stream of streams) stream.controller.abort();
-  await Promise.all(streams.map((stream) => stream.completion));
-  streams.length = 0;
-  await monitor?.close();
-  monitor = undefined;
+  try {
+    await Promise.all(streams.map((stream) => stream.completion));
+  } finally {
+    // A failed check must end the run, not leave it waiting for its deadline.
+    streams.length = 0;
+    await monitor?.close();
+    monitor = undefined;
+  }
 }
 async function pollViewers(now: number) {
   await Promise.all(
@@ -234,31 +241,61 @@ async function pollViewers(now: number) {
     }),
   );
 }
-function verifyRetainedRows() {
-  const rows = store.all<{
-    app: string;
-    environment: string;
-    service: string;
-    instance: string;
-    metric: string;
-    resolution: number;
-    rows: number;
-    value: number;
-    count: number;
-    sum: number;
-  }>(
-    "SELECT app,environment,service,instance,metric,resolution,COUNT(*) AS rows,SUM(value) AS value,SUM(count) AS count,SUM(sum) AS sum FROM rollups GROUP BY app,environment,service,instance,metric,resolution",
+async function verifyRetainedRows() {
+  const series = scopes.length * 2 * 2 * 4;
+  const resolutions = [minute, 5 * minute, 60 * minute];
+  // SQLite holds only the rows that still take packets, with a margin.
+  const local = store.all<{ resolution: number; first: number; rows: number }>(
+    "SELECT resolution,MIN(bucket) AS first,COUNT(*) AS rows FROM rollups GROUP BY resolution",
   );
-  assert.equal(rows.length, scopes.length * 2 * 2 * 4 * 3);
+  assert.equal(local.length, 3);
+  for (const row of local)
+    assert.ok(row.first >= logicalEnd - 60 * minute - 3 * row.resolution);
+  for (const end = Date.now() + 60000; store.one("SELECT 1 FROM history_pending LIMIT 1"); ) {
+    assert.ok(Date.now() < end, "waiting packets were not delivered");
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  // ClickHouse holds the history, and drops it by its own clock, which has
+  // gone on since the logical one ended.
+  const history = clickHouse("migrate");
+  const before = Date.now();
+  await history.command("OPTIMIZE TABLE metric_rollups FINAL");
+  const rows = (
+    await history.query<Record<string, string | number>>(
+      `SELECT app,environment,service,instance,metric,resolution,count() AS rows,sum(value) AS value,sum(count) AS count,sum(sum) AS sum,min(first) AS first
+       FROM (SELECT *,min(bucket) OVER (PARTITION BY resolution) AS first FROM metric_rollups FINAL)
+       WHERE bucket >= {now:Int64} - transform(resolution,[60000,300000,3600000],[${policyDays.join()}],0) * 86400000 + 2 * resolution + 600000
+       GROUP BY app,environment,service,instance,metric,resolution`,
+      { now: before },
+      60000,
+    )
+  ).map((row) => ({
+    app: String(row.app),
+    environment: String(row.environment),
+    service: String(row.service),
+    instance: String(row.instance),
+    metric: String(row.metric),
+    resolution: Number(row.resolution),
+    rows: Number(row.rows),
+    value: Number(row.value),
+    count: Number(row.count),
+    sum: Number(row.sum),
+    first: Number(row.first),
+  }));
+  assert.ok(Date.now() - before < 300000);
+  assert.equal(rows.length, series * 3);
   for (const row of rows) {
-    const resolutionIndex = [minute, 5 * minute, 60 * minute].indexOf(
-      row.resolution,
-    );
+    const resolutionIndex = resolutions.indexOf(row.resolution);
     assert.ok(resolutionIndex >= 0);
+    const expires = before - policyDays[resolutionIndex] * day;
+    assert.ok(
+      row.first >= expires - 2 * row.resolution,
+      "expired rows were not deleted",
+    );
     const firstBucket = Math.max(
       Math.floor(logicalStart / row.resolution) * row.resolution,
       Math.ceil(
-        (logicalEnd - policyDays[resolutionIndex] * day) / row.resolution,
+        (expires + 2 * row.resolution + 600000) / row.resolution,
       ) * row.resolution,
     );
     const lastBucket =
@@ -527,7 +564,7 @@ try {
   } finally {
     backupDb.close();
   }
-  const retained = verifyRetainedRows();
+  const retained = await verifyRetainedRows();
   sampleStorage();
   assert.equal(store.db.pragma("quick_check", { simple: true }), "ok");
   const foreign = await fetch(

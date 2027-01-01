@@ -328,7 +328,7 @@ test("an OTLP export is one however its path is spelled: its limit and its error
     const post = (body: string) =>
       fetch(r.endpoint + "/v1/%74races", { method: "POST", headers, body });
     assert.equal((await post("{}")).status, 401);
-    assert.equal((await r.runtime.snapshot()).execution.otlpPeak, 1);
+    assert.equal((await r.runtime.snapshot()).execution.traceWritePeak, 1);
     const refused = await post("x".repeat(r.f.config.otlpDecodedBytes + 1));
     assert.equal(refused.status, 413);
     assert.match(((await refused.json()) as { message: string }).message, /^body_limit/);

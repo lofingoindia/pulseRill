@@ -605,8 +605,15 @@ try {
     },
   );
   await check(
-    "PostgreSQL and ClickHouse authenticated HTTP ingestion, SQLite history and scoped query APIs",
+    "PostgreSQL and ClickHouse authenticated HTTP ingestion, metric history and scoped query APIs",
     async () => {
+      // PulseRill keeps its history in the same disposable ClickHouse server.
+      process.env.HM_CLICKHOUSE_URL = `http://127.0.0.1:${chPort}`;
+      process.env.HM_CLICKHOUSE_DATABASE = "qualification";
+      for (const access of ["READ", "WRITE", "MIGRATE"]) {
+        process.env[`HM_CLICKHOUSE_${access}_USER`] = "operator";
+        process.env[`HM_CLICKHOUSE_${access}_PASSWORD`] = passwords.operator;
+      }
       const config = configuration({
         HM_DATA_DIR: join(directory, "collector"),
         HM_DISK_HEADROOM_MB: "0",
@@ -704,10 +711,16 @@ try {
         assert.equal(client.stats().flushFailures, 0);
         const query = new URLSearchParams({ ...scope, service: engine });
         const current = await get(`/v1/services/${engine}?${query}`);
-        const history = await get(`/v1/metrics?${query}&metric=db.connections`);
-        const operation = await get(
-          `/v1/metrics?${query}&metric=db.operations`,
-        );
+        // A packet is acknowledged first and reaches the history just after.
+        const points = async (metric) => {
+          for (const end = Date.now() + 10000; ; await pause(100)) {
+            const answer = await get(`/v1/metrics?${query}&metric=${metric}`);
+            if (answer.body.data?.points.length || Date.now() > end)
+              return answer;
+          }
+        };
+        const history = await points("db.connections");
+        const operation = await points("db.operations");
         assert.equal(current.status, 200);
         assert.equal(history.status, 200);
         assert.equal(operation.status, 200);

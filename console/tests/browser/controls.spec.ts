@@ -280,6 +280,25 @@ test("tabs, custom checkbox, date-time range and danger button in both themes", 
     await capture(page, `date-range-${scheme}`);
     if (scheme === "light") {
       const today = grid.locator('[aria-current="date"]');
+      // Keys pressed in quick succession all count, across months too.
+      await today.click();
+      await page.keyboard.press("PageUp");
+      await page.keyboard.press("PageUp");
+      await expect(range.getByRole("heading", { level: 3 })).toHaveText(
+        await page.evaluate(() => {
+          const now = new Date();
+          return new Date(
+            now.getFullYear(),
+            now.getMonth() - 2,
+          ).toLocaleDateString(undefined, { month: "long", year: "numeric" });
+        }),
+      );
+      // So does one after a click on a day of the month before or after.
+      const outside = grid.locator(".outside").first();
+      while (!(await outside.count())) await page.keyboard.press("PageUp");
+      await outside.click();
+      await expect(grid.locator(":focus")).toHaveCount(1);
+      while (!(await today.count())) await page.keyboard.press("PageDown");
       await today.click();
       await expect(today).toBeFocused();
       await page.keyboard.press("ArrowLeft");

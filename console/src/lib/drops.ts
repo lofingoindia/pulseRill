@@ -8,7 +8,7 @@ const HOUR = 3600000;
 const reasons: Record<string, { label: string; hint: string }> = {
   trace_quota: {
     label: "Over traces/min limit",
-    hint: "Raise HM_MAX_TRACES_PER_MINUTE or sample fewer traces.",
+    hint: "Raise HM_MAX_SPANS_PER_SECOND or sample fewer traces.",
   },
   span_quota: {
     label: "Over spans/sec limit",

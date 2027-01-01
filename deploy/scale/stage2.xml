@@ -1,0 +1,19 @@
+<clickhouse>
+  <remote_servers replace="1">
+    <pulserill>
+      <shard>
+        <internal_replication>true</internal_replication>
+        <replica>
+          <host>ch1</host><port>9440</port><secure>1</secure>
+          <user>pulserill_read</user>
+          <password from_env="HM_CLICKHOUSE_READ_PASSWORD"/>
+        </replica>
+        <replica>
+          <host>ch2</host><port>9440</port><secure>1</secure>
+          <user>pulserill_read</user>
+          <password from_env="HM_CLICKHOUSE_READ_PASSWORD"/>
+        </replica>
+      </shard>
+    </pulserill>
+  </remote_servers>
+</clickhouse>

@@ -1,13 +1,12 @@
 import {
   packetClockSkewMs,
-  spanInstance,
-  traceBoot,
   type Store,
   type State,
   type Incident,
 } from "./store.js";
 import type { Registration, HealthStatus } from "./protocol.js";
 import { percentile } from "./protocol.js";
+import { traceSignals } from "./trace-health.js";
 
 type Observation = {
   id: number;
@@ -52,13 +51,21 @@ const silentEvaluations = 12;
  */
 const lastPacket = (store: Store, service: Registration, now: number) =>
   store.one<{ seen: number | null }>(
-    "SELECT MAX(last_seen) AS seen FROM instances WHERE app=? AND environment=? AND service=? AND boot<>? AND last_seen<=?",
+    "SELECT MAX(last_seen) AS seen FROM instances WHERE app=? AND environment=? AND service=? AND boot<>'traces' AND last_seen<=?",
     service.app,
     service.environment,
     service.service,
-    traceBoot,
     now + packetClockSkewMs,
   )!.seen;
+/**
+ * The minutes from `from` to `to`, as JSON. The index of rollups has the bucket
+ * before the service: with a range, each service would read the rows of all.
+ */
+const minutes = (from: number, to: number) => {
+  const list: number[] = [];
+  for (let at = Math.floor(from / 60000) * 60000; at <= to; at += 60000) list.push(at);
+  return JSON.stringify(list);
+};
 export function serviceEvidence(
   store: Store,
   service: Registration,
@@ -72,11 +79,10 @@ export function serviceEvidence(
   // Latest measured evidence per stable instance; stale old boots cannot override a newer boot.
   // Trace identities are not health instances (#167).
   const instances = store.all<{ instance: string }>(
-    "SELECT instance FROM instances WHERE app=? AND environment=? AND service=? AND boot<>? GROUP BY instance ORDER BY MAX(last_seen) DESC LIMIT ?",
+    "SELECT instance FROM instances WHERE app=? AND environment=? AND service=? AND boot<>'traces' GROUP BY instance ORDER BY MAX(last_seen) DESC LIMIT ?",
     service.app,
     service.environment,
     service.service,
-    traceBoot,
     store.config.maxInstances,
   );
   const observations = instances
@@ -126,34 +132,29 @@ export function serviceEvidence(
     measured: number;
     labels: string;
   }>(
-    "SELECT instance,metric,value,count,buckets,measured,labels FROM rollups WHERE app=? AND environment=? AND service=? AND resolution=60000 AND bucket>=? AND bucket<=? ORDER BY measured DESC LIMIT ?",
+    "SELECT instance,metric,value,count,buckets,measured,labels FROM rollups INDEXED BY rollups_query WHERE app=? AND environment=? AND service=? AND resolution=60000 AND instance<>'' AND bucket IN (SELECT value FROM json_each(?)) ORDER BY measured DESC LIMIT ?",
     service.app,
     service.environment,
     service.service,
-    Math.floor((now - 300000) / 60000) * 60000,
-    latest,
+    minutes(now - 300000, latest),
     store.config.maxSeries * store.config.maxInstances * 6,
   );
-  // Both only while a source starts to count its own requests: those are the
-  // same ones again.
-  const fromTraces = !window.some(
-      (r) => r.metric === "http.requests" && r.instance !== spanInstance,
-    ),
-    rows = fromTraces
-      ? window
-      : window.filter((r) => r.instance !== spanInstance);
+  // Old SQLite rows with an empty instance came from spans, never from
+  // the service. The only fallback for HTTP counts is now service_minute.
+  const traces = window.some(r => r.metric === "http.requests")
+    ? undefined
+    : traceSignals(store, service, now);
+  const fromTraces = !!traces?.requests;
   const sum = (metric: string) =>
-    rows
-      .filter((r) => r.metric === metric)
-      .reduce((total, r) => total + r.value, 0);
-  const requests = sum("http.requests"),
-    errors = sum("http.errors"),
-    timeouts = sum("http.timeouts");
-  const histograms = rows.filter((r) => r.metric === "http.duration");
+    window.filter(r => r.metric === metric).reduce((total, r) => total + r.value, 0);
+  const requests = sum("http.requests") + (traces?.requests ?? 0),
+    errors = sum("http.errors") + (traces?.errors ?? 0),
+    timeouts = sum("http.timeouts") + (traces?.timeouts ?? 0);
+  const histograms = window.filter(r => r.metric === "http.duration");
   const counts = histograms.reduce<number[]>((total, row) => {
     const added = JSON.parse(row.buckets) as number[];
     return added.map((n, i) => n + (total[i] ?? 0));
-  }, []);
+  }, traces?.histogram ?? []);
   const samples = counts.reduce((a, b) => a + b, 0),
     p95 = percentile(counts, 0.95);
   type Gauge = {
@@ -165,12 +166,11 @@ export function serviceEvidence(
   };
   const gauges = store
     .all<Gauge>(
-      "SELECT instance,metric,value,measured,labels FROM (SELECT instance,metric,value,measured,labels,ROW_NUMBER() OVER (PARTITION BY instance,metric,labels ORDER BY measured DESC,received DESC,bucket DESC) AS latest FROM rollups WHERE app=? AND environment=? AND service=? AND resolution=60000 AND bucket>=? AND bucket<=? AND measured>=? AND metric IN ('worker.backlog','worker.oldest_due_seconds','redis.subscriber_ready')) WHERE latest=1 LIMIT ?",
+      "SELECT instance,metric,value,measured,labels FROM (SELECT instance,metric,value,measured,labels,ROW_NUMBER() OVER (PARTITION BY instance,metric,labels ORDER BY measured DESC,received DESC,bucket DESC) AS latest FROM rollups INDEXED BY rollups_query WHERE app=? AND environment=? AND service=? AND resolution=60000 AND bucket IN (SELECT value FROM json_each(?)) AND measured>=? AND metric IN ('worker.backlog','worker.oldest_due_seconds','redis.subscriber_ready')) WHERE latest=1 LIMIT ?",
       service.app,
       service.environment,
       service.service,
-      Math.floor((now - freshnessMs) / 60000) * 60000,
-      latest,
+      minutes(now - freshnessMs, latest),
       now - freshnessMs,
       store.config.maxSeries * store.config.maxInstances,
     )
@@ -280,11 +280,31 @@ export function serviceEvidence(
       reason = "worker_idle";
     }
   }
+  // A working heartbeat alone cannot demonstrate recovery from a trace
+  // error rate or latency incident when ClickHouse has lost visibility.
+  let tracesLost = false;
+  // Heartbeats need no ClickHouse: one that stopped in the last hour is silence.
+  const silent = !fresh.length && observations.some((o) => now - o.measured < freshnessMs + 3600000);
+  // It stays unproven until the five-minute window holds no lost minute.
+  const { clickhouseStatus } = store;
+  const lost = clickhouseStatus === "unavailable" || clickhouseStatus === "disk_full";
+  if (enabled && traces && (lost || now - store.tracesLostAt < 300000) &&
+      status !== "Down" && status !== "Degraded" &&
+      (lost && !silent && (service.type === "api" || service.type === "http" || !fresh.length) ||
+        store.one(
+          "SELECT 1 FROM incidents WHERE app=? AND environment=? AND service=? AND resolved IS NULL AND reason IN ('api_error_rate','api_latency')",
+          service.app, service.environment, service.service,
+        ))) {
+    status = "Unknown";
+    reason = "clickhouse_unavailable";
+    tracesLost = true;
+  }
   // An instance disappearing does not prove it is down (it may have
   // intentionally scaled in); all of them being silent is "stopped_reporting".
   return {
     candidate: status,
     reason,
+    tracesLost,
     evidenceId: confirming.reduce((max, o) => Math.max(max, o.id), 0),
     freshness: observations.length
       ? now - Math.max(...observations.map((o) => o.measured))
@@ -303,7 +323,7 @@ export function serviceEvidence(
       errorRate: requests ? errors / requests : null,
       p95,
       samples,
-      fromTraces: fromTraces && requests > 0,
+      fromTraces,
       backlog: backlog ?? null,
       oldestDueSeconds: oldestDue ?? null,
     },
@@ -371,7 +391,7 @@ export function evaluateHealth(store: Store, now = Date.now()) {
       if (evidence.candidate === "Unknown") status = "Unknown";
       else if (confirmed && settled) status = evidence.candidate;
       if (status !== previous?.status) changed = true;
-      const changedAt = status === previous?.status ? previous.changed : now;
+      const changedAt = previous && status === previous.status ? previous.changed : now;
       store.run(
         "INSERT OR REPLACE INTO service_state VALUES(?,?,?,?,?,?,?,?,?)",
         service.app,
@@ -419,7 +439,10 @@ export function evaluateHealth(store: Store, now = Date.now()) {
             (observed === "working" && streak >= policy.recoveryObservations)
           ? "resolved"
           : undefined;
-      if (status === "Down" || status === "Degraded" || stopped) {
+      // Keep occupancy and Unknown visible during an outage, but no
+      // incident transition can be inferred from unavailable telemetry.
+      const paused = evidence.tracesLost;
+      if (!paused && (status === "Down" || status === "Degraded" || stopped)) {
         if (!incident) {
           const id = Number(
             store.run(
@@ -477,7 +500,7 @@ export function evaluateHealth(store: Store, now = Date.now()) {
             );
           changed = true;
         }
-      } else if (incident && closing) {
+      } else if (!paused && incident && closing) {
         store.run(
           "UPDATE incidents SET resolved=?,updated=? WHERE id=?",
           now,

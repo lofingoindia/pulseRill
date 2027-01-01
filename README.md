@@ -1,6 +1,6 @@
 # PulseRill: self-hosted observability for Node.js and OpenTelemetry traces
 
-PulseRill is a small, open-source monitoring server that you run yourself. One container collects metrics, events and distributed traces from your services, keeps them in SQLite, and shows them in a web Console with health, incidents and alerts. There is no separate database, queue or agent to run.
+PulseRill is an open-source monitoring server for metrics, events and distributed traces. Its Console shows health, incidents and alerts. The installer starts PulseRill, ClickHouse and Caddy on one server. ClickHouse holds traces, metrics and events, and SQLite the accounts, settings and incidents. Read the [storage and sizing guide](docs/clickhouse.md) before upgrading.
 
 [Quick start](#quick-start) · [Node.js monitoring](docs/nodejs-monitoring.md) · [OpenTelemetry tracing](docs/opentelemetry-tracing.md) · [Self-hosting](deploy/README.md) · [All documentation](docs/README.md)
 
@@ -13,7 +13,7 @@ PulseRill is a small, open-source monitoring server that you run yourself. One c
 | Logs | **Not supported.** There is no log ingestion |
 | OpenTelemetry metrics and logs, OTLP over gRPC | **Not supported.** Only `POST /v1/traces` is served |
 
-Around that: health and incidents per service, alerts to Slack, Discord or an HTTPS receiver of your own, MySQL, PostgreSQL, ClickHouse and Redis checks, RabbitMQ and BullMQ queues, users with MFA, and backup, update and rollback commands. It runs as one process on one host, so it does not cluster.
+PulseRill tracks service health and incidents, sends alerts to Slack, Discord or an HTTPS receiver and checks databases and queues. One server is the supported setup; [the qualification record](docs/qualification-record.md) says what it was tested with. [Separate ingest gateways and ClickHouse shards](docs/scale-out.md) and [older spans on S3](docs/cold-tier.md) are experimental.
 
 ## Use cases
 
@@ -25,11 +25,9 @@ Around that: health and incidents per service, alerts to Slack, Discord or an HT
 | Follow one request across services and queues | [Distributed tracing](docs/distributed-tracing.md) |
 | Hear in Slack or Discord that a service is failing or, if it sends heartbeats, has gone silent | [Health, incidents and alerts](docs/incident-runbook.md) |
 
-Look elsewhere if you need log search, OpenTelemetry metrics, or a cluster that survives the loss of a host.
-
 ## Quick start
 
-From nothing to a first trace on your own machine. You need Linux on amd64 with Docker Engine 25 or later and Compose, `git`, Node 24 with npm, an authenticator app, and ports 80 and 443 free.
+Use Linux amd64 with at least 4 GB RAM, Docker Engine 25 or later with Compose, Git, Node 24 with npm, an authenticator app, and ports 80 and 443 free.
 
 **1. Start PulseRill.** The first run builds the image, which takes a few minutes, then asks for a user name and password for the Owner:
 
@@ -50,7 +48,7 @@ No release is tagged yet, so this installs the current `main` branch. Once [Rele
 ```sh
 cd ~/pulseRill && npm ci --ignore-scripts && npm run build:sdk && npm pack ./sdk
 cd ~/hello-api && npm init -y
-npm install ~/pulseRill/pulserill-sdk-1.1.0.tgz
+npm install ~/pulseRill/pulserill-sdk-1.1.1.tgz
 ```
 
 **4. Save this as `~/hello-api/app.mjs`:**

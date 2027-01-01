@@ -37,11 +37,14 @@ async function shot(page: Page, name: string, fullPage = false) {
   await page.screenshot({ path: join(directory, name + ".png"), fullPage });
 }
 async function noHorizontalOverflow(page: Page) {
-  expect(
-    await page.evaluate(
-      () => document.documentElement.scrollWidth <= window.innerWidth,
-    ),
-  ).toBe(true);
+  // Charts take the new width a moment after the window.
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      ),
+    )
+    .toBe(true);
 }
 type V2Span = Record<string, unknown> & { traceId: string; spanId: string };
 async function v2(
@@ -612,7 +615,8 @@ test("traces: partial traces, producer links and span links, stored or not", asy
     orphanTrace = traceId(0x300),
     linkedTrace = traceId(0x400),
     missingTrace = traceId(0x500),
-    partialTrace = traceId(0x600);
+    partialTrace = traceId(0x600),
+    noRoot = traceId(0x700);
   await v2(monitor, api.token, "api", [
     {
       traceId: producerTrace,
@@ -667,6 +671,15 @@ test("traces: partial traces, producer links and span links, stored or not", asy
       name: "orphan work",
       kind: "internal",
       start: now + 80,
+      durationMs: 10,
+    },
+    {
+      traceId: noRoot,
+      spanId: spanId(0x701),
+      parentId: spanId(0x7ff),
+      name: "child only",
+      kind: "internal",
+      start: now + 90,
       durationMs: 10,
     },
   ]);
@@ -771,7 +784,7 @@ test("traces: partial traces, producer links and span links, stored or not", asy
   await page.goto(`/traces/${partialTrace}?${scope}`);
   await expect(page.locator(".trace-summary")).toContainText("Partial");
   await expect(
-    page.getByText(/Partial trace: some parent spans weren.t stored/),
+    page.getByText(/Some parent spans are missing from this view/),
   ).toBeVisible();
   const gap = grid.getByRole("row", {
     name: `Missing parent span ${spanId(0x6ff)}, 1 spans below`,
@@ -783,10 +796,15 @@ test("traces: partial traces, producer links and span links, stored or not", asy
   );
   await noSeriousViolations(page, "partial");
   await shot(page, "trace-partial-light-1440");
-  // The list marks it partial too.
+  // The list only flags a missing root. Other gaps appear on detail.
   await page.goto(`/traces?${scope}`);
   await expect(
-    page.locator("tr", { has: page.getByText(partialTrace.slice(-8)) }),
+    page
+      .locator("tr", { has: page.getByText(partialTrace.slice(-8)) })
+      .getByText("partial", { exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.locator("tr", { has: page.getByText(noRoot.slice(-8)) }),
   ).toContainText("partial");
 });
 

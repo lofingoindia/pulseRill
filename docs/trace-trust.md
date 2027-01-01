@@ -20,7 +20,7 @@ A caller that can reach the route can send its own `traceparent`:
 
 | Risk                                                   | Mitigation                                                                                                                                         |
 | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Force sampling of its own requests (sampled flag set)  | Bounded by the collector's per-minute trace limit (`HM_MAX_TRACES_PER_MINUTE`) and the per-trace span budget (`maxSpansPerTrace`, `HM_MAX_SPANS`). |
+| Force sampling of its own requests | Bounded by span-rate admission |
 | Choose the trace id, or join an existing trace         | Mark internet-facing routes with `publicEndpoint`.                                                                                                |
 | Inject baggage that is forwarded to third parties      | `monitor.fetch` forwards baggage only to origins in `propagateTo`, never to other origins.                                                         |
 

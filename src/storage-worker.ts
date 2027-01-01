@@ -6,6 +6,7 @@ import { Store } from "./store.js";
 import { startProbes } from "./probes.js";
 import { startAlerts } from "./alerts.js";
 import { listenQuietly } from "./log.js";
+import { clients } from "./trace-cluster.js";
 
 export type StorageWorkerOptions = {
   config: Configuration;
@@ -32,6 +33,11 @@ const failStart = (error: unknown): never => {
   store.close();
   throw error;
 };
+// Report a missing or invalid setting as one, not as a failed import.
+if (!store.memoryTraces) {
+  try { clients("migrate"); } catch (error) { failStart(error); }
+  port.postMessage({ startup: { phase: "history" } });
+}
 const monitor = await createMonitor({
   config: options.config,
   store,
@@ -47,7 +53,7 @@ const monitor = await createMonitor({
       if (
         reply.statusCode >= 400 &&
         /^\/v1\/ingest\/(heartbeat|metrics|traces|events|queues)$/.test(
-          request.url,
+          request.routeOptions.url ?? "",
         )
       ) {
         let code = "unknown";
@@ -58,7 +64,7 @@ const monitor = await createMonitor({
         } catch {
           /* Retain only bounded public error codes. */
         }
-        const key = `${request.url}/${reply.statusCode}/${code}`;
+        const key = `${request.routeOptions.url}/${reply.statusCode}/${code}`;
         if (rejections.has(key) || rejections.size < 64)
           rejections.set(key, (rejections.get(key) ?? 0) + 1);
         else rejectionOverflow++;
@@ -68,6 +74,7 @@ const monitor = await createMonitor({
     if (mount) await mount.mountConsole(app, store, options.mount!.options);
   },
 }).catch(failStart);
+if (!store.memoryTraces) port.postMessage({ startup: { phase: "done" } });
 let stopProbes = () => {},
   stopAlerts = () => {};
 if (options.background !== false)

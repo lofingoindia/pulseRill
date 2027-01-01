@@ -24,7 +24,19 @@ PULSERILL_QA_DISPOSABLE=1 HM_CLICKHOUSE_DATABASE=qa_services npm run qualify:cli
 PULSERILL_QA_DISPOSABLE=1 HM_CLICKHOUSE_DATABASE=qa_cold npm run qualify:clickhouse-cold
 ```
 
-`bash scripts/with-test-clickhouse.sh npm run qualify:metric-history` holds the metric and event history to SQLite as the reference: it copies a generated database, loses and alters rows on purpose, and compares thousands of random reads. It starts its own ClickHouse.
+`npm run qualify:metric-history` holds the metric and event history to SQLite as the reference: it copies a generated database, loses and alters rows on purpose, and compares thousands of random reads. It starts its own ClickHouse.
+
+## A day on one server
+
+One container runs PulseRill, ClickHouse with the configuration of `deploy/` and the memory limits of a 4 GB host, and the load: 100 million spans over OTLP in 24 hours (the busiest ten minutes of each hour at 1.5 times the average, 1,736 spans a second), and metrics and events of 20 instances every 15 seconds. Meanwhile it kills, hangs and stops both servers in seven faults, sends one packet in a hundred twice, and reads lists, details, attribute searches and charts as the Console does. At the end it compares every acknowledged span, metric and event with what is stored.
+
+```sh
+docker build -f scripts/qualification-day/Dockerfile -t pulserill:day .
+docker run -d --name pulserill-day --restart unless-stopped --memory 4g --stop-timeout 120 -v pulserill-day:/qa -p 127.0.0.1:8080:8080 pulserill:day
+curl http://127.0.0.1:8080/
+```
+
+The answer is the report so far, and the log has it every ten minutes. `completed` is true only when the whole run ended without a difference, a refused packet, an unexpected exit, a failed read outside a fault or a false incident. The run goes on after a restart of the container. It uses at most two CPUs at a low priority and about 20 GB of disk; `PULSERILL_QA_DAY_CPUS`, `PULSERILL_QA_DAY_SPANS` and `PULSERILL_QA_DAY_HOURS` change that. A shorter run such as a million spans in 0.24 hours checks the procedure, not the day.
 
 ## Upgrade and restore
 
@@ -65,7 +77,7 @@ The contract check uses an in-memory fixture. The browser and interop commands n
 
 ```sh
 npm run export:contract && git diff --exit-code -- docs/openapi.json
-bash scripts/with-test-clickhouse.sh npm run test:interop
+npm run test:interop
 bash scripts/with-test-clickhouse.sh npm --prefix console run test:e2e
 otelcol-contrib validate --config=deploy/tail-sampling.yaml
 otelcol-contrib --config=deploy/tail-sampling.yaml

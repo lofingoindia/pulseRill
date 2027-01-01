@@ -89,7 +89,7 @@ quick_check() { dc run --rm --no-deps -T pulserill node /app/dist/src/operator.j
 DIGEST="$WORK/digest"; mkdir -p "$DIGEST"; chmod 777 "$DIGEST" # written by the container's uid 1000
 # has_rows DIGEST TABLE...: the seed really reached these tables.
 has_rows() { node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));for(const t of process.argv.slice(2)){console.log(t,d.tables[t]?.count);if(!(d.tables[t]?.count>0))process.exit(1)}' "$DIGEST/$1" "${@:2}"; }
-digest() { dc run --rm --no-deps -T -v "$Q:/q:ro" -v "$DIGEST:/digest" pulserill node /q/data-digest.mjs "/digest/$1" ${2:+"/digest/$2"}; }
+digest() { dc run --rm --no-deps -T -v "$Q:/q:ro" -v "$DIGEST:/digest" pulserill node /q/data-digest.mjs "/digest/$1" ${2:+"/digest/$2"} ${3:-}; }
 
 # Fresh install exactly as deploy/README.md describes: the one install command
 # (Owner bootstrap through a real terminal, start), then MFA. INSTALL_ARGS and

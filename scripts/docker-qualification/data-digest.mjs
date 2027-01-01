@@ -3,6 +3,7 @@
 //   node data-digest.mjs OUT.json              write the digest
 //   node data-digest.mjs OUT.json BEFORE.json  digest the same columns as BEFORE
 //     and check every row of BEFORE is still present unchanged (exit 1 if not)
+//   ... BEFORE.json exact                      and that ClickHouse got no row since
 // Metrics and events move to ClickHouse once it holds them, so their rows are
 // those of both databases; SQLite has the newer version of a metric row.
 // Runs inside the PulseRill image with the collector stopped; opens read-only.
@@ -11,7 +12,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 const Database = createRequire(import.meta.url)("/app/node_modules/better-sqlite3");
 
-const [out, beforeFile] = process.argv.slice(2);
+const [out, beforeFile, exact] = process.argv.slice(2);
 const db = new Database("/data/monitor.sqlite", { readonly: true, fileMustExist: true });
 db.defaultSafeIntegers(true); // exact 64-bit integers in the hash
 const quote = (name) => `"${name.replaceAll('"', '""')}"`;
@@ -119,6 +120,7 @@ for (const [name, old] of Object.entries(before.tables)) {
         problems.push(`${name} ${key} ${live[name].counters[i]}: ${v} -> ${is[i]} (went down)`);
     });
   }
+  if (exact && name.startsWith("clickhouse ") && now.count !== old.count) problems.push(`${name}: ${old.count} rows became ${now.count}`);
   if (now.sha256 !== old.sha256) changed.push(`${name} ${old.count}->${now.count}`);
 }
 const compared = Object.keys(before.tables).filter((n) => !expiring.has(n)).length;

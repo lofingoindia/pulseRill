@@ -90,7 +90,7 @@ check "next release migrated one schema step" bash -c "[ $NEW_SCHEMA -eq $((OLD_
 check "update leaves no second copy of the database in the volume, its backup is enough" no_kept_copy
 check "and .env does not switch that copy off for later upgrades" bash -c "! grep -q PRE_MIGRATION '$DEPLOY/.env'"
 dc stop pulserill >/dev/null 2>&1
-check "every pre-migration row survives the migration unchanged" digest new-schema.json old-schema.json
+check "every pre-migration row survives the migration unchanged" digest new-schema.json old-schema.json exact
 dc up -d --wait --wait-timeout 120 >/dev/null 2>&1
 check "Owner password, MFA, data and SSE survive the update" expect_console $total
 check "existing ingest credential works after the update" ingest 5

@@ -127,9 +127,10 @@ export class TraceDemand {
     }
   }
   ratios(now:number):Record<string,number> {
-    const ratios:Record<string,number> = Object.create(null);
+    const ratios:Record<string,number> = Object.create(null), bucket = Math.floor(now/10000);
     for (const [app,w] of this.windows) {
-      if (w.bucket < Math.floor(now/10000)-1) this.windows.delete(app);
+      // One ahead is left from before the clock was set back.
+      if (w.bucket < bucket-1 || w.bucket > bucket) this.windows.delete(app);
       // A fraction takes two windows to apply, so publish it in time.
       else if (w.total > this.limit && (w.refused || this.quota.left(app,now,this.limit) < w.total*3))
         ratios[app] = this.limit/w.total;

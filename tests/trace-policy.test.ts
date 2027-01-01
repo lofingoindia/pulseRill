@@ -84,6 +84,14 @@ test("setting the clock back neither stops an app's allowance nor its spans", ()
   for (let i = 0; i < 2000; i++, at += 10000) assert.ok(quota.admit("app",at,1000,one,1).size,String(i));
 });
 
+test("demand seen before the clock was set back is not published again", () => {
+  const demand = new TraceDemand(100), hour = 3600000;
+  demand.observe([{app:"app",stored:4000,rejectedSpans:0}],hour);
+  assert.equal(demand.ratios(hour+10000).app,.25);
+  demand.observe([{app:"app",stored:4000,rejectedSpans:0}],hour);
+  assert.deepEqual({...demand.ratios(0)},{});
+});
+
 test("requests that arrive out of order do not refill the same time again", () => {
   const quota = new TraceQuota(), from = 1000000;
   assert.ok(quota.reserve("app",from,1000,1000));

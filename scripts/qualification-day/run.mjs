@@ -115,9 +115,10 @@ class Service {
   }
   /** Ends the process; done when its successor runs. */
   async signal(name) {
+    while (!this.child) await pause(100); // it ended by itself just now, which is recorded
     const { starts } = this;
     this.expected = true;
-    this.child?.kill(name);
+    assert(this.child.kill(name), this.name + " does not run");
     while (this.starts === starts) await pause(100);
   }
   async stop(name = "SIGTERM") {
@@ -160,6 +161,9 @@ createServer((request, response) => {
   response.end(request.url === "/" ? JSON.stringify(shown(), null, 2) + "\n" : "{}");
 }).listen(8080);
 
+let end = () => process.exit();
+process.on("SIGTERM", () => end());
+
 async function qualify() {
   // As on the smallest documented host: 4 GB of memory, and few CPUs.
   setPriority(10);
@@ -167,15 +171,19 @@ async function qualify() {
     .split(",").flatMap(part => { const [a, b = a] = part.split("-").map(Number); return Array.from({ length: b - a + 1 }, (_, i) => a + i); });
   const cpus = allowed.slice(-number("CPUS", 2)).join(",");
   execFileSync("taskset", ["-acp", cpus, String(process.pid)], { stdio: "ignore" });
+  const run = load("state.json") ?? { epoch: 0, prefix: randomBytes(8).toString("hex"), passwords: Object.fromEntries(["READ", "WRITE", "MIGRATE"].map(k => [k, randomBytes(24).toString("hex")])), traces: 0, rounds: 0, tokens: {} };
+  // What was seen before a restart of the container counts as well.
+  Object.assign(report, run.report);
+  run.report = report;
   report.cpus = cpus.split(",").length;
-
-  const run = load("state.json") ?? { epoch: 0, prefix: randomBytes(8).toString("hex"), passwords: Object.fromEntries(["READ", "WRITE", "MIGRATE"].map(k => [k, randomBytes(24).toString("hex")])), faults: [], traces: 0, rounds: 0, tokens: {} };
   const memory = 4 * gib;
   mkdirSync(root + "/clickhouse", { recursive: true });
   const settings = { path: root + "/clickhouse/", tmp_path: root + "/clickhouse/tmp/", user_files_path: root + "/clickhouse/user_files/", listen_host: "127.0.0.1",
     max_server_memory_usage: Math.floor(memory * 0.6), ...Object.fromEntries(["mark_cache_size", "uncompressed_cache_size", "index_mark_cache_size", "index_uncompressed_cache_size"].map(k => [k, Math.floor(memory * 0.1)])) };
   const clickhouse = new Service("clickhouse", "clickhouse-server", ["--config-file=/etc/clickhouse-server/config.xml", "--", ...Object.entries(settings).map(([k, v]) => `--${k}=${v}`)], {
-    cwd: root + "/clickhouse", env: { PATH: process.env.PATH, ...Object.fromEntries(Object.entries(run.passwords).map(([k, v]) => [`HM_CLICKHOUSE_${k}_SHA256`, sha(v)])) } });
+    cwd: root + "/clickhouse", env: { PATH: process.env.PATH,
+    CLICKHOUSE_WATCHDOG_ENABLE: "0", // as the image sets it: the process started here is the server
+    ...Object.fromEntries(Object.entries(run.passwords).map(([k, v]) => [`HM_CLICKHOUSE_${k}_SHA256`, sha(v)])) } });
   const data = root + "/pulserill";
   mkdirSync(data, { recursive: true, mode: 0o700 });
   const environment = {
@@ -218,7 +226,7 @@ async function qualify() {
   }
   pulserill.start();
   await until("PulseRill start", 300, ready);
-  if (run.epoch) { report.restarts = run.restarts = (run.restarts ?? 0) + 1; log({ resumed: run.traces }); }
+  if (run.epoch) { report.restarts++; log({ resumed: run.traces }); }
   run.epoch ||= Math.ceil((Date.now() + 2000) / every) * every;
   report.started = new Date(run.epoch).toISOString();
   save("state.json", run);
@@ -226,6 +234,13 @@ async function qualify() {
 
   // --- load: every packet is sent until it is answered ---------------------
   let stopped = false, quietUntil = 0;
+  // `docker stop`, or the host goes down: the next start goes on from here.
+  end = async () => {
+    save("state.json", run);
+    quietUntil = Infinity;
+    await Promise.all([pulserill.stop(), clickhouse.stop()]);
+    process.exit();
+  };
   async function deliver({ service, path, body }, kind) {
     for (;;) {
       const started = performance.now();
@@ -247,7 +262,7 @@ async function qualify() {
   // The lowest packet that is not yet answered: a restart goes on from there.
   const progress = key => { const done = new Set(); return n => { done.add(n); while (done.delete(run[key])) run[key]++; }; };
   const tracesDone = progress("traces"), roundsDone = progress("rounds");
-  report.acked.spans = run.traces * batch;
+  Object.assign(report.acked, { spans: run.traces * batch, metricPackets: run.rounds * measured.length * instances, eventPackets: run.rounds * measured.length * instances });
   let next = run.traces, latest = -1;
   async function sendTraces() {
     while (next < packets) {
@@ -316,7 +331,12 @@ async function qualify() {
   const faults = [
     [2.5, "PulseRill killed", 0, () => pulserill.signal("SIGKILL")],
     [5.2, "ClickHouse killed", 0, () => clickhouse.signal("SIGKILL")],
-    [8.9, "ClickHouse hangs for a minute", Math.min(60000, cycle / 10), async ms => { clickhouse.child.kill("SIGSTOP"); await pause(ms); clickhouse.child.kill("SIGCONT"); }],
+    [8.9, "ClickHouse hangs for a minute", Math.min(60000, cycle / 10), async ms => {
+      clickhouse.child.kill("SIGSTOP");
+      const [answered] = await Promise.all([fetch("http://127.0.0.1:8123/?query=SELECT%201", { signal: AbortSignal.timeout(ms) }).then(() => true, () => false), pause(ms)]);
+      clickhouse.child.kill("SIGCONT");
+      assert(!answered, "ClickHouse did not hang");
+    }],
     [11.5, "ClickHouse stopped for ten minutes", outage, async ms => { await clickhouse.stop(); await pause(ms); clickhouse.start(); }],
     [14.5, "PulseRill restarted", 0, () => pulserill.signal("SIGTERM")],
     [17.9, "both killed", 0, () => Promise.all([clickhouse.signal("SIGKILL"), pulserill.signal("SIGKILL")])],
@@ -324,12 +344,10 @@ async function qualify() {
   ];
   async function breakThings() {
     for (const [at, name, ms, act] of faults) {
-      if (run.faults.includes(name)) continue;
+      if (report.faults.some(fault => fault.name === name)) continue;
       const due = run.epoch + at * cycle;
       if (due > Date.now()) await pause(due - Date.now());
       if (stopped) return;
-      run.faults.push(name);
-      save("state.json", run);
       const started = Date.now();
       quietUntil = started + ms + 300000;
       log({ fault: name });
@@ -378,6 +396,7 @@ async function qualify() {
     const [sent] = await query(`SELECT toString(sum(cityHash64(toFixedString(reverse(reinterpretAsFixedString(${sql("number + {first:UInt64}", K.span)})), 8)))) AS hash FROM numbers({count:UInt64})`, params);
     const name = `spans ${params.first}-${params.first + count - 1}: `;
     same(name + "rows", stored.n, count); same(name + "different ids", stored.ids, count); same(name + "ids", stored.hash, sent.hash); same(name + "of other traces", stored.foreign, 0);
+    same(name + "with an error", stored.errors, Math.ceil(to * batch / perTrace / 100) - Math.ceil(from * batch / perTrace / 100));
     const [index] = await query(`SELECT sum(spans) AS n, uniqExact(trace_id) AS traces FROM pulserill.trace_index WHERE ${within}`, params);
     same(name + "in the trace index", index.n, count); same(name + "traces", index.traces, count / perTrace);
   }

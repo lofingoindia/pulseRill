@@ -242,20 +242,26 @@ clickhouse_local() { compose exec -T clickhouse clickhouse-client --receive_time
 prepare_archives() { # as prepare_backups, for the ClickHouse user
   mkdir -p "$ARCHIVES"
   docker run --rm --no-healthcheck --user 0 --entrypoint sh -v "$ARCHIVES:/backups" "$1" \
-    -c "chown 101:$(stat -c %g .) /backups && chmod 750 /backups && find /backups -type f -exec chown 101:101 {} +"
+    -c "chown 101:$(stat -c %g .) /backups && chmod 750 /backups && rm -rf /backups/partial-* && find /backups -type f -exec chown 101:101 {} +"
 }
 archive_clickhouse() { # archive_clickhouse NAME
   local need total free
   need="$(clickhouse_local "SELECT intDiv(sum(bytes_on_disk), 1024) FROM system.parts WHERE database = 'pulserill' AND active")" || return 1
-  read -r total free < <(df -Pk "$ARCHIVES" | awk 'NR == 2 { print $2, $4 }')
+  # As the container sees it: a disk mounted there later is not in it yet.
+  read -r total free < <(compose exec -T clickhouse df -Pk /backups | awk 'NR == 2 { print $2, $4 }')
+  [ -n "$free" ] || return 1
   # Below this PulseRill warns, and a little later it removes the oldest day.
   if [ $((free - need)) -lt $((total / 4)) ]; then
-    log "ERROR: a ClickHouse backup needs $((need / 1048576 + 1)) GiB, and a quarter of the disk must stay free after it. Delete old archives in $ARCHIVES, or mount another disk there"
+    log "ERROR: a ClickHouse backup needs $((need / 1048576 + 1)) GiB, and a quarter of the disk must stay free after it. Delete old archives in $ARCHIVES, or mount another disk there and run: docker compose up -d --force-recreate clickhouse"
     return 1
   fi
   clickhouse_local "BACKUP DATABASE pulserill TO File('/backups/partial-$1.tar')" >/dev/null \
     && compose exec -T clickhouse sync "/backups/partial-$1.tar" \
     && compose exec -T clickhouse mv "/backups/partial-$1.tar" "/backups/$1.tar" || return 1
+  if [ ! -f "$ARCHIVES/$1.tar" ]; then
+    log "ERROR: ClickHouse does not see the disk at $ARCHIVES. Run: docker compose up -d --force-recreate clickhouse"
+    return 1
+  fi
   log "ClickHouse backup: $ARCHIVES/$1.tar"
 }
 restore_clickhouse() {

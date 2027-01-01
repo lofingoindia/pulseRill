@@ -159,8 +159,9 @@ for (const encoding of ["protobuf", "json"])
 // --- Trace-worker block per request ---------------------------------------------
 {
   // The in-process monitor does in one thread what the trace worker does in
-  // its own; its event-loop delay is the longest synchronous stretch of one
-  // request. Reads and metrics do not wait for it: see readsDuring8192Export.
+  // its own, except for writing the rows as JSON for ClickHouse. Its
+  // event-loop delay is the longest synchronous stretch of one request. Reads
+  // do not wait for it: see readsDuring8192Export.
   const f = fixture({ NODE_ENV: "test", HM_REQUESTS_PER_MINUTE: "1000" });
   const monitor = await createMonitor({ config: f.config, store: f.store, timers: false, logger: false });
   const delay = monitorEventLoopDelay({ resolution: 1 });

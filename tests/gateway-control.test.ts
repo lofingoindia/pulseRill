@@ -114,6 +114,27 @@ test("isolated ingest serves both trace formats, expires diagnostic sampling and
   assert.equal((await app.inject("/readyz")).statusCode, 503);
 });
 
+test("an isolated gateway limits the trace requests of one credential before it reads the body", async t => {
+  const f = fixture({ HM_ROLE: "ingest", HM_TRACE_REQUESTS_PER_MINUTE: "60" });
+  const settings = gatewaySettings(f.store);
+  const gateway = await createGatewayServer(f.config, async () => settings, f.store.memoryTraces.gateway);
+  t.after(async () => { await gateway.close(); f.destroy(); });
+  const post = (url: string, token = f.ingest.token) => gateway.app.inject({ method: "POST", url, payload: "not json",
+    headers: { authorization: "Bearer " + token, "content-type": "application/json" } });
+  const now = Math.floor(Date.now() / 60000) * 60000 + 15000;
+  t.mock.method(Date, "now", () => now);
+  settings.at = now;
+  await gateway.refresh();
+  for (let i = 0; i < 60; i++) assert.equal((await post(i % 2 ? "/v1/traces" : "/v1/ingest/traces")).statusCode, 400);
+  for (const url of ["/v1/traces", "/v1/ingest/traces"]) {
+    const refused = await post(url);
+    assert.equal(refused.statusCode, 429);
+    assert.equal(refused.headers["retry-after"], "45");
+  }
+  assert.equal((await post("/v1/ingest/traces")).json().error, "rate_limit", "the code an SDK waits for");
+  assert.equal((await post("/v1/traces", "hm_" + "0".repeat(24) + "." + "A".repeat(43))).statusCode, 401);
+});
+
 test("an overloaded sampling interval survives control restart without changing the retry decision", () => {
   const f = fixture({ HM_MAX_SPANS_PER_SECOND: "100" });
   const now = Math.floor(Date.now()/10000)*10000;
@@ -273,6 +294,54 @@ test("a stale gateway verifies both mixed clocks and unannounced sampling before
   assert.equal(sampled.stored,1);
   assert.deepEqual(sampled.rejectReasons,{span_quota:1});
   assert.equal(f.store.memoryTraces.rows.length,1001+1+1+2);
+});
+
+test("a retry after an unknown outcome inserts the same spans whatever changed meanwhile, without the control plane", async t => {
+  const f = fixture({HM_MAX_SPANS_PER_SECOND:"100"});
+  t.after(f.destroy);
+  const now = Math.floor(Date.now()/10000)*10000;
+  const multi = f.store.authenticate("Bearer "+f.store.issue({role:"ingest",owner:"tests",scopes:[f.scope],services:"*"}).token);
+  const register = (service:string) => f.store.register({...f.scope,service,type:"api",displayName:service,
+    metricNames:["http.requests"],labels:{},dependencies:[],expectedCadenceSeconds:60});
+  register("web");
+  // More spans than the burst limit, half of the traces sampled, one span too new.
+  const ids = Array.from({length:1200},(_,i)=>(i+1).toString(16).padStart(32,"0"));
+  const body = Buffer.from(JSON.stringify(otlpRequest([
+    {resource:{"service.name":"api"},spans:[otlpSpan(now+65000),...ids.map(traceId=>otlpSpan(now,{traceId}))]},
+    {resource:{"service.name":"web"},spans:[otlpSpan(now,{traceId:ids[0]})]},
+    {resource:{"service.name":"late"},spans:[otlpSpan(now)]},
+  ])));
+  const writes:{token:string;rows:object[]}[] = [];
+  let lost = 2;
+  const gateway = new TraceGateway(f.config,async (rows,token)=>{
+    writes.push({token,rows:structuredClone(rows)});
+    await f.store.memoryTraces.insert(rows,token);
+    if (lost-- > 0) throw Error("ack lost");
+  },async()=>{throw Error("offline");});
+  const first = gatewaySettings(f.store,now);
+  first.ratios = {[Math.floor((now+64990)/10000)]:{[f.scope.app]:.5}};
+  gateway.refresh(first);
+  const send = (at:number) => gateway.send({credential:multi,body,encoding:"json",now:at});
+  await assert.rejects(send(now),{statusCode:503});
+  const settings = gatewaySettings(f.store,now+20000);
+  const source = (service:string) => settings.sources.find(s=>s.service.service===service)!;
+  settings.sources.push({...source("api"),service:{...source("api").service,service:"late"}});
+  Object.assign(source("web"),{enabled:false});
+  Object.assign(source("api"),{days:source("api").days+7});
+  settings.maxSpansPerSecond = 1000;
+  settings.ratios = {};
+  gateway.refresh(settings);
+  await assert.rejects(send(now+20000),{statusCode:503});
+  const result = await send(now+30000);
+  assert.equal(writes.length,3);
+  assert.ok(writes[0].rows.length > 300 && writes[0].rows.length < 700);
+  assert.deepEqual(writes[1],writes[0]);
+  assert.deepEqual(writes[2],writes[0]);
+  assert.equal(result.stored,writes[0].rows.length);
+  assert.equal(f.store.memoryTraces.rows.length,writes[0].rows.length);
+  // Ten minutes later the decision is gone, as the receipt is.
+  const later = await send(now+700000).catch(error=>error);
+  assert.notDeepEqual(later.rejectReasons,result.rejectReasons);
 });
 
 test("a slower gateway cannot revive an expired span after an ambiguous write", async t => {

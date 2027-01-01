@@ -15,6 +15,11 @@ export type TraceInput = {
   body: Uint8Array; credential: Credential; now: number;
 } & ({ packet: TracesPacket; encoding?: never } | { encoding: OtlpEncoding; packet?: never });
 type Source = Scope & {service:string};
+type Registered = GatewaySettings["sources"][number];
+// What an insert without a known outcome was made from. ClickHouse skips a
+// repeated token only within the same partitions, so a retry must select the
+// same spans under the same retention. `kept` is unset for every trace.
+type Attempt = {until:number; now:number; burst:number; prior?:Exclusions; sources:Map<string,Registered>; kept?:Set<string>};
 const sourceKey = (s:Source) => [s.app,s.environment,s.service].join("/");
 export type TraceWriter = (rows:TraceRow[], token:string) => Promise<void>;
 export type Drop = Source & {reason:string; spans:number; traces:number};
@@ -50,7 +55,9 @@ function checkResource(batch: OtlpTraces | TracesBatchV2) {
 
 export class TraceGateway {
   private partial = new Set<string>();
-  private sources = new Map<string, GatewaySettings["sources"][number]>();
+  private sources = new Map<string, Registered>();
+  private attempts = new Map<string, Attempt>();
+  private attemptTraces = 0;
   private settings!: GatewaySettings;
   private quota = new TraceQuota();
   private config: Configuration;
@@ -76,11 +83,28 @@ export class TraceGateway {
     this.sources = new Map(settings.sources.map(s=>[sourceKey(s.service),s]));
     this.operations?.prune(new Set(this.sources.keys()));
   }
-  private authorize(batch:Source, credential:Credential) {
+  /** Keeps a retry's selection for ten minutes, as long as receipts are kept. */
+  private remember(token:string, attempt:Attempt | undefined) {
+    const size = (a:Attempt) => 1 + (a.kept?.size ?? 0);
+    const old = this.attempts.get(token);
+    if (old) {
+      this.attempts.delete(token);
+      this.attemptTraces -= size(old);
+    }
+    if (!attempt) return;
+    this.attempts.set(token,attempt);
+    this.attemptTraces += size(attempt);
+    for (const [key,first] of this.attempts) {
+      if (this.attemptTraces <= 100000 && first.until > attempt.now) break;
+      this.attempts.delete(key);
+      this.attemptTraces -= size(first);
+    }
+  }
+  private authorize(batch:Source, credential:Credential, sources = this.sources) {
     if (credential.spec.role !== "ingest" || !credential.spec.scopes.some(s =>
       s.app === batch.app && s.environment === batch.environment)) throw new MonitorError(403,"scope_denied");
     if (!mayIngest(credential.spec,batch.service,"traces")) throw new MonitorError(403,"source_denied");
-    const source = this.sources.get(sourceKey(batch));
+    const source = sources.get(sourceKey(batch));
     if (!source) throw new MonitorError(404,"unknown_source");
     if (!source.enabled) throw new MonitorError(403,"source_disabled");
     return source;
@@ -93,20 +117,27 @@ export class TraceGateway {
   prepare(input:TraceInput) {
     return this.validate(input).admit();
   }
-  private validate({body,packet,encoding,credential,now}:TraceInput, prior?: Exclusions) {
+  private validate({body,packet,encoding,credential,now:received}:TraceInput, prior?: Exclusions, attempt?: Attempt) {
     const {config, settings} = this;
-    if (!settings || settings.blocked || now >= settings.at + config.gatewayTtlMs) throw unavailable();
+    if (!settings || settings.blocked || received >= settings.at + config.gatewayTtlMs) throw unavailable();
+    const now = attempt?.now ?? received, burst = attempt?.burst ?? settings.maxSpansPerSecond*10;
+    const sources = new Map<string,Registered>();
+    const authorize = (batch:Source) => {
+      const key = sourceKey(batch), known = (attempt?.sources ?? this.sources).get(key);
+      if (known) sources.set(key,known);
+      return this.authorize(batch,credential,sources);
+    };
     const scope = credential.spec.scopes[0];
     const token = this.token({body,credential,packet,encoding});
     let decoded: ReturnType<typeof decodeExport> | undefined;
     if (packet) {
-      this.authorize(packet,credential);
+      authorize(packet);
       if (packet.end < packet.start || packet.end-packet.start > 60000 ||
           packet.end > now+(packet.version===2 ? config.traceClockSkewMs : 5000) ||
           packet.start < now-300000 || Math.floor(packet.start/60000) !== Math.floor(Math.max(packet.start,packet.end-1)/60000))
         throw new MonitorError(422,"timestamp_window");
     } else {
-      try { decoded = decodeExport(Buffer.from(body),encoding!,credential,settings.maxSpansPerSecond*10); }
+      try { decoded = decodeExport(Buffer.from(body),encoding!,credential,burst); }
       catch (error) {
         if (error instanceof OtlpDecodeError) throw new MonitorError(400,"invalid_otlp");
         throw error;
@@ -147,7 +178,7 @@ export class TraceGateway {
       }
       let source;
       try {
-        source = this.authorize(batch,credential);
+        source = authorize(batch);
         const refusal = deniedReason(prior?.denied,index);
         if (refusal) throw new MonitorError(403,refusal);
       }
@@ -197,17 +228,18 @@ export class TraceGateway {
     const admit = (selectedRatio?:number | null) => {
       const limit = Math.floor(settings.maxSpansPerSecond*10/settings.gatewayCount);
       const ratio = selectedRatio ?? samplingRatio(settings.ratios,scope.app,sent);
-      const kept = settings.gatewayCount === 1
+      const kept = attempt ? attempt.kept ?? new Set(counts.keys()) : settings.gatewayCount === 1
         ? this.quota.admit(scope.app,now,limit,counts,ratio)
         : new Set([...counts.keys()].filter(id=>keepTrace(id,ratio)));
+      const selection = {until:received+600000,now,burst,prior,sources,kept:kept.size < counts.size ? kept : undefined};
       const rows = candidates.filter(row=>{
         if (kept.has(row.t)) return true;
         reject(row,"span_quota",1,Number(counts.delete(row.t)));
         return false;
       });
-      if (settings.gatewayCount > 1 && !this.quota.reserve(scope.app,now,limit,rows.length)) {
+      if ((attempt || settings.gatewayCount > 1) && !this.quota.reserve(scope.app,received,limit,rows.length)) {
         this.overflow.set(scope.app,(this.overflow.get(scope.app)??0)+candidates.length);
-        throw new MonitorError(429,"span_quota",undefined,10-Math.floor(now/1000)%10);
+        throw new MonitorError(429,"span_quota",undefined,10-Math.floor(received/1000)%10);
       }
       const reasons = new Map<string,number>();
       for (const drop of drops.values()) reasons.set(drop.reason,(reasons.get(drop.reason)??0)+drop.spans);
@@ -217,7 +249,7 @@ export class TraceGateway {
         message:decoded && rejectedSpans ? decoded.outcome.message(decoded.total) : "",
         drops:[...drops.values()], app:scope.app, stored:rows.length, credential:credential.id,
       };
-      return {rows,result,bytes,
+      return {rows,result,bytes,selection,
         token:rows.length === position ? token : selectionToken(token,rows.map(row=>positions.get(row)!))};
     };
     return {admit,token,bytes,proposed,check,sampling};
@@ -256,14 +288,17 @@ export class TraceGateway {
   }
   private async commit(input:TraceInput) {
     if (this.active >= 64 || this.bytes >= 64*1024*1024) throw unavailable();
-    let prepared = this.validate(input);
-    let reserved = 0;
+    const own = this.token(input);
+    let attempt = this.attempts.get(own);
+    if (attempt && attempt.until <= input.now) attempt = undefined;
+    let prepared = this.validate(input,attempt?.prior,attempt);
+    let reserved = 0, selection: Attempt | undefined;
     let ratio: number | null | undefined;
     const {bytes} = prepared;
     this.active++;
     this.bytes += bytes;
     try {
-      if (prepared.check) {
+      if (prepared.check && !attempt) {
         const original = await this.decision({token:prepared.token,proposed:prepared.proposed,sampling:prepared.sampling});
         ratio = original?.ratio;
         if (original && (original.cutoff !== Number.MAX_SAFE_INTEGER || original.denied) &&
@@ -272,14 +307,17 @@ export class TraceGateway {
           prepared = this.validate(input,original);
         }
       }
-      const {rows,result,token} = prepared.admit(ratio);
+      const {rows,result,token,selection:selected} = prepared.admit(ratio);
       reserved = rows.length;
       if (rows.length) {
         await this.operations?.apply(rows);
+        selection = selected;
         await this.write(rows,token);
       }
+      this.remember(own,undefined);
       return result;
     } catch(error) {
+      if (selection) this.remember(own,error instanceof ClickHouseError && error.invalid ? undefined : selection);
       if (reserved) this.quota.release(input.credential.spec.scopes[0].app,input.now,reserved);
       if (error instanceof MonitorError) throw error;
       if (error instanceof ClickHouseError && error.invalid) throw new MonitorError(400,"invalid_row");

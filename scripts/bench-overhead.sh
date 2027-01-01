@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # T6v2 overhead benchmark (bench/overhead/README.md).
-#   scripts/bench-overhead.sh [run.mjs options]
+#   npm run bench:overhead [-- run.mjs options]
+# The npm script gives the collector a disposable ClickHouse (needs Docker).
 # Builds the collector and the SDK package, then runs the duet with the two
 # service arms pinned to one CPU each (the first two CPUs this process may
 # use) and the load generator and collector pinned to the remaining allowed
@@ -41,6 +42,8 @@ if (( ${#allowed[@]} >= 4 )); then
   export BENCH_SERVICE_CORES="${allowed[0]},${allowed[1]}"
   export BENCH_LOAD_CORES
   BENCH_LOAD_CORES=$(IFS=,; echo "${allowed[*]:2}")
+  # The collector's ClickHouse is a container, which does not inherit taskset.
+  docker update --cpuset-cpus "$BENCH_LOAD_CORES" "${PULSERILL_TEST_DB_CONTAINER:?run this through scripts/with-test-clickhouse.sh}" >/dev/null || exit 2
   exec "${deadline[@]}" taskset -c "$BENCH_LOAD_CORES" node bench/overhead/run.mjs "$@"
 fi
 echo "warning: taskset or 4 allowed CPUs unavailable; running unpinned (never counted)" >&2

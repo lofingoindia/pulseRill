@@ -107,8 +107,8 @@ use) and the outbound call with `span()`, with runtime metrics on. That is
 **26.3 instrumented operations per request** on average (1 request wrapper +
 the route's queries + 1 span on the outbound route, weighted by the mix;
 `operationsPerRequest()` computes it from `preregistration.json`). The arms
-are pinned to one CPU each; the load generator and the collector are pinned to
-the other CPUs. Nothing reserves those two CPUs, so the kernel and other
+are pinned to one CPU each; the load generator, the collector and its ClickHouse
+are pinned to the other CPUs. Nothing reserves those two CPUs, so the kernel and other
 tenants can still run there. Running both at once means such host noise
 (other tenants, frequency changes) hits both arms alike, which is the point of
 the method (Bulej et al., *Duet Benchmarking*, ICPE 2020).
@@ -472,8 +472,8 @@ Linux, Node 24, `taskset` and at least 4 CPUs in the process's affinity
 list for a counted environment (`scripts/bench-overhead.sh` gives the first
 two allowed CPUs to the arms and the rest to the load generator, the collector
 and the two database processes of the real-I/O cases). Elsewhere it runs
-unpinned, and that run is not counted. Nothing else is needed: no Docker, no
-external database.
+unpinned, and that run is not counted. Docker is needed for the collector's
+ClickHouse, which `npm run bench:overhead` starts and removes.
 
 ## Diagnostics
 

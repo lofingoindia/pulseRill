@@ -172,6 +172,13 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
     ),
     maxBatchMetrics: integer("HM_MAX_BATCH_METRICS", 200, 1, 1000),
     requestsPerMinute: integer("HM_REQUESTS_PER_MINUTE", 120, 10, 1000),
+    // Trace exports of one credential to this process, whatever their size.
+    traceRequestsPerMinute: integer(
+      "HM_TRACE_REQUESTS_PER_MINUTE",
+      6000,
+      60,
+      600000,
+    ),
     maxIngestBatchesPerMinute,
     maxIngestPointsPerMinute: integer(
       "HM_MAX_INGEST_POINTS_PER_MINUTE",

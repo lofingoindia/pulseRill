@@ -356,6 +356,7 @@ export async function createMonitor(
   // principal). Failed authentication is counted per client address group so
   // token guessing is slowed without ever limiting valid credentials by IP.
   const credentialRates = new MinuteLimiter(100000, options.rateLimitNow),
+    traceRates = new MinuteLimiter(100000, options.rateLimitNow),
     failedAuthRates = new MinuteLimiter(10000, options.rateLimitNow);
   const routes: {
     method: string;
@@ -453,6 +454,8 @@ export async function createMonitor(
     }
     if (request.method === "POST" && credential.spec.role === "ingest" &&
         (path === "/v1/traces" || path === "/v1/ingest/traces")) {
+      if (traceRates.hit(credential.id) > config.traceRequestsPerMinute)
+        throw new MonitorError(429, "rate_limit");
       credentials.set(request, credential);
       return;
     }
@@ -493,7 +496,7 @@ export async function createMonitor(
     });
   });
   app.addHook("onSend", async (request, reply, payload) => {
-    if (request.url.startsWith("/v1/ingest/") && [200, 413, 429].includes(reply.statusCode)) {
+    if (request.routeOptions.url?.startsWith("/v1/ingest/") && [200, 413, 429].includes(reply.statusCode)) {
       reply.header("X-Monitor-Trace-Limit", String(config.maxSpansPerSecond * 60));
       reply.header("X-Monitor-Span-Limit", String(config.maxSpans));
       // An SDK sends a metric newer than 1.0 only to a collector that says so.

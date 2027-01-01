@@ -8,6 +8,7 @@ import { ExpectedError } from "./expected-error.js";
 import { gatewayAuthorization, type GatewayCounters } from "./gateway-control.js";
 import { frontLogger, listenQuietly } from "./log.js";
 import { decodedBody, registerOtlp } from "./otlp.js";
+import { otlpRetryAfter } from "./otlp-wire.js";
 import { code, credentialSchema, MonitorError, registrationSchema, tracesPacketSchema } from "./protocol.js";
 import { clientKey, MinuteLimiter } from "./rate-limit.js";
 import type { Credential } from "./store.js";
@@ -165,7 +166,7 @@ export async function createGatewayServer(
   });
   app.server.maxConnections = config.maxConnections;
   const keys = new GatewayKeys();
-  const failedAuth = new MinuteLimiter(10000);
+  const failedAuth = new MinuteLimiter(10000), traceRates = new MinuteLimiter(100000);
   let lastWarning = 0;
   let current: GatewaySettings | undefined;
   const byId = new Map<string, GatewaySettings["keys"][number]>();
@@ -232,7 +233,8 @@ export async function createGatewayServer(
     if (path === "/healthz" || path === "/readyz") return;
     if (path !== "/v1/traces" && path !== "/v1/ingest/traces")
       return reply.code(404).send({ error: "not_found" });
-    authorize(request);
+    if (traceRates.hit(authorize(request).id) > config.traceRequestsPerMinute)
+      throw new MonitorError(429, "rate_limit", undefined, otlpRetryAfter("rate_limit"));
   });
   app.setErrorHandler((error, _request, reply) => {
     const safe = error instanceof MonitorError ? error : undefined;

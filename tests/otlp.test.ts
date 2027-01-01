@@ -570,6 +570,20 @@ test("trace exports have a span budget independent of the credential request rat
   }
 });
 
+test("trace exports of one credential have a request ceiling of their own, before the body is read", async () => {
+  const c = await collector({ HM_TRACE_REQUESTS_PER_MINUTE: "60" });
+  try {
+    for (let i = 0; i < 60; i++) assert.equal((await c.post("{}", "json")).statusCode, 200);
+    const refused = await c.post("not json", "json");
+    assert.equal(refused.statusCode, 429);
+    const wait = Number(refused.headers["retry-after"]);
+    assert.ok(wait >= 1 && wait <= 60, String(wait));
+    assert.equal(typeof refused.json().message, "string");
+  } finally {
+    await c.close();
+  }
+});
+
 /** `count` spans in traces of 100, as a batching exporter sends them. */
 const traced = (count: number, now: number) => {
   let trace = "";

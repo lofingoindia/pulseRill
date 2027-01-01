@@ -74,6 +74,16 @@ const hopHeaders = new Set([
 const isExport = (request: FastifyRequest) =>
   isOtlpExport(request.method, request.routeOptions.url ?? request.url);
 
+/** The path as the storage owner's router reads it: decoded, without the query. */
+function routedPath(request: FastifyRequest) {
+  const path = request.url.split(/[?#]/, 1)[0];
+  try {
+    return decodeURI(path);
+  } catch {
+    return path;
+  }
+}
+
 type StartupPhase = "initializing" | "migrating" | "checking";
 type StartupLog = (fields: object, message: string) => void;
 /** Fixed budget for ordinary storage initialisation, and the heartbeat period
@@ -402,7 +412,7 @@ export async function createStorageRuntime(
     reply.header("Cache-Control", "no-store");
     // Ingest is always safe to send again; so is a refused trace search.
     if (statusCode === 503 && !reply.hasHeader("Retry-After") &&
-        (isExport(request) || request.url.startsWith("/v1/ingest/") || code === "trace_busy"))
+        (isExport(request) || routedPath(request).startsWith("/v1/ingest/") || code === "trace_busy"))
       reply.header("Retry-After","1");
     if (!isExport(request))
       return reply.code(statusCode).send({ error: code });
@@ -810,7 +820,7 @@ export async function createStorageRuntime(
     // Keep history fan-out (five parallel charts in Performance) independent
     // of trace detail, password checks and ordinary storage transactions.
     const resource = request.method === "GET" || request.method === "HEAD"
-      ? /^\/(?:v1|console\/api)\/(traces|service-map|metrics|events)(?:[/?]|$)/.exec(request.url)?.[1]
+      ? /^\/(?:v1|console\/api)\/(traces|service-map|metrics|events)(?:\/|$)/.exec(routedPath(request))?.[1]
       : undefined;
     const readPool = !resource ? undefined :
       resource === "traces" || resource === "service-map" ? "traces" : "history";
@@ -845,7 +855,7 @@ export async function createStorageRuntime(
     }
     // OTLP exports are ingest: they share the ingest class with native
     // packets instead of competing with management writes.
-    const ingest = request.url.startsWith("/v1/ingest/") || traceWrite;
+    const ingest = routedPath(request).startsWith("/v1/ingest/") || traceWrite;
     item.timer = setTimeout(() => {
       if (item.state !== "queued") return;
       rejected++;

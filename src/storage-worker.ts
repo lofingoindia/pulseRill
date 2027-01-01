@@ -53,7 +53,7 @@ const monitor = await createMonitor({
       if (
         reply.statusCode >= 400 &&
         /^\/v1\/ingest\/(heartbeat|metrics|traces|events|queues)$/.test(
-          request.url,
+          request.routeOptions.url ?? "",
         )
       ) {
         let code = "unknown";
@@ -64,7 +64,7 @@ const monitor = await createMonitor({
         } catch {
           /* Retain only bounded public error codes. */
         }
-        const key = `${request.url}/${reply.statusCode}/${code}`;
+        const key = `${request.routeOptions.url}/${reply.statusCode}/${code}`;
         if (rejections.has(key) || rejections.size < 64)
           rejections.set(key, (rejections.get(key) ?? 0) + 1);
         else rejectionOverflow++;

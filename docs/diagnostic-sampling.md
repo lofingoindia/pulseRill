@@ -120,7 +120,7 @@ SQLite migration 6 adds small per-service diagnostic policies and per-instance l
 
 Lowering environment sampling/duration ceilings at collector restart clamps existing effective policy. Original requested values stay auditable. Raising a duration ceiling never exceeds the original requested expiry. A source's same-revision monotonic deadline cannot be extended by a later response.
 
-The shared app span budget and finite SDK buffers limit exports. Span count, cycle and depth checks bound the detail response. The payload estimate uses the span allowance in each remaining ten-second interval and the decoded OTLP body limit as a conservative per-span bound. The estimate excludes indexes and disk overhead. It cannot predict actual additional traces or reserve capacity.
+The shared app span budget and finite SDK buffers limit exports. Span count, cycle and depth checks bound the detail response. The payload estimate uses the span allowance of the remaining time, all of `HM_SPAN_BURST_SECONDS`, and the decoded OTLP body limit as a conservative per-span bound. The estimate excludes indexes and disk overhead. It cannot predict actual additional traces or reserve capacity.
 
 Nine diagnostic checks cover CAS/audit/nonce, finite expiry, lower environment limits on restart, source-report rollback/freshness, immutable opt-in ceilings, offline expiry/clock changes, delayed/stale acknowledgments, real HTTP authority and real SSE expiry/revocation. One uses the actual collector maintenance timer to signal an expired persisted investigation without any source heartbeat or query polling. Run `npm run build` followed by `node --test --test-concurrency=1 dist/tests/diagnostics.test.js` from the repository root with Node 24.
 

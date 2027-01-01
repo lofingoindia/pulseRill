@@ -264,7 +264,7 @@ export class Store {
    * only the recent rows must stay here (see history.ts).
    */
   historyCopied = false;
-  readonly demand = new TraceDemand();
+  readonly demand: TraceDemand;
   diskStatus: "normal" | "low_disk" | "disk_full" = "normal";
   clickhouseUnavailable = false;
   /** When traces were last missing: ClickHouse was down or refused writes. */
@@ -332,6 +332,7 @@ export class Store {
     readonly config: Configuration,
     startupWork?: (work: StartupWork) => void,
   ) {
+    this.demand = new TraceDemand(config.maxSpansPerSecond, config.spanBurstSeconds/10);
     if (process.env.NODE_TEST_CONTEXT) this.memoryTraces = new MemoryTraces(config,this);
     this.lock = ownDataDirectory(config.dataDir);
     this.filename = join(config.dataDir, "monitor.sqlite");

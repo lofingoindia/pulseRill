@@ -11,7 +11,7 @@ import type { GatewayKey } from "./trace-policy.js";
 function samplingSchedule(store: Store, at: number) {
   const bucket = Math.floor(at / 10000);
   const from = bucket - Math.ceil(store.config.otlpMaxSpanAgeSeconds / 10) - 60;
-  const ratios = store.demand.ratios(store.config.maxSpansPerSecond, at);
+  const ratios = store.demand.ratios(at);
   if (Object.keys(ratios).length)
     store.run("INSERT OR IGNORE INTO gateway_sampling(bucket,ratios) VALUES(?,?)",
       bucket + 2, JSON.stringify(ratios));

@@ -165,9 +165,9 @@ export function diagnosticView(store: Store, source: Source, now = Date.now()) {
       : Math.max(0, Math.ceil((control.expiresAt - now) / 1000));
   const storage = store.storage();
   // Legacy fields are ceilings derived from the span budget. A trace has
-  // at least one span. Each partial ten-second window may use a full share.
+  // at least one span, and what was left unused before the window can be used in it.
   const ceiling = 60 * store.config.maxSpansPerSecond;
-  const remaining = Math.ceil(remainingSeconds / 10)*10*store.config.maxSpansPerSecond;
+  const remaining = remainingSeconds && (remainingSeconds+store.config.spanBurstSeconds)*store.config.maxSpansPerSecond;
   const payloadBytesUpperEstimate = Math.min(Number.MAX_SAFE_INTEGER,remaining*store.config.otlpDecodedBytes);
   const rejects = store.all<{ reason: string; spans: number }>(
     "SELECT reason,SUM(spans) AS spans FROM span_rejects WHERE app=? AND environment=? AND service=? AND bucket>=? GROUP BY reason ORDER BY reason",

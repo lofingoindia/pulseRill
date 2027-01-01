@@ -1305,7 +1305,7 @@ test("invalid spans cost no quota and v1 and v2 environments share the same app 
   }
 });
 
-test("diagnostics bound the payload estimate by remaining ten-second span windows", () => {
+test("diagnostics bound the payload estimate by the remaining time and the span burst", () => {
   const f = fixture(
     env({
       HM_STORAGE_SOFT_MB: "8192",
@@ -1339,15 +1339,15 @@ test("diagnostics bound the payload estimate by remaining ten-second span window
     const limit = f.config.maxSpansPerSecond;
     assert.equal(view.bounds.maxSpansPerSecond, limit);
     assert.equal(view.bounds.maxTracesPerMinute, limit * 60);
-    assert.equal(view.budget.remainingTraceCeiling, limit * 600);
-    assert.equal(view.budget.payloadBytesUpperEstimate, limit * 600 * f.config.otlpDecodedBytes);
+    assert.equal(view.budget.remainingTraceCeiling, limit * 610);
+    assert.equal(view.budget.payloadBytesUpperEstimate, limit * 610 * f.config.otlpDecodedBytes);
     assert.equal(
       diagnosticView(
         f.store,
         source,
         view.desired.effectiveExpiresAt! - 1000,
       ).budget.payloadBytesUpperEstimate,
-      limit * 10 * f.config.otlpDecodedBytes,
+      limit * 11 * f.config.otlpDecodedBytes,
     );
     assert.deepEqual(view.spanRejects, {
       windowHours: 24,

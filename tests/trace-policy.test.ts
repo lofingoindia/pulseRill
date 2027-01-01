@@ -44,12 +44,36 @@ test("gateways sample the same trace ids regardless of arrival order", () => {
 });
 
 test("all gateway counters feed one bounded sampling ratio",()=>{
-  const demand = new TraceDemand();
+  const demand = new TraceDemand(100);
   demand.observe([{app:"a",stored:400,rejectedSpans:600}],10100);
   demand.observe([{app:"a",stored:500,rejectedSpans:500}],10300);
   demand.observe([{app:"a",stored:0,rejectedSpans:500,duplicate:true}],10400);
-  assert.equal(demand.ratios(100,20000).a,0.5);
-  assert.equal(demand.ratios(100,30000).a,undefined);
+  assert.equal(demand.ratios(20000).a,0.5);
+  assert.equal(demand.ratios(30000).a,undefined);
+});
+
+test("an app may store later what it left unused during an outage, and is sampled once that is gone", () => {
+  const quota = new TraceQuota(360), demand = new TraceDemand(100,360);
+  const one = new Map([["a".repeat(32),1000]]);
+  // Twice the rate. Nothing is dropped while an hour's allowance lasts.
+  let at = 0, stored = 0;
+  const take = () => quota.admit("app",at,1000,one,1).size;
+  for (; take() && take(); at += 10000) {
+    stored += 2000;
+    demand.observe([{app:"app",stored:2000,rejectedSpans:0}],at);
+    if (stored === 300000) assert.deepEqual({...demand.ratios(at)},{});
+  }
+  assert.ok(stored > 715000 && stored < 725000,String(stored));
+  // The fraction was published before that, and the average holds from here on.
+  assert.equal(demand.ratios(at).app,.5);
+  // Ten silent minutes give ten minutes of spans back, and a failed write its own.
+  at += 600000;
+  assert.ok(Math.abs(quota.left("app",at,1000)-60000) < 1000);
+  const left = quota.left("app",at,1000);
+  assert.ok(quota.reserve("app",at,1000,5000));
+  quota.release("app",5000);
+  assert.equal(quota.left("app",at,1000),left);
+  assert.equal(quota.left("app",at+10*3600000,1000),360000);
 });
 
 test("local saturation requests a retry without changing shared sampling",()=>{

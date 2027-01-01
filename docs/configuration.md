@@ -38,7 +38,8 @@ Collector configuration is read at startup from environment; npm dev/start/opera
 | HM_CLICKHOUSE_DEDUP_WINDOW / HM_CLICKHOUSE_QUORUM | 100000 / 1 | Same count window on all trace tables. Quorum cannot exceed replica count |
 | HM_CLICKHOUSE_URL | required | [ClickHouse endpoint and credentials](clickhouse.md) |
 | HM_MAX_SPANS / HM_MAX_TRACE_DEPTH | 2000 / 128 | Trace detail row and depth bounds, applied on read |
-| HM_MAX_SPANS_PER_SECOND | 2000 | 100–10000000 per app across gateways, ten-second burst window |
+| HM_MAX_SPANS_PER_SECOND | 2000 | 100–10000000 per app across gateways, as an average over HM_SPAN_BURST_SECONDS. Past it traces are sampled and the dropped spans reported |
+| HM_SPAN_BURST_SECONDS | 3600 | 10–86400; what an app left unused of its spans in this time can be stored at any speed, so a sender can deliver its queue after an outage |
 | HM_TRACE_CLOCK_SKEW_MS                        | 60000              | 5000–300000; trace protocol v2 only: a span ending further ahead is dropped (`clock_skew`). v1 keeps 5 s |
 | HM_OTLP_MAX_SPAN_AGE_SECONDS                  | 3600               | 300–86400; an [OTLP](otlp.md) span that ended longer ago is dropped (`too_old`); v2 packets keep 5 minutes |
 | HM_MIN_RETENTION_DAYS / HM_MAX_RETENTION_DAYS | 1 / 365            | 1–3650; min <= max                                                    |

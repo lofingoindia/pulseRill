@@ -19,6 +19,7 @@ export function fixture(env: NodeJS.ProcessEnv = { NODE_ENV: "test" }) {
     const config = configuration({
       HM_DATA_DIR: directory,
       HM_DISK_HEADROOM_MB: "0",
+      HM_SPAN_BURST_SECONDS: "10",
       HM_ACTOR_KEY: "a".repeat(64),
       ...env,
     });

@@ -206,6 +206,7 @@ export function configuration(env: NodeJS.ProcessEnv = process.env) {
     maxSpans: integer("HM_MAX_SPANS", 2000, 1, 10000),
     maxTraceDepth: integer("HM_MAX_TRACE_DEPTH", 128, 1, 256),
     maxSpansPerSecond: integer("HM_MAX_SPANS_PER_SECOND", 2000, 100, 10000000),
+    spanBurstSeconds: integer("HM_SPAN_BURST_SECONDS", 3600, 10, 86400),
     gatewayCount: integer("HM_GATEWAY_COUNT", 1, 1, 1024),
     gatewayTtlMs: integer("HM_GATEWAY_SETTINGS_TTL_S", 900, 5, 3600) * 1000,
     // How far in the future a protocol v2 span may end (sender clock ahead).

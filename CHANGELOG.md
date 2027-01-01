@@ -39,6 +39,7 @@ Contains SDK version 1.1.1.
 
 ### Changed
 
+- `HM_MAX_SPANS_PER_SECOND` is an average over `HM_SPAN_BURST_SECONDS` (3,600) instead of a limit for each ten seconds. A Collector or an SDK that delivers its queue after an outage no longer loses spans to `span_quota`.
 - Metrics and events are kept for the configured days whatever their size. An app's storage share no longer shortens its history, and `409 metric_retention_capacity` is gone.
 - `./pulserill.sh` prints the last log lines when PulseRill does not become healthy, and the log says why ClickHouse is unavailable.
 - Large request bodies share 16 MiB while they arrive, not counting the first 64 KiB of each. Past it the oldest unfinished body is refused with `503 storage_capacity` and `Retry-After: 1`, and can be sent again unchanged. Before, uploads that never finished could hold several hundred MiB. See [error codes](docs/error-codes.md).

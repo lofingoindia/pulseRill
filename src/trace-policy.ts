@@ -52,21 +52,34 @@ export function samplingRatio(schedule: Record<string, Record<string, number>>, 
   return ratios && Object.hasOwn(ratios,app) ? ratios[app] : 1;
 }
 
+/**
+ * What an app may store: `limit` spans every ten seconds, and what it left
+ * unused of the last `windows` of them. So senders that had to wait for an
+ * outage can deliver their queues, while the average still holds.
+ */
 export class TraceQuota {
-  private windows = new Map<string, { at:number; count:number }>();
-  release(app:string, now:number, count:number) {
-    const window = this.windows.get(app);
-    if (window?.at === Math.floor(now/10000)) window.count = Math.max(0,window.count-count);
+  private readonly windows: number;
+  private apps = new Map<string, { at:number; left:number }>();
+  constructor(windows = 1) { this.windows = windows; }
+  left(app:string, now:number, limit:number) {
+    const last = this.apps.get(app), most = limit*this.windows;
+    return last ? Math.min(most, last.left + Math.max(0,now-last.at)/10000*limit) : most;
+  }
+  spend(app:string, now:number, limit:number, size:number) {
+    const left = this.left(app,now,limit)-size;
+    this.apps.set(app,{at:Math.max(now,this.apps.get(app)?.at ?? 0),left});
+  }
+  release(app:string, size:number) {
+    const last = this.apps.get(app);
+    if (last) last.left += size;
   }
   // Only the shared fraction decides whether a trace is sampled. A saturated
   // peer must ask for a retry instead of changing another peer's decision.
   reserve(app:string,now:number,limit:number,size:number) {
-    const at = Math.floor(now/10000);
-    const current = this.windows.get(app);
-    const count = current?.at === at ? current.count : 0;
-    // One export larger than this gateway's share still fits an empty window.
-    if (count && count+size > limit) return false;
-    this.windows.set(app,{at,count:count+size});
+    const left = this.left(app,now,limit);
+    // One export larger than this gateway's share still fits a full allowance.
+    if (size > left && left < limit*this.windows) return false;
+    this.spend(app,now,limit,size);
     return true;
   }
   admit(app: string, now: number, limit: number, traces: Map<string, number>, ratio: number) {
@@ -92,6 +105,12 @@ export class TraceQuota {
 // fraction for their next window, with a local burst ceiling on each gateway.
 export class TraceDemand {
   private windows = new Map<string, {bucket:number; total:number}>();
+  private readonly limit: number;
+  private readonly quota: TraceQuota;
+  constructor(perSecond:number, windows = 1) {
+    this.limit = perSecond*10;
+    this.quota = new TraceQuota(windows);
+  }
   observe(results:{app:string;stored:number;rejectedSpans:number;duplicate?:boolean}[],now:number) {
     const bucket = Math.floor(now/10000);
     for (const result of results) {
@@ -99,13 +118,16 @@ export class TraceDemand {
       const last = this.windows.get(result.app);
       const total = last?.bucket === bucket ? last.total : 0;
       this.windows.set(result.app,{bucket,total:total+result.stored+result.rejectedSpans});
+      this.quota.spend(result.app,now,this.limit,result.stored);
     }
   }
-  ratios(limit:number,now:number):Record<string,number> {
+  ratios(now:number):Record<string,number> {
     const ratios:Record<string,number> = Object.create(null);
     for (const [app,w] of this.windows) {
       if (w.bucket < Math.floor(now/10000)-1) this.windows.delete(app);
-      else if (w.total > limit*10) ratios[app] = limit*10/w.total;
+      // A fraction takes two windows to apply, so publish it in time.
+      else if (w.total > this.limit && this.quota.left(app,now,this.limit) < this.limit*3)
+        ratios[app] = this.limit/w.total;
     }
     return ratios;
   }

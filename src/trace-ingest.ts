@@ -59,7 +59,7 @@ export class TraceGateway {
   private attempts = new Map<string, Attempt>();
   private attemptTraces = 0;
   private settings!: GatewaySettings;
-  private quota = new TraceQuota();
+  private quota: TraceQuota;
   private config: Configuration;
   private write: TraceWriter;
   private active = 0;
@@ -76,6 +76,7 @@ export class TraceGateway {
     this.version = version;
     this.config = config;
     this.write = write;
+    this.quota = new TraceQuota(config.spanBurstSeconds/10);
   }
   refresh(settings: GatewaySettings) {
     this.settings = settings;
@@ -318,7 +319,7 @@ export class TraceGateway {
       return result;
     } catch(error) {
       if (selection) this.remember(own,error instanceof ClickHouseError && error.invalid ? undefined : selection);
-      if (reserved) this.quota.release(input.credential.spec.scopes[0].app,input.now,reserved);
+      if (reserved) this.quota.release(input.credential.spec.scopes[0].app,reserved);
       if (error instanceof MonitorError) throw error;
       if (error instanceof ClickHouseError && error.invalid) throw new MonitorError(400,"invalid_row");
       throw unavailable();

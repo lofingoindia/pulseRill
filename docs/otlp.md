@@ -163,7 +163,7 @@ A packet that cannot fit even an empty gateway allocation can receive 413. Spans
 | `missing_service_name`                                                     | no `service.name` and a services credential                                                                    |
 | `invalid_resource`, `invalid_scope`, `invalid_span`                        | that part is malformed or outside the protocol v2 limits; the rest is stored                                   |
 | `scope_denied`, `source_denied`, `unknown_source`, `source_disabled`       | the resource's source is refused (see Identity and Credentials)                                                |
-| `span_quota` | Trace hash exceeds the current keep ratio |
+| `span_quota` | The app sent more than `HM_MAX_SPANS_PER_SECOND` on average over `HM_SPAN_BURST_SECONDS` (an hour), so traces are sampled |
 | `clock_skew`, `too_old`                                                    | ends more than `HM_TRACE_CLOCK_SKEW_MS` ahead, or more than `HM_OTLP_MAX_SPAN_AGE_SECONDS` (1 hour) ago        |
 
 Retry with the identical payload. The [deduplication window](clickhouse.md) is bounded.
@@ -202,7 +202,7 @@ service:
       exporters: [otlp_http/pulserill]
 ```
 
-Mount persistent writable storage at /var/lib/otelcol/queue. Choose a batch smaller than the decoded byte and gateway burst limits. Use a services credential. Monitor queue capacity. A retry after the dedup window may inflate counts.
+Mount persistent writable storage at /var/lib/otelcol/queue. Choose a batch smaller than the decoded byte and gateway burst limits. Use a services credential. Monitor queue capacity. After an outage the Collector sends its queue as fast as it can: PulseRill stores all of it as long as the app stays below `HM_MAX_SPANS_PER_SECOND` on average over an hour. Spans older than `HM_OTLP_MAX_SPAN_AGE_SECONDS`, one hour, are refused. A retry after the dedup window may inflate counts.
 
 ## Next.js
 

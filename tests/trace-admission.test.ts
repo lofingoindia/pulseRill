@@ -7,6 +7,7 @@ import { fixture, metricBatch } from "./fixture.js";
 import { revertSchema17, revertSchema18, revertSchema19 } from "./schema-history.js";
 import { Store } from "../src/store.js";
 import { storageCapacity } from "../src/storage-capacity.js";
+import { gatewaySettings } from "../src/trace-settings.js";
 import {
   tracesPacketSchema,
   type SpanV2,
@@ -89,6 +90,17 @@ test("the span quota admits whole traces, records drops by hour and recovers in 
     assert.deepEqual(dropped.reasons,{span_quota:{spans:4,traces:2}});
     assert.deepEqual(dropped.hourly,[{hour:Math.floor(now/hourMs)*hourMs,spans:4,traces:2}]);
     assert.deepEqual(send(trace(5,1,now+10000),now+10000),{});
+  } finally {f.destroy();}
+});
+
+test("a queue sent after an outage is stored whole without sampling new spans",()=>{
+  const f = fixture(env({HM_MAX_SPANS_PER_SECOND:"100",HM_SPAN_BURST_SECONDS:"3600"}));
+  try {
+    const now = startOfMinute();
+    const {send} = sender(f);
+    for (let i = 0; i < 10; i++) assert.deepEqual(send(trace(i,999,now),now),{});
+    assert.equal(f.store.memoryTraces!.rows.length,10000);
+    assert.deepEqual(gatewaySettings(f.store,now+5000).ratios,{});
   } finally {f.destroy();}
 });
 

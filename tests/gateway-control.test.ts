@@ -335,8 +335,9 @@ test("a retry after an unknown outcome inserts the same spans whatever changed m
   const result = await send(now+30000);
   assert.equal(writes.length,3);
   assert.ok(writes[0].rows.length > 300 && writes[0].rows.length < 700);
-  assert.deepEqual(writes[1],writes[0]);
-  assert.deepEqual(writes[2],writes[0]);
+  // Strings: a diff of hundreds of spans takes gigabytes.
+  const [kept,...retried] = writes.map(write=>JSON.stringify(write));
+  assert.ok(retried.every(write=>write === kept),"a retry selected other spans");
   assert.equal(result.stored,writes[0].rows.length);
   assert.equal(f.store.memoryTraces.rows.length,writes[0].rows.length);
   // Ten minutes later the decision is gone, as the receipt is.

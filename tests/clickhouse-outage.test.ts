@@ -6,11 +6,11 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { clickHouse, ClickHouseError, type ClickHouse } from "../src/clickhouse.js";
 import { migrateReplicas } from "../src/clickhouse-schema.js";
-import { enqueueHistory, historyRuntime } from "../src/history.js";
+import { copyHistory, enqueueHistory, historyRuntime } from "../src/history.js";
 import { onReplica } from "../src/trace-cluster.js";
 import { selectionToken } from "../src/trace-policy.js";
 import { Store } from "../src/store.js";
-import { fixture } from "./fixture.js";
+import { fixture, metricBatch } from "./fixture.js";
 
 const base = clickHouse("write", { HM_CLICKHOUSE_URL: "http://localhost" });
 
@@ -84,6 +84,106 @@ test("metrics and events stay accepted while ClickHouse is down and are delivere
     for (let i = 0; i < 40 && f.store.one("SELECT 1 FROM history_pending"); i++)
       await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(f.store.one("SELECT 1 FROM history_pending"), undefined);
+  } finally {
+    await history?.close();
+    if (previous === undefined) delete process.env.HM_CLICKHOUSE_URL;
+    else process.env.HM_CLICKHOUSE_URL = previous;
+    f.destroy();
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test("SQLite drops metrics and events only once ClickHouse is known to hold them", async () => {
+  // A share of 117,440 bytes, which these rows exceed.
+  const f = fixture({ HM_STORAGE_SOFT_MB: "16", HM_STORAGE_HARD_MB: "32", HM_MAX_APPS: "100" });
+  try {
+    Object.assign(f.store, { memoryTraces: undefined });
+    const now = Date.now(), hour = 3600000;
+    for (let i = 0; i < 400; i++) {
+      const at = now - (400 - i) * 240000;
+      f.store.ingestMetrics(metricBatch(at), f.credential, at);
+    }
+    f.store.run(`INSERT INTO events(app,environment,service,code,severity,measured,received)
+      VALUES('restaurant','test','api','started','info',?,?)`, now - hour, now - hour);
+    const count = (sql: string) => f.store.one<{ n: number }>("SELECT count(*) AS n FROM " + sql)!.n;
+    const rows = count("rollups");
+    const cleanup = (at: number) => { for (let i = 0; i < 100 && f.store.cleanup(at + i * 100).pending; i++); };
+    cleanup(now);
+    assert.deepEqual([count("rollups"), count("events")], [rows, 1]);
+
+    // A copy that ClickHouse acknowledges but does not hold is not a copy.
+    const sent: number[] = [];
+    await assert.rejects(copyHistory(f.store, "rollups", async (_, page) => { sent.push(page.length); },
+      { async query() { return []; } }), { invalid: true });
+    assert.deepEqual(sent, [rows, rows, rows]);
+    assert.equal(f.store.one<{ value: number }>("SELECT value FROM metadata WHERE key='history_rollups_cursor'")!.value, 0);
+
+    f.store.historyCopied = true;
+    cleanup(now + 20000);
+    assert.equal(count("events"), 0);
+    assert.ok(count("rollups") > 0 && count("rollups") < rows);
+    // Rows that packets can still add to stay, whatever the share.
+    assert.equal(count(`rollups WHERE resolution=60000 AND bucket<${now - 2 * hour}`), 0);
+    assert.ok(count(`rollups WHERE bucket>=${now - 600000}`) > 0);
+  } finally { f.destroy(); }
+});
+
+test("rows that still take packets are not evicted, however full the share", () => {
+  const f = fixture({ HM_STORAGE_SOFT_MB: "16", HM_STORAGE_HARD_MB: "32", HM_MAX_APPS: "100", HM_MAX_INSTANCES: "100" });
+  try {
+    Object.assign(f.store, { memoryTraces: undefined, historyCopied: true });
+    const now = Math.floor(Date.now() / 3600000) * 3600000 + 1800000;
+    for (let i = 0; i < 100; i++)
+      f.store.ingestMetrics({ ...metricBatch(now), instance: "node-" + i, metrics: ["/orders/:id", "/health"].map((route) =>
+        ({ name: "http.requests", value: 10, labels: { route } })) }, f.credential, now);
+    const rows = () => f.store.one<{ n: number; bytes: number }>("SELECT count(*) AS n,sum(estimated_bytes) AS bytes FROM rollups")!;
+    assert.ok(rows().bytes > 117440);
+    const before = rows().n;
+    f.store.cleanup(now + 300000);
+    assert.equal(rows().n, before);
+    f.store.cleanup(now + 720000);
+    assert.ok(rows().n < before);
+  } finally { f.destroy(); }
+});
+
+test("waiting packets have a limit, past which senders keep theirs", () => {
+  const f = fixture();
+  try {
+    Object.assign(f.store, { memoryTraces: undefined });
+    const now = Date.now(), count = () => f.store.one("SELECT (SELECT count(*) FROM rollups) AS rows,(SELECT count(*) FROM history_pending) AS waiting");
+    f.store.ingestMetrics(metricBatch(now), f.credential, now);
+    const before = count();
+    f.store.run("UPDATE metadata SET value=? WHERE key='history_pending_bytes'", f.config.softBytes / 4);
+    assert.throws(() => f.store.ingestMetrics(metricBatch(now), f.credential, now), { statusCode: 503, message: "clickhouse_unavailable" });
+    assert.deepEqual(count(), before);
+  } finally { f.destroy(); }
+});
+
+test("a refused packet is kept for a week, then reported as lost", async () => {
+  const server = createServer((request, response) => {
+    request.resume().on("end", () => response.writeHead(400, { "X-ClickHouse-Exception-Code": "27" }).end());
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const previous = process.env.HM_CLICKHOUSE_URL;
+  process.env.HM_CLICKHOUSE_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const f = fixture();
+  let history: Awaited<ReturnType<typeof historyRuntime>> | undefined;
+  try {
+    const warnings: string[] = [];
+    Object.assign(f.store, { memoryTraces: undefined, warn: (_: object, code: string) => { warnings.push(code); } });
+    const day = 86400000, now = Date.now();
+    for (const [sequence, days] of [6, 8].entries())
+      enqueueHistory(f.store, "events", { version: 1, ...f.scope, service: "api", instance: "pod", boot: "boot", sequence, start: 0, end: 1 },
+        [{ ...f.scope, code: "started" } as never], now - days * day);
+    history = await historyRuntime(f.store);
+    for (const until = now + 8000; !warnings.includes("history_rows_lost") && Date.now() < until; )
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    const left = f.store.all<{ created: number; retry_at: number; payload: string }>("SELECT * FROM history_pending");
+    assert.deepEqual(left.map((row) => row.created), [now - 6 * day]);
+    assert.ok(left[0].retry_at > now + 500000);
+    assert.equal(f.store.one<{ value: number }>("SELECT value FROM metadata WHERE key='history_pending_bytes'")!.value,
+      Buffer.byteLength(left[0].payload) + 256);
   } finally {
     await history?.close();
     if (previous === undefined) delete process.env.HM_CLICKHOUSE_URL;

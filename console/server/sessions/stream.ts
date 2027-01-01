@@ -170,7 +170,16 @@ export function mountStream(
           const raw = /^data: (.+)$/m.exec(frame)?.[1];
           if (!event || !raw || !validate()) continue;
           const value = z
-            .object({ sequence: z.number().int().min(0), at: z.number().int() })
+            .object({
+              sequence: z.number().int().min(0),
+              at: z.number().int(),
+              clickhouse: z.enum([
+                "normal",
+                "low_disk",
+                "disk_full",
+                "unavailable",
+              ]),
+            })
             .strict()
             .parse(JSON.parse(raw));
           if (reply.raw.writableLength > 16384) {

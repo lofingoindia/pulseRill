@@ -4,7 +4,7 @@ Guides and reference for running PulseRill, a self-hosted observability server, 
 
 ## Set up a server
 
-- [ClickHouse storage](clickhouse.md), [scale-out](scale-out.md), [cold storage](cold-tier.md) [tail sampling](tail-sampling.md) and [qualification](clickhouse-qualification.md)
+- [ClickHouse storage](clickhouse.md), [scale-out](scale-out.md), [cold storage](cold-tier.md) and [tail sampling](tail-sampling.md)
 - [Quickstart](quickstart.md): from an empty Linux host to a first trace
 - [Self-hosting with Docker Compose](../deploy/README.md): requirements, sizing, backup, update, rollback and restore
 - [Deployment](deployment.md): running under systemd without Docker
@@ -51,5 +51,5 @@ Guides and reference for running PulseRill, a self-hosted observability server, 
 ## Project
 
 - [Architecture](architecture.md)
-- [Testing and performance](testing-and-performance.md)
+- [Testing and performance](testing-and-performance.md), [ClickHouse qualification](clickhouse-qualification.md) and [the qualification record](qualification-record.md): what ran, and with what result
 - [Contributing](../CONTRIBUTING.md), [making a release](releasing.md) and the [changelog](../CHANGELOG.md)

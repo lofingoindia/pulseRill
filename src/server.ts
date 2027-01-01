@@ -1462,7 +1462,7 @@ export async function createMonitor(
         client.close();
         continue;
       }
-      client.send(event, { sequence, at: Date.now() });
+      client.send(event, { sequence, at: Date.now(), clickhouse: store.clickhouseStatus });
     }
   }
   routes.push({
@@ -1534,7 +1534,7 @@ export async function createMonitor(
       rotation.unref();
       reply.raw.on("close", () => client.close());
       clients.add(client);
-      client.send("snapshot", { sequence: store.sequence(), at: Date.now() });
+      client.send("snapshot", { sequence: store.sequence(), at: Date.now(), clickhouse: store.clickhouseStatus });
     },
   );
   if (process.env.HM_GATEWAY_SECRET) await registerGatewayControl(app,store);

@@ -28,6 +28,7 @@ import {
   collectorOrigin,
 } from "./snippets";
 import { duration } from "../../lib/metrics";
+import { uncounted } from "../services/connection";
 import "../../styles/pages/integrations.css";
 import { queryWith } from "../../lib/navigation";
 import { reasonLabel } from "../../lib/labels";
@@ -58,7 +59,9 @@ export default function IntegrationsPage() {
     : live.freshness == null
       ? live.signals.fromTraces
         ? { tone: "healthy", label: "Receiving traces" }
-        : { tone: "pending", label: "Waiting for first data" }
+        : uncounted(live)
+          ? { tone: "unknown", label: "ClickHouse unavailable" }
+          : { tone: "pending", label: "Waiting for first data" }
       : live.freshness > live.freshnessMs
         ? { tone: "stale", label: `Last data ${duration(live.freshness)} ago` }
         : {

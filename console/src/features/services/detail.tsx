@@ -52,7 +52,7 @@ import {
 } from "../../lib/metrics";
 import CredentialPanel from "../credentials/panel";
 import ServiceSettings from "./settings";
-import { connectionState } from "./connection";
+import { connectionState, uncounted } from "./connection";
 import { queryWith } from "../../lib/navigation";
 import { nextTraceCursor, traceSelection } from "../../lib/traces";
 import { sdkSnippet, envSnippet, installation } from "../integrations/snippets";
@@ -294,7 +294,9 @@ export default function ServiceDetail() {
                         value.freshness == null
                           ? value.signals.fromTraces
                             ? "Traces, no heartbeat"
-                            : "Waiting for the first heartbeat"
+                            : uncounted(value)
+                              ? "ClickHouse unavailable"
+                              : "Waiting for the first heartbeat"
                           : `Expected every ${num(source?.expectedCadenceSeconds, "s")}`
                       }
                     />
@@ -317,7 +319,9 @@ export default function ServiceDetail() {
                       detail={
                         value.signals.requests
                           ? `${num(value.signals.errors)} of ${num(value.signals.requests)} ${value.signals.fromTraces ? "traced requests" : "requests"}`
-                          : "No requests reported"
+                          : uncounted(value)
+                            ? "ClickHouse unavailable"
+                            : "No requests reported"
                       }
                     />
                     <Stat
@@ -326,7 +330,9 @@ export default function ServiceDetail() {
                       detail={
                         value.signals.samples
                           ? `${num(value.signals.samples)} samples`
-                          : "No latency samples"
+                          : uncounted(value)
+                            ? "ClickHouse unavailable"
+                            : "No latency samples"
                       }
                     />
                   </div>
@@ -848,7 +854,10 @@ export default function ServiceDetail() {
                   </DataState>
                   {(params.has("cursor") || traces.value?.nextCursor) && (
                     <Pager
-                      cursor={nextTraceCursor(traces.value?.nextCursor, traces.url)}
+                      cursor={nextTraceCursor(
+                        traces.value?.nextCursor,
+                        traces.url,
+                      )}
                       onNext={(cursor) => update({ cursor })}
                       onReset={() => update({ cursor: "" })}
                     />

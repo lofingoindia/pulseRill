@@ -91,6 +91,24 @@ function DisconnectedNotice() {
   ) : null;
 }
 
+// Pages go on showing what they loaded before, and a service that sends only
+// traces has no state of its own then, so it is said once for all of them.
+function StorageNotice() {
+  const { clickhouse } = useLive();
+  return clickhouse === "unavailable" ? (
+    <Notice tone="error">
+      <strong>ClickHouse is not reachable.</strong> Charts, traces and the
+      health of services without a heartbeat are old or missing. New metrics and
+      events are kept until it is back.
+    </Notice>
+  ) : clickhouse === "disk_full" ? (
+    <Notice tone="error">
+      <strong>The ClickHouse disk is almost full.</strong> New traces are
+      refused until more than 15% of it is free.
+    </Notice>
+  ) : null;
+}
+
 /**
  * A dialog that is opened again while its last copy is still playing its
  * exit must not be closed by that exit. Each opening gets its own key (a new
@@ -598,6 +616,7 @@ export default function Shell() {
           {!location.pathname.startsWith("/applications") && (
             <ErrorText error={catalogError} />
           )}
+          <StorageNotice />
           <PageBoundary key={location.pathname}>
             <ServicesContext value={services}>
               <Outlet />

@@ -84,7 +84,6 @@ Keep the database, `-wal` and `-shm` files together and start one release normal
 
 - `scripts/docker-qualification/run.sh`: install, backup with ClickHouse, a schema-migrating update with every row of both databases checked across the migration, the old release refusing the migrated database, rollback, automatic rollback of a release that fails after migrating, tampered and out-of-space backups, a second owner refused, graceful stop.
 - `scripts/docker-qualification/upgrade-from.sh OLD NEW`: installs the previous release, seeds metrics, events and traces, upgrades, and checks every row of every table is still present and unchanged, metrics and events in SQLite or ClickHouse (the collector's own counters may only grow); then rollback, a corrupted backup refused, a concurrent command refused, and an update killed halfway recovered with `rollback`.
-
 - `scripts/docker-qualification/faults.sh`: kills every process, stops, hangs and slows ClickHouse, fills both disks, sends malformed and oversized requests and tries another app's credentials while packets arrive, and then compares what was sent, acknowledged and stored. `MEMORY=4g` gives all containers together that much memory.
 
 `scripts/release-check.sh` runs the first two with `DOCKER_LIFECYCLE=1` and `UPGRADE_FROM=<previous image>`.

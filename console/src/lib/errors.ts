@@ -28,6 +28,13 @@ export function plainError(error: Error): PlainError {
     if (status === 403) return "You don't have access to this.";
     if (status === 404) return "Not available in this scope.";
     if (status === 429) return "Too many requests. Wait a moment.";
+    // The collector answered, and its message says what is the matter.
+    if (
+      code === "clickhouse_unavailable" ||
+      code === "trace_busy" ||
+      code === "console_read_capacity"
+    )
+      return raw;
     if (code === "collector_unavailable" || (status != null && status >= 500))
       return "Couldn't reach the collector.";
     if (

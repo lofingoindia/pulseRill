@@ -15,9 +15,9 @@ Contains SDK version 1.1.1.
 - `./pulserill.sh backup --clickhouse` and `restore --clickhouse` include traces, metrics and events, on the local disk or in S3.
 - A limit on trace requests per credential, `HM_TRACE_REQUESTS_PER_MINUTE` (6,000).
 - `GET /v1/capacity` and the Console say how many accepted packets wait for ClickHouse, in `delivery`.
+- The Console says on every page when ClickHouse is not reachable or its disk is almost full. Each event of `GET /v1/stream` carries this state as `clickhouse`.
 - Experimental: separate HTTPS ingest gateways with replicated shards and Keeper, and older spans on S3.
 - SDK 1.1.1 preserves trace packets on timeout. Lists and details check completeness on read. Trace admission uses a per-app span rate.
-
 - Two guides, [Node.js monitoring](docs/nodejs-monitoring.md) and an [OpenTelemetry tracing walkthrough](docs/opentelemetry-tracing.md), and an [index of all documentation](docs/README.md).
 - The Console says when no alert receiver is configured, in Settings and on the incident page, and names what became of each alert: pending, accepted, to be retried, or not sent and why. `GET /v1/settings` and `GET /v1/incidents/:id` carry `externalAlertsConfigured`, and an alert's `outcome` has the new values `expired`, `muted`, `no_receiver` and `not_announced`. See [the runbook](docs/incident-runbook.md).
 - A tested [Fastify section](docs/web-frameworks.md#fastify): one `onRequest` hook names requests by the route Fastify matched.

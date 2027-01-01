@@ -427,7 +427,9 @@ test("aggregate=all merges the services of the query into one series, slot by sl
   await check(2 * hour, 5 * minute);
   h.keep(5 * minute, 2 * hour);
   await check(6 * hour, hour);
-  await check(6 * hour, 2 * hour, "5");
+  // Any range can touch two slots of every resolution, so the total of three
+  // lines needs room for six points.
+  await check(6 * hour, 2 * hour, "6");
   await assert.rejects(
     h.read(clock - hour, clock, { metric: "http.active", aggregate: "all" }),
     /aggregation_requires_counter_or_histogram/,

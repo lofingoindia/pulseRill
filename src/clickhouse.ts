@@ -19,6 +19,11 @@ function escaped(value: string | number) {
     .replaceAll("\n", "\\n").replaceAll("\r", "\\r").replaceAll("\0", "\\0");
 }
 
+// JSON.stringify writes a lone surrogate as an escape. ClickHouse refuses it,
+// and with it every other row of the batch.
+const wellFormed = (json: string) => json.includes("\\ud")
+  ? json.replace(/\\(?:\\|ud[89a-f][0-9a-f]{2})/g, escape => escape === "\\\\" ? escape : "\ufffd") : json;
+
 export function clickHouse(access: Access, env = process.env, timeoutMs = access === "migrate" ? 120000 : 4000) {
   const raw = env.HM_CLICKHOUSE_URL;
   if (!raw) throw new ExpectedError("ClickHouse is required. Download the new pulserill.sh and run update first (HM_CLICKHOUSE_URL missing).");
@@ -95,7 +100,7 @@ export function clickHouse(access: Access, env = process.env, timeoutMs = access
         // A retry after a failed view must still fill that view.
         deduplicate_blocks_in_dependent_materialized_views: 1,
         input_format_skip_unknown_fields: 0, date_time_input_format: "best_effort",
-      }, rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+      }, rows.map(row => wellFormed(JSON.stringify(row))).join("\n") + "\n");
       // Even HTTP 200 can carry an exception after the headers were sent.
       if (result.trim()) throw new ClickHouseError();
     },

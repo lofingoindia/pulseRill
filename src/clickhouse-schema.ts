@@ -2,6 +2,9 @@ import { topology } from "./trace-cluster.js";
 import { ClickHouseError, type ClickHouse } from "./clickhouse.js";
 import { ExpectedError } from "./expected-error.js";
 
+// A full disk must refuse an insert before it starts. When only the last step
+// fails, its deduplication log, the table takes no insert until it is attached again.
+const durable = "fsync_after_insert = 1, fsync_part_directory = 1, min_free_disk_bytes_to_perform_insert = 1073741824";
 const expiry = "toDateTime(start) + toIntervalDay(retention_days)";
 function coldTier(env: NodeJS.ProcessEnv) {
   const raw = env.HM_CLICKHOUSE_COLD_AFTER_DAYS;
@@ -29,10 +32,10 @@ export function schema(env = process.env) {
       : base;
   };
   const dedup = replicated
-    ? "replicated_deduplication_window = " + window + ", replicated_deduplication_window_seconds = 600, " +
-      "replicated_deduplication_window_for_async_inserts = " + window + ", replicated_deduplication_window_seconds_for_async_inserts = 600"
+    ? "replicated_deduplication_window = " + window + ", replicated_deduplication_window_seconds = 90000, " +
+      "replicated_deduplication_window_for_async_inserts = " + window + ", replicated_deduplication_window_seconds_for_async_inserts = 90000"
     : "non_replicated_deduplication_window = " + window;
-  const settings = `ttl_only_drop_parts = 1, ${dedup}, fsync_after_insert = 1, fsync_part_directory = 1`;
+  const settings = `ttl_only_drop_parts = 1, ${dedup}, ${durable}`;
   return [
     `CREATE TABLE IF NOT EXISTS spans (
   t String EPHEMERAL, s String EPHEMERAL, p String EPHEMERAL,
@@ -176,7 +179,7 @@ export function historySchema(env = process.env) {
   const common = "app LowCardinality(String), environment LowCardinality(String), service LowCardinality(String), " +
     "received Int64, measured Int64, version UInt64, retention_days UInt16";
   const ttl = "TTL toDateTime(intDiv(received,1000)) + toIntervalDay(retention_days) " +
-    "SETTINGS fsync_after_insert = 1, fsync_part_directory = 1";
+    "SETTINGS " + durable;
   return [
     `CREATE TABLE IF NOT EXISTS metric_rollups (
       ${common}, instance String, metric LowCardinality(String), labels String, resolution UInt32,

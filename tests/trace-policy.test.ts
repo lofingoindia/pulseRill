@@ -84,6 +84,16 @@ test("setting the clock back neither stops an app's allowance nor its spans", ()
   for (let i = 0; i < 2000; i++, at += 10000) assert.ok(quota.admit("app",at,1000,one,1).size,String(i));
 });
 
+test("requests that arrive out of order do not refill the same time again", () => {
+  const quota = new TraceQuota(), from = 1000000;
+  assert.ok(quota.reserve("app",from,1000,1000));
+  let stored = 0;
+  // Four times the limit for ten seconds, half of it 200 ms late.
+  for (let at = from+100; at <= from+10000; at += 100) for (const late of [0,200,0,200,0,200,0,200])
+    if (quota.reserve("app",at-late,1000,5)) stored += 5;
+  assert.ok(stored <= 1000,String(stored));
+});
+
 test("sampling starts when a gateway has used up its share, whatever is left in all", () => {
   const demand = new TraceDemand(100,360), drop = (reason:string) => ({app:"app",stored:1500,rejectedSpans:500,drops:[{reason}]});
   demand.observe([drop("too_old")],0);

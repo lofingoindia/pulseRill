@@ -15,7 +15,8 @@ function samplingSchedule(store: Store, at: number) {
   if (Object.keys(ratios).length)
     store.run("INSERT OR IGNORE INTO gateway_sampling(bucket,ratios) VALUES(?,?)",
       bucket + 2, JSON.stringify(ratios));
-  store.run("DELETE FROM gateway_sampling WHERE bucket<?", from);
+  // Buckets further ahead are left from before the clock was set back.
+  store.run("DELETE FROM gateway_sampling WHERE bucket<? OR bucket>?", from, bucket + 2);
   const schedule: Record<string, Record<string, number>> = {};
   for (const row of store.all<{bucket:number; ratios:string}>(
     "SELECT bucket,ratios FROM gateway_sampling WHERE bucket BETWEEN ? AND ?", from, bucket + 2))

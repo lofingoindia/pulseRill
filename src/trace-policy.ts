@@ -66,8 +66,10 @@ export class TraceQuota {
     return last ? Math.min(most, last.left + Math.max(0,now-last.at)/10000*limit) : most;
   }
   spend(app:string, now:number, limit:number, size:number) {
-    // The time as it is, also when the clock was set back.
-    this.apps.set(app,{at:now,left:this.left(app,now,limit)-size});
+    // Requests can get here out of order, and each step back would refill the
+    // same time again. A longer one means that the clock was set back.
+    const last = this.apps.get(app), at = last && last.at > now && last.at-now < 60000 ? last.at : now;
+    this.apps.set(app,{at,left:this.left(app,now,limit)-size});
   }
   release(app:string, size:number) {
     const last = this.apps.get(app);

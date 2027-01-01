@@ -296,6 +296,16 @@ test("a stale gateway verifies both mixed clocks and unannounced sampling before
   assert.equal(f.store.memoryTraces.rows.length,1001+1+1+2);
 });
 
+test("fractions published before the clock was set back are not applied again", t => {
+  const f = fixture();
+  t.after(() => f.destroy());
+  const at = Date.now(), bucket = Math.floor(at/10000);
+  for (const ahead of [1,2,3,360])
+    f.store.run("INSERT INTO gateway_sampling VALUES(?,?)",bucket+ahead,JSON.stringify({restaurant:.5}));
+  assert.deepEqual(Object.keys(gatewaySettings(f.store,at).ratios),[String(bucket+1),String(bucket+2)]);
+  assert.equal(f.store.one<{n:number}>("SELECT COUNT(*) AS n FROM gateway_sampling")!.n,2);
+});
+
 test("a retry after an unknown outcome inserts the same spans whatever changed meanwhile, without the control plane", async t => {
   const f = fixture({HM_MAX_SPANS_PER_SECOND:"100"});
   t.after(f.destroy);

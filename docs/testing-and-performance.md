@@ -37,12 +37,14 @@ npm run qualify:messaging
 npm run qualify:http-storage
 npm run qualify:retention
 npm run measure:storage
-bash scripts/with-test-clickhouse.sh npm run test:interop            # OpenTelemetry clients; needs Docker and python3
-bash scripts/with-test-clickhouse.sh npm run qualify:metric-history  # history copy and reads; needs Docker
+npm run test:interop           # OpenTelemetry clients; needs python3 too
+npm run qualify:metric-history # the copy of the history into ClickHouse, and its reads
 npm run measure:otlp
 npm run benchmark
 npm run qualify:soak           # 60 measured minutes
 ```
+
+`qualify:http-storage`, `qualify:retention`, `qualify:metric-history`, `qualify:soak` and `test:interop` start a disposable ClickHouse in Docker and remove it afterwards.
 
 The npm scripts take no extra options: each passes a fixed script, deadline and evidence name to the runner. To change the evidence directory set `PULSERILL_QA_EVIDENCE`, for the fixture parent directory `PULSERILL_QA_PARENT_DIR`, and set `PULSERILL_QA_KEEP_FAILED=1` to keep a failed run's fixture directory for diagnosis.
 
@@ -56,7 +58,7 @@ Artifact policy: one heavyweight invocation at a time. The soak refuses to write
 
 ## OTLP interoperability and measurements
 
-`bash scripts/with-test-clickhouse.sh npm run test:interop` starts a collector on 127.0.0.1 with default limits and checks, through `GET /v1/traces/{id}` (parents, attributes, resources): the OpenTelemetry JS SDK's protobuf, gzip protobuf and JSON exporters behind a `BatchSpanProcessor` (a 1500-span trace in three exports); the Python SDK's protobuf (gzip) and JSON exporters configured only by `OTEL_*` variables; a real OpenTelemetry Collector (contrib 0.167.0, in Docker) between the JS SDK and PulseRill, with the configuration from [OTLP ingest](otlp.md#the-opentelemetry-collector); one trace across three services over HTTP, from the Python SDK (through the OpenTelemetry Collector) to the PulseRill SDK to the OpenTelemetry JS SDK; and an OpenTelemetry Collector-shaped batch of 8192 spans (eight resources, sixteen scopes, traces across four services) built by the official OTLP transformer and sent as gzip protobuf with a services credential. The same batch as JSON is over 4 MiB decoded and must get 413; a 4096-span JSON batch must be stored. It needs Docker and python3 with `venv`; the first run downloads the Collector image and installs the pinned Python packages into `.local/interop-python`. `PULSERILL_PYTHON` names a Python environment that already has them instead.
+`npm run test:interop` starts a collector on 127.0.0.1 with default limits and checks, through `GET /v1/traces/{id}` (parents, attributes, resources): the OpenTelemetry JS SDK's protobuf, gzip protobuf and JSON exporters behind a `BatchSpanProcessor` (a 1500-span trace in three exports); the Python SDK's protobuf (gzip) and JSON exporters configured only by `OTEL_*` variables; a real OpenTelemetry Collector (contrib 0.167.0, in Docker) between the JS SDK and PulseRill, with the configuration from [OTLP ingest](otlp.md#the-opentelemetry-collector); one trace across three services over HTTP, from the Python SDK (through the OpenTelemetry Collector) to the PulseRill SDK to the OpenTelemetry JS SDK; and an OpenTelemetry Collector-shaped batch of 8192 spans (eight resources, sixteen scopes, traces across four services) built by the official OTLP transformer and sent as gzip protobuf with a services credential. The same batch as JSON is over 4 MiB decoded and must get 413; a 4096-span JSON batch must be stored. It needs Docker and python3 with `venv`; the first run downloads the Collector image and installs the pinned Python packages into `.local/interop-python`. `PULSERILL_PYTHON` names a Python environment that already has them instead.
 
 `npm run measure:otlp` reports decode CPU per span, the longest storage-worker block per request, 512-span export throughput and latency through the network front for both content types (span rate raised so the collector, not the limits, is measured), `GET /v1/traces` latency during 8192-span exports, and peak RSS of a fresh process taking 4 MiB bodies. The following pre-ClickHouse measurements apply only to the previous release. One run on a 4-vCPU 2.3 GHz Xeon (Node 24.22): decode 4.2–4.6 µs per protobuf span and 6.8–7.2 µs per JSON span; longest worker block 21–52 ms for realistic batches up to 4 MiB and 22–26 ms for 4 MiB bodies of minimal spans (23,000 JSON or 77,000 protobuf); 512-span exports at about 17,000–18,000 spans/s with p95 34–36 ms (one client, either content type); reads p95 34 ms (max 56 ms) during 8192-span exports, against 2.1 ms idle; peak RSS 198 MiB after start, 354 MiB after a 4 MiB protobuf body, 399 MiB after a 4 MiB JSON body and 410 MiB with two at once. Numbers vary by host and run.
 

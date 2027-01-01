@@ -33,7 +33,7 @@ step "SDK install commands in the docs run as written, and the docs name this re
 node scripts/check-docs-install.mjs
 
 step "OpenTelemetry interoperability (needs python3)"
-bash scripts/with-test-clickhouse.sh npm run test:interop
+npm run test:interop
 
 step "Console lint, typecheck and tests"
 (cd console && npm ci && npm run lint && npm run typecheck && npm test)

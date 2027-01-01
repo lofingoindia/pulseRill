@@ -15,7 +15,7 @@ process.chdir(fileURLToPath(new URL("..", import.meta.url)));
 
 // OTLP/HTTP ingest measurements on this machine, every number from one run:
 // - decode CPU per span (framing and lazy span decoding, no storage);
-// - the longest storage-worker block (event-loop delay) per request, for
+// - the longest block (event-loop delay) of the trace worker per request, for
 //   realistic batches and for a 4 MiB body of minimal spans, default limits;
 // - throughput and latency of 512-span exports (a BatchSpanProcessor's
 //   default batch) through the network front and the storage worker, both
@@ -156,10 +156,11 @@ for (const encoding of ["protobuf", "json"])
     report.decode[`${encoding} ${count}`] = { bytes: payload.length, cpuMs: round(ms, 2), usPerSpan: round((ms * 1000) / count, 2) };
   }
 
-// --- Storage-worker block per request ------------------------------------------
+// --- Trace-worker block per request ---------------------------------------------
 {
-  // The in-process monitor is what the storage worker runs; its event-loop
-  // delay is the longest synchronous stretch of one request.
+  // The in-process monitor does in one thread what the trace worker does in
+  // its own; its event-loop delay is the longest synchronous stretch of one
+  // request. Reads and metrics do not wait for it: see readsDuring8192Export.
   const f = fixture({ NODE_ENV: "test", HM_REQUESTS_PER_MINUTE: "1000" });
   const monitor = await createMonitor({ config: f.config, store: f.store, timers: false, logger: false });
   const delay = monitorEventLoopDelay({ resolution: 1 });

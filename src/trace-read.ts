@@ -14,8 +14,8 @@ export function traceTable(name: "spans" | "trace_index" | "service_minute") {
 }
 export function traceReader(): Pick<ClickHouse,"query"> {
   const group = clients("read")[0];
-  return { query: <T>(sql:string, params?:Record<string,string|number>, timeoutMs?:number) =>
-    onReplica(group, db => db.query<T>(sql,params,timeoutMs)) };
+  return { query: <T>(sql:string, params?:Record<string,string|number>, timeoutMs?:number, settings?:Record<string,string|number>) =>
+    onReplica(group, db => db.query<T>(sql,params,timeoutMs,settings)) };
 }
 let active = 0;
 

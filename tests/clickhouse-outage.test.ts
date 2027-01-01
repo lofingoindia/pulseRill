@@ -8,6 +8,7 @@ import { clickHouse, ClickHouseError, type ClickHouse } from "../src/clickhouse.
 import { migrateReplicas } from "../src/clickhouse-schema.js";
 import { copyHistory, enqueueHistory, historyRuntime } from "../src/history.js";
 import { onReplica } from "../src/trace-cluster.js";
+import { readMetrics } from "../src/trace-metrics.js";
 import { selectionToken } from "../src/trace-policy.js";
 import { Store } from "../src/store.js";
 import { fixture, metricBatch } from "./fixture.js";
@@ -186,6 +187,60 @@ test("a refused packet is kept for a week, then reported as lost", async () => {
       Buffer.byteLength(left[0].payload) + 256);
   } finally {
     await history?.close();
+    if (previous === undefined) delete process.env.HM_CLICKHOUSE_URL;
+    else process.env.HM_CLICKHOUSE_URL = previous;
+    f.destroy();
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test("where an app's request spans start is read once for many charts, and again later", async (t) => {
+  const minute = 60000;
+  let now = Math.floor(Date.now() / minute) * minute, reads = 0;
+  let first: number | undefined;
+  const server = createServer((request, response) => {
+    let sql = "";
+    request.on("data", (chunk) => { sql += chunk; }).on("end", () => {
+      if (sql.includes("minOrNull(minute)")) {
+        reads++;
+        if (first === undefined) return response.writeHead(500, { "X-ClickHouse-Exception-Code": "241" }).end();
+        return response.end(JSON.stringify({ first }));
+      }
+      response.end(!sql.includes("FROM service_minute") ? "" : [5, 70].map((minutes) => JSON.stringify({
+        service: "api", outcome: "success", stamp: now - minutes * minute, n: 9, micros: 9000, histogram: Array(13).fill(0),
+      })).join("\n"));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const previous = process.env.HM_CLICKHOUSE_URL;
+  process.env.HM_CLICKHOUSE_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const f = fixture();
+  try {
+    Object.assign(f.store, { memoryTraces: undefined });
+    t.mock.method(Date, "now", () => now + 30000);
+    const chart = () => readMetrics(f.store, { ...f.scope, metric: "http.requests", compare: "previous",
+      from: now - 60 * minute, to: now, resolution: minute, limit: 1000 }, () => false);
+    // The query was too much for the server: the range counts as covered.
+    const charts = await Promise.all([chart(), chart(), chart()]);
+    assert.deepEqual(charts.map(({ total }) => total?.from), Array(3).fill(now - 60 * minute));
+    assert.equal(charts[0].comparison?.previous.value, 9);
+    assert.equal(reads, 1);
+    first = now - 10 * minute;
+    await chart();
+    assert.equal(reads, 1);
+    now += 11 * minute;
+    await chart();
+    let later = await chart();
+    for (let i = 0; i < 100 && later.total?.from !== first; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      later = await chart();
+    }
+    assert.equal(later.total?.from, first);
+    // The app is younger than the two periods.
+    assert.equal(later.comparison, undefined);
+    assert.equal(reads, 2);
+  } finally {
     if (previous === undefined) delete process.env.HM_CLICKHOUSE_URL;
     else process.env.HM_CLICKHOUSE_URL = previous;
     f.destroy();

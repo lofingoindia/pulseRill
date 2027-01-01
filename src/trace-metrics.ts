@@ -50,10 +50,12 @@ function matches(metric: string, outcome: string) {
   return true;
 }
 
-// The first minute with a request span, if the app ever sent one. Most send
-// none, and working out which periods the SDK covers costs more than the chart
-// itself. Once found it stays: the table keeps far more than a chart shows.
-const firstSpans = new WeakMap<Store, Map<string, number>>();
+// The first minute with a request span, if the app has one. Most have none, and
+// working out which periods the SDK covers costs more than the chart itself.
+// Spans can arrive late and old ones expire, so it is read again as
+// historyStart() is, and serves meanwhile.
+type FirstSpan = { at: number; minute?: number; reading?: Promise<void> };
+const firstSpans = new WeakMap<Store, Map<string, FirstSpan>>();
 async function firstRequestSpan(store: Store, { app, environment }: Query) {
   if (store.memoryTraces) return store.memoryTraces.rows.filter(row =>
     row.request_outcome && row.app === app && row.environment === environment)
@@ -61,19 +63,23 @@ async function firstRequestSpan(store: Store, { app, environment }: Query) {
   let known = firstSpans.get(store);
   if (!known) firstSpans.set(store, (known = new Map()));
   const key = JSON.stringify([app, environment]);
-  let first = known.get(key);
-  if (first === undefined) {
-    const [row] = await traceReader().query<{ first: number | null }>(
+  const found: FirstSpan = known.get(key) ?? { at: 0 };
+  known.set(key, found);
+  const missing = found.minute === undefined;
+  if (missing || found.at < Date.now() - 600000) {
+    const reading = found.reading ??= traceReader().query<{ first: number | null }>(
       `SELECT toInt64(toUnixTimestamp(minOrNull(minute))) * 1000 AS first FROM ${traceTable("service_minute")}
        WHERE app={app:String} AND environment={env:String}`, { app, env: environment }, 10000, { max_rows_to_read: 0 })
-      .catch((error: unknown) => {
+      .then(([row]) => row?.first ?? undefined, (error: unknown) => {
         if (!(error instanceof ClickHouseError && error.limit)) throw error;
-        return [{ first: 0 }];
-      });
-    first = row?.first ?? undefined;
-    if (first !== undefined) known.set(key, first);
+        return found.minute ?? 0;
+      })
+      .then(first => { found.minute = first; found.at = Date.now(); })
+      .finally(() => { found.reading = undefined; });
+    if (missing) await reading;
+    else reading.catch(() => undefined);
   }
-  return first;
+  return found.minute;
 }
 
 // A query parameter has room for 128 KiB, URL-encoded: 38 bytes a period.
@@ -230,14 +236,14 @@ function traceWindows(q: Compared, periods: ReturnType<Store["comparedPeriods"]>
   const mid = end - length, begin = mid - length;
   const comparing = !!(q.compare && q.metric && length && !route);
   const edges = [chartFrom, chartTo, from, to, ...(comparing ? [begin, mid, end] : [])];
-  return { route, from, to, chartFrom, chartTo, begin, mid, end, comparing, edges };
+  return { route, from, to, chartFrom, chartTo, begin, mid, end, comparing, edges, reported: !!periods };
 }
 
 async function withTraces(
   store: Store, q: Compared, answer: Answer, sdk: Store | MetricHistory,
   windows: NonNullable<ReturnType<typeof traceWindows>>, owned: Awaited<ReturnType<typeof ownRequests>>, first: number,
 ) {
-  const { route, from, to, chartFrom, chartTo, begin, mid, end, comparing, edges } = windows;
+  const { route, from, to, chartFrom, chartTo, begin, mid, end, comparing, edges, reported } = windows;
   const rows = await samples(store, q, edges, owned);
   if (!rows.length) return answer;
 
@@ -254,7 +260,8 @@ async function withTraces(
   };
   // Like a total of SDK metrics, it covers the range from where history starts.
   if (!route && q.metric) answer.total = sums(from, to, answer.total, Math.max(from, first));
-  if (comparing) {
+  // History of metrics or of spans must reach back to the start of both periods.
+  if (comparing && (reported || first <= begin)) {
     // Either period can be entirely trace-backed while the other includes
     // SDK data. In that case the SDK-only comparison has no pair to return.
     const current = sums(mid, end, answer.comparison?.current ??

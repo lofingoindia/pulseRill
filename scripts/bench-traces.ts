@@ -1,6 +1,6 @@
 // Single-node storage benchmark. Requires a disposable UTC ClickHouse server,
 // a benchmark account with database creation privileges and an existing default
-// database. Optional HM_BENCH_ROWS is a sanitized JSONEachRow span sample.
+// database. The read account must see the new bench_* database too. Optional HM_BENCH_ROWS is a sanitized JSONEachRow span sample.
 // Replay its payload under synthetic identities and timestamps, so TTL does
 // not discard old captures and repeating a sample never reuses a trace ID.
 import assert from "node:assert/strict";
@@ -154,8 +154,13 @@ async function read(client: ClickHouse) {
   // What the server itself runs, with its limits. Only the span limits are
   // read from the store.
   const store = { config: { maxSpans: 2000, maxTraceDepth: 128 } } as Store;
-  const list = (filter: Partial<TraceListQuery>) => async () =>
-    (await traceList(store, { ...scope, from: start, to: end, limit: 50, ...filter })).data.length;
+  // The server answers with a short page and a cursor when its time runs out.
+  let short = 0;
+  const list = (filter: Partial<TraceListQuery>) => async () => {
+    const page = await traceList(store, { ...scope, from: start, to: end, limit: 50, ...filter });
+    short += Number(page.data.length < 50 && page.nextCursor !== null);
+    return page.data.length;
+  };
   const range = `app = 'bench' AND environment = 'test'
     AND start >= fromUnixTimestamp64Micro({from:Int64})
     AND start < fromUnixTimestamp64Micro({to:Int64})`;
@@ -183,26 +188,29 @@ async function read(client: ClickHouse) {
     ["attributeIndex", search()],
     ["attributeScan", search(" SETTINGS ignore_data_skipping_indices = 'attribute_items'")],
   ];
-  const timings: Record<string, { rows: number }> = {};
+  const timings: Record<string, unknown> = {};
   report.queryMs = timings;
   const failed: string[] = [];
+  let matches = 0;
   for (const [name, run] of queries) {
     const times: number[] = [];
     let rows = 0;
+    short = 0;
     try {
       for (let i = 0; i < 11; i++) {
         const began = performance.now();
         rows = await run();
         if (i) times.push(performance.now() - began);
+        if (!sample.length && (name !== "health" || size >= 86_400)) assert(rows, "empty");
+        if (name === "attributeIndex") matches = rows;
+        if (name === "attributeScan") assert.equal(rows, matches);
       }
-      timings[name] = { rows, ...percentiles(times) };
-      if (!rows && !sample.length && (name !== "health" || size >= 86_400)) failed.push("empty " + name);
+      timings[name] = { rows, shortPages: short, ...percentiles(times) };
     } catch (error) {
       failed.push(name + " " + (error instanceof ClickHouseError ? error.reason : error));
     }
   }
   assert(!failed.length, failed.join(", "));
-  assert.equal(timings.attributeIndex.rows, timings.attributeScan.rows);
 }
 
 const admin = clickHouse("migrate");
@@ -217,6 +225,7 @@ try {
   assert(["UTC", "Etc/UTC"].includes(check.zone), "expected a UTC server");
   report.clickHouse = check.version;
   await migrate(client);
+  await clickHouse("read").query("SELECT count() FROM spans");
   await write(client);
   await read(client);
   const before = performance.now();

@@ -76,6 +76,25 @@ test("an app may store later what it left unused during an outage, and is sample
   assert.equal(quota.left("app",at+10*3600000,1000),360000);
 });
 
+test("setting the clock back neither stops an app's allowance nor its spans", () => {
+  const quota = new TraceQuota(360), one = new Map([["a".repeat(32),900]]);
+  let at = 6*3600000;
+  for (let i = 0; i < 60; i++, at += 10000) assert.ok(quota.admit("app",at,1000,one,1).size);
+  at -= 6*3600000;
+  for (let i = 0; i < 2000; i++, at += 10000) assert.ok(quota.admit("app",at,1000,one,1).size,String(i));
+});
+
+test("sampling starts when a gateway has used up its share, whatever is left in all", () => {
+  const demand = new TraceDemand(100,360), drop = (reason:string) => ({app:"app",stored:1500,rejectedSpans:500,drops:[{reason}]});
+  demand.observe([drop("too_old")],0);
+  assert.equal(demand.ratios(0).app,undefined);
+  demand.observe([drop("span_quota")],10000);
+  assert.equal(demand.ratios(10000).app,.5);
+  // A gateway that answered 429 reports the spans without a reason.
+  demand.observe([{app:"app",stored:1500,rejectedSpans:0,drops:[]},{app:"app",stored:0,rejectedSpans:1000}],20000);
+  assert.equal(demand.ratios(20000).app,.4);
+});
+
 test("local saturation requests a retry without changing shared sampling",()=>{
   const a = new TraceQuota(), b = new TraceQuota();
   assert(a.reserve("app",1000,60,60));

@@ -259,6 +259,7 @@ archive_clickhouse() { # archive_clickhouse NAME
     && compose exec -T clickhouse sync "/backups/partial-$1.tar" \
     && compose exec -T clickhouse mv "/backups/partial-$1.tar" "/backups/$1.tar" || return 1
   if [ ! -f "$ARCHIVES/$1.tar" ]; then
+    compose exec -T clickhouse rm "/backups/$1.tar"
     log "ERROR: ClickHouse does not see the disk at $ARCHIVES. Run: docker compose up -d --force-recreate clickhouse"
     return 1
   fi

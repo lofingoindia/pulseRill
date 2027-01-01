@@ -66,8 +66,8 @@ export class TraceQuota {
     return last ? Math.min(most, last.left + Math.max(0,now-last.at)/10000*limit) : most;
   }
   spend(app:string, now:number, limit:number, size:number) {
-    const left = this.left(app,now,limit)-size;
-    this.apps.set(app,{at:Math.max(now,this.apps.get(app)?.at ?? 0),left});
+    // The time as it is, also when the clock was set back.
+    this.apps.set(app,{at:now,left:this.left(app,now,limit)-size});
   }
   release(app:string, size:number) {
     const last = this.apps.get(app);
@@ -104,20 +104,23 @@ export class TraceQuota {
 // Aggregate ten-second reports from all gateways. Publish a single, stable
 // fraction for their next window, with a local burst ceiling on each gateway.
 export class TraceDemand {
-  private windows = new Map<string, {bucket:number; total:number}>();
+  private windows = new Map<string, {bucket:number; total:number; refused:boolean}>();
   private readonly limit: number;
   private readonly quota: TraceQuota;
   constructor(perSecond:number, windows = 1) {
     this.limit = perSecond*10;
     this.quota = new TraceQuota(windows);
   }
-  observe(results:{app:string;stored:number;rejectedSpans:number;duplicate?:boolean}[],now:number) {
+  observe(results:{app:string;stored:number;rejectedSpans:number;duplicate?:boolean;drops?:{reason:string}[]}[],now:number) {
     const bucket = Math.floor(now/10000);
     for (const result of results) {
       if (result.duplicate) continue;
       const last = this.windows.get(result.app);
-      const total = last?.bucket === bucket ? last.total : 0;
-      this.windows.set(result.app,{bucket,total:total+result.stored+result.rejectedSpans});
+      const window = last?.bucket === bucket ? last : {bucket,total:0,refused:false};
+      window.total += result.stored+result.rejectedSpans;
+      // A gateway can use up its share while the sum over all of them looks fine.
+      window.refused ||= result.drops ? result.drops.some(d=>d.reason === "span_quota") : result.rejectedSpans > 0;
+      this.windows.set(result.app,window);
       this.quota.spend(result.app,now,this.limit,result.stored);
     }
   }
@@ -126,7 +129,7 @@ export class TraceDemand {
     for (const [app,w] of this.windows) {
       if (w.bucket < Math.floor(now/10000)-1) this.windows.delete(app);
       // A fraction takes two windows to apply, so publish it in time.
-      else if (w.total > this.limit && this.quota.left(app,now,this.limit) < this.limit*3)
+      else if (w.total > this.limit && (w.refused || this.quota.left(app,now,this.limit) < w.total*3))
         ratios[app] = this.limit/w.total;
     }
     return ratios;

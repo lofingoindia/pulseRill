@@ -2,6 +2,10 @@
   <timezone>UTC</timezone>
   <!-- PulseRill runs on the same host. The default is 0.9. -->
   <max_server_memory_usage_to_ram_ratio>0.6</max_server_memory_usage_to_ram_ratio>
+  <!-- No cache may grow past this share of the RAM. The default is half of it. -->
+  <cache_size_to_ram_max_ratio>0.1</cache_size_to_ram_max_ratio>
+  <!-- ./pulserill.sh backup --clickhouse writes here. -->
+  <backups><allowed_path>/backups/</allowed_path></backups>
   <!-- The Compose log driver rotates stderr. Avoid extra on-disk copies
        and query / payload logs that can contain parameter values. -->
   <logger replace="1">
@@ -21,8 +25,9 @@
   <background_schedule_pool_log remove="1"/>
   <backup_log remove="1"/>
   <blob_storage_log remove="1"/>
-  <metric_log><ttl>event_date + INTERVAL 2 DAY DELETE</ttl></metric_log>
-  <asynchronous_metric_log><ttl>event_date + INTERVAL 2 DAY DELETE</ttl></asynchronous_metric_log>
+  <!-- Written every second, and nothing reads them here. -->
+  <metric_log remove="1"/>
+  <asynchronous_metric_log remove="1"/>
   <part_log><ttl>event_date + INTERVAL 2 DAY DELETE</ttl></part_log>
   <error_log><ttl>event_date + INTERVAL 2 DAY DELETE</ttl></error_log>
   <crash_log><ttl>event_date + INTERVAL 2 DAY DELETE</ttl></crash_log>

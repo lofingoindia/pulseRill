@@ -4,8 +4,11 @@
 #   ./pulserill.sh install [DOMAIN]    first install: write .env, get the image,
 #                                      create the Owner (interactive), start
 #   ./pulserill.sh status              versions, volume, health
-#   ./pulserill.sh backup              stop, copy to ./backups, start again, then
-#                                      verify the copy while PulseRill runs
+#   ./pulserill.sh backup [--clickhouse]
+#                                      stop, copy to ./backups, start again, then
+#                                      verify the copy while PulseRill runs;
+#                                      --clickhouse also backs up traces,
+#                                      metrics and events
 #   ./pulserill.sh update IMAGE        back up, switch to IMAGE, verify; on failure
 #                                      restore the backup and the old image
 #                                      ("upgrade" is the same command)
@@ -13,7 +16,8 @@
 #                                      with the previous image (new volume)
 #   ./pulserill.sh restore BACKUP [IMAGE] [--clickhouse]
 #                                      restore a backup into a NEW volume and run
-#                                      it (default: the current image)
+#                                      it (default: the current image), with
+#                                      its ClickHouse backup if asked
 #
 # Backups contain the database and the Console's private keys. Copy them off
 # this host (encrypted) after every backup.
@@ -114,19 +118,31 @@ prepare_backups() { # prepare_backups IMAGE
     -c "rm -rf /backups/.partial-pulserill-backup-*; chown -R 1000:1000 /backups && find /backups -mindepth 1 -exec chmod go-rwx {} + && chown 1000:$(stat -c %g .) /backups && chmod 750 /backups"
 }
 healthy_now() { compose exec -T pulserill node -e "fetch('http://127.0.0.1:4187/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))" >/dev/null 2>&1; }
-# wait_healthy SECONDS: start, wait up to SECONDS for the container to be
+# Starts PulseRill where it ran before. Not ClickHouse: nothing here stopped it,
+# and the Console, health and alerts work without it.
+start_pulserill() { compose up -d --no-deps pulserill; }
+# wait_healthy SECONDS [UP_ARGUMENTS...]: start, or say why it failed.
+wait_healthy() {
+  compose_says=""
+  try_healthy "$@" && return 0
+  log "not healthy. Last lines of Docker Compose and of the containers' logs:"
+  tail -n 3 <<<"$compose_says" >&2
+  docker compose logs --no-color --tail 15 >&2 || true
+  return 1
+}
+# try_healthy: start, wait up to SECONDS for the container to be
 # healthy (alive), then until /readyz is ready. A schema migration after an
 # update, or an integrity check after an unclean stop, can take minutes on a
 # large database: /readyz reports it as "starting", and this waits for it as
 # long as the same container keeps running, up to the collector's own limit.
 # Anything else (an exit or restart, "unavailable", no answer) fails at once.
-wait_healthy() {
+try_healthy() {
   # A command killed while Compose was replacing the container leaves two, and
   # the next `up` fails on them. All data is in the volume, so start afresh.
   # Containers of `compose run`, such as one still verifying a backup, do not count.
   # Not through compose(): its redirection would also silence a trap that runs meanwhile.
   [ "$(compose ps -a pulserill --format '{{.Label "com.docker.compose.oneoff"}}' 2>/dev/null | grep -c False)" -le 1 ] || docker compose rm -sf pulserill >/dev/null 2>&1 || true
-  docker compose up -d --wait --wait-timeout "$1" >/dev/null 2>&1 || return 1
+  compose_says="$(docker compose up -d --wait --wait-timeout "$@" 2>&1)" || return 1
   local id started limit deadline body code phase next=$((SECONDS + 30))
   id="$(compose ps -q pulserill)" || return 1
   started="$(docker inspect -f '{{.State.StartedAt}}' "$id")" || return 1
@@ -207,7 +223,10 @@ configure_clickhouse() (
   mv "$config_file" .env || exit 1
 )
 
-# Use the image's HTTP client and the migration account. Never pass a
+has_clickhouse() { # false before the update that adds it
+  case ":$(env_value COMPOSE_FILE):" in *:clickhouse.yaml:*|*:clickhouse-managed.yaml:*) ;; *) return 1 ;; esac
+}
+# S3: use the image's HTTP client and the migration account. Never pass a
 # credential to Docker on the command line or print a query exception.
 clickhouse_snapshot() {
   compose run --rm --no-deps -T pulserill node --input-type=module - "$1" "$2" < clickhouse-backup.mjs
@@ -217,6 +236,28 @@ snapshot_if_enabled() {
   clickhouse_snapshot backup "$1" || return 1
   log "ClickHouse S3 backup: $1"
 }
+# The local ClickHouse writes one archive per backup into this directory.
+ARCHIVES="$PWD/clickhouse-backups"
+clickhouse_local() { compose exec -T clickhouse clickhouse-client --receive_timeout 86400 --query "$1"; }
+prepare_archives() { # as prepare_backups, for the ClickHouse user
+  mkdir -p "$ARCHIVES"
+  docker run --rm --no-healthcheck --user 0 --entrypoint sh -v "$ARCHIVES:/backups" "$1" \
+    -c "chown 101:$(stat -c %g .) /backups && chmod 750 /backups && find /backups -type f -exec chown 101:101 {} +"
+}
+archive_clickhouse() { # archive_clickhouse NAME
+  local need total free
+  need="$(clickhouse_local "SELECT intDiv(sum(bytes_on_disk), 1024) FROM system.parts WHERE database = 'pulserill' AND active")" || return 1
+  read -r total free < <(df -Pk "$ARCHIVES" | awk 'NR == 2 { print $2, $4 }')
+  # Below this PulseRill warns, and a little later it removes the oldest day.
+  if [ $((free - need)) -lt $((total / 4)) ]; then
+    log "ERROR: a ClickHouse backup needs $((need / 1048576 + 1)) GiB, and a quarter of the disk must stay free after it. Remove old files from $ARCHIVES, or make it a symlink to another disk"
+    return 1
+  fi
+  clickhouse_local "BACKUP DATABASE pulserill TO File('/backups/partial-$1.tar')" >/dev/null \
+    && compose exec -T clickhouse sync "/backups/partial-$1.tar" \
+    && compose exec -T clickhouse mv "/backups/partial-$1.tar" "/backups/$1.tar" || return 1
+  log "ClickHouse backup: $ARCHIVES/$1.tar"
+}
 restore_clickhouse() {
   [ -n "$with_clickhouse" ] || return 0
   if [ -z "$(env_value MANAGED)" ]; then
@@ -225,7 +266,8 @@ restore_clickhouse() {
     (set_env PULSERILL_CLICKHOUSE_VOLUME "$fresh") || return 1
     compose up -d --wait --wait-timeout 180 clickhouse || return 1
   fi
-  clickhouse_snapshot restore "$(basename "$src")"
+  if [ "$with_clickhouse" = s3 ]; then clickhouse_snapshot restore "$(basename "$src")"; return; fi
+  prepare_archives "$img" && clickhouse_local "RESTORE DATABASE pulserill FROM File('/backups/$(basename "$src").tar')" >/dev/null
 }
 
 cmd="${1:-}"
@@ -313,6 +355,9 @@ case "$cmd" in
     else log "PulseRill is not running"; fi
     ;;
   backup)
+    archive="${2:-}"
+    [ -z "$archive" ] || { [ "$archive" = --clickhouse ] && has_clickhouse; } || die "usage: ./pulserill.sh backup [--clickhouse] (with ClickHouse in COMPOSE_FILE)"
+    [ -z "$archive" ] || [ -n "$(env_value SNAPSHOT)" ] || [ -z "$(env_value MANAGED)" ] || die "back up a managed ClickHouse with its own tools, or set PULSERILL_CLICKHOUSE_BACKUP_S3"
     img="$(image)"
     prepare_backups "$img"
     # Stopped only for the copy, and started again however this ends: an error,
@@ -329,8 +374,8 @@ case "$cmd" in
       log "starting PulseRill again"
       setsid docker rm -f "$copier" >/dev/null 2>&1
       [ -n "$stopped" ] || setsid docker compose stop pulserill >/dev/null 2>&1
-      setsid docker compose up -d >/dev/null 2>&1 \
-        || { setsid docker compose rm -sf pulserill; setsid docker compose up -d; } >/dev/null 2>&1 \
+      setsid docker compose up -d --no-deps pulserill >/dev/null 2>&1 \
+        || { setsid docker compose rm -sf pulserill; setsid docker compose up -d --no-deps pulserill; } >/dev/null 2>&1 \
         || log "ERROR: PulseRill is stopped; start it with 'docker compose up -d'"
     }
     stopped=""
@@ -338,7 +383,7 @@ case "$cmd" in
     trap 'exit 1' INT TERM HUP PIPE
     compose stop pulserill; stopped=1
     out="$(operator_name="$copier" operator "$img" "$(volume)" backup /backups --copy-only)" || die "backup failed; nothing was changed"
-    healthy=1; wait_healthy 120 || { healthy=""; log "ERROR: PulseRill did not become healthy after the copy"; }
+    healthy=1; wait_healthy 120 --no-deps pulserill || { healthy=""; log "ERROR: PulseRill did not become healthy after the copy"; }
     trap - EXIT INT TERM HUP PIPE
     copy="$(node_free_basename unverified "$out")"
     # A release from before --copy-only ignores it and has made a verified backup.
@@ -347,8 +392,15 @@ case "$cmd" in
       out="$(operator "$img" "$(volume)" complete "/backups/$copy")" \
         || die "the copy could not be verified and is NOT a backup: $BACKUPS/$copy. PulseRill was started again. If the check found damage, the live database probably has it too: keep your earlier backups"
     fi
-    log "done: $BACKUPS/$(node_free_basename backup "$out")"
-    snapshot_if_enabled "$(node_free_basename backup "$out")" || die "ClickHouse backup failed. The verified SQLite backup remains available"
+    name="$(node_free_basename backup "$out")"
+    log "done: $BACKUPS/$name"
+    if [ -n "$(env_value SNAPSHOT)" ]; then
+      snapshot_if_enabled "$name" || die "the ClickHouse backup failed; $BACKUPS/$name is complete without it"
+    elif [ -n "$archive" ]; then
+      { prepare_archives "$img" && archive_clickhouse "$name"; } || die "the ClickHouse backup failed; $BACKUPS/$name is complete without it"
+    elif has_clickhouse; then
+      log "NOTE: this backup has the accounts, settings, credentials and incidents. It does not have the traces, metrics and events in ClickHouse (see Backups in README.md)"
+    fi
     [ -n "$healthy" ] || die "PulseRill is not healthy; see 'docker compose logs pulserill'"
     ;;
   update|upgrade)
@@ -358,11 +410,12 @@ case "$cmd" in
     ensure_clickhouse
     [ "$new" != "$old" ] || die "$new is already the configured image"
     log "updating $old (version $(image_version "$old")) -> $new (version $(image_version "$new"))"
+    has_clickhouse || log "NOTE: traces move to ClickHouse and start empty there. The metric and event history is copied. The backup keeps the old traces"
     # A new update replaces what ./pulserill.sh rollback would undo. Cleared
     # before stopping, so an interrupted update never leaves a rollback to an
     # older backup; restored if this update stops before switching.
     remember_env
-    unchanged() { revert_env; compose up -d; die "$1; nothing was changed"; }
+    unchanged() { revert_env; start_pulserill; die "$1; nothing was changed"; }
     set_env PULSERILL_ROLLBACK_IMAGE "" PULSERILL_ROLLBACK_BACKUP ""
     compose stop pulserill || unchanged "could not stop PulseRill"
     # The backup is taken by the release being replaced. Neither release's
@@ -371,10 +424,7 @@ case "$cmd" in
     # The new release must be able to read and restore this backup.
     operator "$new" "$(volume)" verify "/backups/$(basename "$path")" >/dev/null \
       || unchanged "the new image cannot verify the backup"
-    case ":$(env_value COMPOSE_FILE):" in
-      *:clickhouse.yaml:*|*:clickhouse-managed.yaml:*)
-        snapshot_if_enabled "$(basename "$path")" || unchanged "ClickHouse backup failed" ;;
-    esac
+    ! has_clickhouse || snapshot_if_enabled "$(basename "$path")" || unchanged "ClickHouse backup failed"
     cp -p .env.previous .env.rollback || unchanged "could not save rollback settings"
     # One rewrite switches the image and records the rollback, so
     # ./pulserill.sh rollback also recovers an update interrupted after this.
@@ -417,8 +467,9 @@ case "$cmd" in
     img="$(image)"
     if [ "$#" -gt 0 ] && [ "$1" != --clickhouse ]; then img="$1"; shift; fi
     if [ "$#" -eq 1 ] && [ "$1" = --clickhouse ]; then
-      [ -n "$(env_value SNAPSHOT)" ] || die "set PULSERILL_CLICKHOUSE_BACKUP_S3 first"
-      with_clickhouse=1
+      if [ -z "$(env_value MANAGED)" ] && [ -f "$ARCHIVES/$(basename "$src").tar" ]; then with_clickhouse=local
+      elif [ -n "$(env_value SNAPSHOT)" ]; then with_clickhouse=s3
+      else die "no ClickHouse backup $ARCHIVES/$(basename "$src").tar, and PULSERILL_CLICKHOUSE_BACKUP_S3 is not set"; fi
     elif [ "$#" -gt 0 ]; then die "unexpected restore arguments"; fi
     case "$src" in "$BACKUPS"/*) ;; *) die "the backup must be inside $BACKUPS" ;; esac
     ensure_image "$img"
@@ -437,7 +488,7 @@ case "$cmd" in
       || { docker volume rm "$target" >/dev/null 2>&1 || true; die "backup verification failed; nothing was changed"; }
     compose stop pulserill
     if ! operator "$img" "$target" restore "/backups/${src#"$BACKUPS"/}"; then
-      [ -n "${PULSERILL_NO_RESTART:-}" ] || { compose up -d; die "restore failed; still running from volume $(volume) (new volume $target left for inspection)"; }
+      [ -n "${PULSERILL_NO_RESTART:-}" ] || { start_pulserill; die "restore failed; still running from volume $(volume) (new volume $target left for inspection)"; }
       die "restore failed; new volume $target left for inspection"
     fi
     remember_env
@@ -465,9 +516,10 @@ case "$cmd" in
       log "the restore failed or the restored installation did not become healthy"
       compose stop pulserill
       [ -z "${PULSERILL_NO_RESTART:-}" ] || die "restored volume $target did not become healthy; .env is back as it was and PulseRill is stopped ($target kept for inspection)"
-      wait_healthy 180 || die "restored volume $target did not become healthy; .env is back to volume $(volume), but that did not become healthy either"
+      wait_healthy 180 || { start_pulserill; die "restored volume $target did not become healthy; .env is back to volume $(volume), but that did not become healthy either"; }
       die "restored volume $target did not become healthy; switched back to volume $(volume), which is running again ($target kept for inspection)"
     fi
+    [ -n "$with_clickhouse" ] || [ -n "${PULSERILL_REVERT:-}" ] || log "NOTE: traces, metrics and events were not restored; ClickHouse has what it had before. Add --clickhouse to restore them too, from a backup that has them"
     log "running from $target${kept:+. The previous volume is kept; remove it with 'docker volume rm' once you no longer need it}"
     ;;
   *)

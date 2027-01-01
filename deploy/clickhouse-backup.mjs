@@ -29,7 +29,11 @@ async function snapshot(action, name) {
     sql += " SETTINGS base_backup = S3({base:String})";
   }
   // The instance role signs these requests; ClickHouse 26 refuses that by default.
-  const [job] = await db.query(sql + " ASYNC", args, 86400000, { s3_allow_server_credentials_in_user_queries: 1 });
+  const [job] = await db.query(sql + " ASYNC", args, 86400000, {
+    s3_allow_server_credentials_in_user_queries: 1,
+    // Gives up on an unreachable bucket after about three minutes, not hours.
+    backup_restore_s3_retry_attempts: 30,
+  });
   if (!job?.id) throw Error();
   const end = Date.now() + 24 * 3600000;
   while (Date.now() < end) {

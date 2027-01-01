@@ -49,13 +49,28 @@ function matches(metric: string, outcome: string) {
   return true;
 }
 
+// Most apps send no server spans, and working out which periods the SDK covers
+// costs more than the chart itself. An app that has them keeps them for long.
+const traced = new WeakMap<Store, Set<string>>();
+async function hasRequestSpans(store: Store, { app, environment }: Query) {
+  if (store.memoryTraces) return true;
+  let known = traced.get(store);
+  if (!known) traced.set(store, (known = new Set()));
+  const key = JSON.stringify([app, environment]);
+  if (!known.has(key) && (await traceReader().query(
+    `SELECT 1 FROM ${traceTable("service_minute")} WHERE app={app:String} AND environment={env:String} LIMIT 1`,
+    { app, env: environment })).length) known.add(key);
+  return known.has(key);
+}
+
 // An SDK request counter takes precedence for the service's reported
 // minutes and an hour after receipt, independently of method, outcome and
 // instance filters. Compact overlapping intervals before sending them.
 async function ownRequests(store: Store, q: Query, from: number, to: number, sdk: Store | MetricHistory) {
+  // As query parameters 3,900 periods fit into the 128 KiB that ClickHouse takes.
   const rows = sdk instanceof MetricHistory
-    ? await sdk.ownRequests(q, from, to, 10001) : memoryOwnRequests(store, q, from, to);
-  if (rows.length > 10000) throw new MonitorError(413, "query_series_too_large");
+    ? await sdk.ownRequests(q, from, to, 3901) : memoryOwnRequests(store, q, from, to);
+  if (rows.length > 3900) throw new MonitorError(413, "query_series_too_large");
   const owned = new Map<string, [number, number][]>();
   for (const { service, start, stop } of rows) {
     const periods = owned.get(service) ?? [];
@@ -83,7 +98,7 @@ function memoryOwnRequests(store: Store, q: Query, from: number, to: number) {
         (PARTITION BY service ORDER BY bucket) AS run FROM coverage
     )
     SELECT service, MIN(bucket) AS start, MAX(stop) AS stop
-    FROM contiguous GROUP BY service, run LIMIT 10001`,
+    FROM contiguous GROUP BY service, run LIMIT 3901`,
     step, q.app, q.environment, step, floor(from - hour - 300000, step), to,
     ...(q.service ? [q.service] : []),
   );
@@ -117,15 +132,14 @@ async function samples(store: Store, q: Query, edges: number[], owned: Awaited<R
     params[key] = q[key]!;
     where.push(key + " = {" + key + ":String}");
   }
-  let join = "";
   if (owned.size) {
-    params.owned = JSON.stringify([...owned]);
-    join = `GLOBAL LEFT JOIN (
-        SELECT entry.1 AS id, entry.2 AS periods
-        FROM (SELECT arrayJoin(JSONExtract({owned:String},
-          'Array(Tuple(String, Array(Tuple(Int64, Int64))))')) AS entry)
-      ) AS sdk ON m.service = sdk.id`;
-    where.push("NOT arrayExists(period -> ms >= period.1 AND ms < period.2, sdk.periods)");
+    // Service names hold no character that needs an escape (protocol.ts).
+    params.owners = "['" + [...owned.keys()].join("','") + "']";
+    params.owned = "[" + [...owned.values()].map(periods =>
+      "[" + periods.map(period => "(" + period.join() + ")").join() + "]").join() + "]";
+    // Entry 0 of an array, for a service that is not listed, is empty.
+    where.push(`NOT arrayExists(period -> ms >= period.1 AND ms < period.2,
+      {owned:Array(Array(Tuple(Int64, Int64)))}[transform(service, {owners:Array(String)}, arrayEnumerate({owners:Array(String)}), 0)])`);
   }
   if (q.metric === "http.errors") where.push("outcome IN ('server_error','timeout')");
   if (q.metric === "http.timeouts") where.push("outcome = 'timeout'");
@@ -148,12 +162,12 @@ async function samples(store: Store, q: Query, edges: number[], owned: Awaited<R
     `WITH toInt64(toUnixTimestamp(minute)) * 1000 AS ms
      SELECT ${dimensions.join(", ")}, max(ms) AS stamp, sum(requests) AS n,
        sum(duration_us) AS micros, sumForEachMerge(buckets) AS histogram
-     FROM ${traceTable("service_minute")} AS m ${join}
+     FROM ${traceTable("service_minute")}
      WHERE app={app:String} AND environment={env:String}
        AND minute >= fromUnixTimestamp64Milli({from:Int64})
        AND minute < fromUnixTimestamp64Milli({to:Int64})
        ${where.map(w => "AND " + w).join(" ")}
-     GROUP BY ${group.join(", ")} LIMIT {cap:UInt32} SETTINGS join_use_nulls=0`, params,
+     GROUP BY ${group.join(", ")} LIMIT {cap:UInt32}`, params,
   );
   if (rows.length === params.cap) throw new MonitorError(413, "query_series_too_large");
   return rows;
@@ -301,9 +315,9 @@ export async function readMetrics(
   while (true) {
     try {
       const windows = traceWindows(q, periods);
-      const [answer, owned] = await Promise.all([read(), windows &&
-        ownRequests(store, q, Math.min(...windows.edges), Math.max(...windows.edges), sdk)]);
-      return windows ? await withTraces(store, q, answer, sdk, windows, owned!) : answer;
+      const [answer, owned] = await Promise.all([read(), windows && hasRequestSpans(store, q).then(found => found ?
+        ownRequests(store, q, Math.min(...windows.edges), Math.max(...windows.edges), sdk) : undefined)]);
+      return windows && owned ? await withTraces(store, q, answer, sdk, windows, owned) : answer;
     } catch (error) {
       if (!(error instanceof MonitorError && error.code === "query_series_too_large" &&
           q.aggregate !== "route" && coarsen())) throw error;

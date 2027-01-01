@@ -11,6 +11,8 @@ import { configuration } from "../dist/src/config.js";
 import { copyHistory, historyEvents, historyRuntime, raiseVersion } from "../dist/src/history.js";
 import { MetricHistory } from "../dist/src/metric-history.js";
 import { Store } from "../dist/src/store.js";
+import { readMetrics } from "../dist/src/trace-metrics.js";
+import { traceRow } from "../dist/src/trace-row.js";
 import { qualificationDirectory, qualificationReport } from "./qualification-directory.mjs";
 
 assert(process.env.PULSERILL_TEST_DB_CONTAINER && /^qa_/.test(process.env.HM_CLICKHOUSE_DATABASE ?? ""),
@@ -35,15 +37,18 @@ for (const sql of historySchema()) await admin.command(sql);
 
 // A seeded generator: a failure names the query that shows it.
 let seed = 20260101;
-const random = n => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+// From its high bits: the low ones repeat after a few calls.
+const random = n => Math.floor((seed = (seed * 48271) % 2147483647) / 2147483647 * n);
 const pick = list => list[random(list.length)];
 
 const scopes = [{ app: "shop", environment: "production" }, { app: "shop", environment: "it's \\ test".replace(/[^a-z]/g, "") }];
 const services = ["api", "web"];
+// One sends only spans, one its own counters for a part of the time.
+const traced = ["spans-only", "sometimes"];
 const routes = ["/orders/:id", "/it's/\\:b", "/health"];
 function register(store) {
   const tokens = new Map();
-  for (const scope of scopes) for (const service of services) {
+  for (const scope of scopes) for (const service of [...services, ...traced]) {
     store.register({ ...scope, service, type: "api", displayName: service, dependencies: [], expectedCadenceSeconds: 60,
       metricNames: ["http.requests", "http.errors", "http.duration", "http.active"], labels: { route: routes } });
     tokens.set(JSON.stringify([scope, service]), store.issue({ role: "ingest", owner: "qa", scopes: [scope], service }).token);
@@ -66,9 +71,9 @@ function packet(scope, service, instance, end, sequence) {
     ],
   };
 }
-function ingest(stores, tokens, from, to, step, sequence = 1, each) {
+function ingest(stores, tokens, from, to, step, sequence = 1, each, senders = services) {
   for (let at = from; at < to; at += step, sequence++) {
-    for (const scope of scopes) for (const service of services) for (const instance of ["pod-1", "pod-2"]) {
+    for (const scope of scopes) for (const service of senders) for (const instance of ["pod-1", "pod-2"]) {
       const batch = packet(scope, service, instance, at - 100, sequence);
       const events = { version: 1, ...scope, service, instance, boot: batch.boot, sequence, start: batch.start, end: batch.end,
         events: [{ code: "recovered", severity: "info", durationMs: random(1000) / 3 }, { code: "timeout", severity: "error" }] };
@@ -82,7 +87,43 @@ function ingest(stores, tokens, from, to, step, sequence = 1, each) {
   }
   return sequence;
 }
+/** Ten thousand spans of every service, at random times. */
+async function trace(reference, from, to) {
+  const rows = Array.from({ length: 10000 }, () => {
+    const scope = scopes[0], end = from + random(to - from), ms = pick([3, 30, 700, 40000]);
+    return traceRow({ ...scope, service: pick([...services, ...traced]), instance: pick(["pod-1", "pod-2"]) }, {
+      name: "orders", traceId: randomBytes(16).toString("hex"), spanId: randomBytes(8).toString("hex"), kind: "server", start: end - ms, durationMs: ms,
+      attributes: { "http.request.method": pick(["GET", "POST"]), "http.response.status_code": pick([200, 200, 404, 500, 504]) },
+    }, { attributes: {} }, end + 10, 7, true);
+  });
+  reference.memoryTraces.rows.push(...rows);
+  await clickHouse("write").insert("spans", rows, randomBytes(32).toString("hex"));
+}
 const errorCode = error => { if (error?.code && error.statusCode) return { error: error.code }; throw error; };
+// Floating sums depend on the order of addition in the last digits.
+const plain = value => JSON.parse(JSON.stringify(value ?? null, (_, v) =>
+  typeof v === "number" && !Number.isInteger(v) ? Number(v.toPrecision(12)) : v));
+/** What the API answers: the SDK's counters and, where there are none, requests counted from spans. */
+async function compareRequests(reference, store, count, from, to, name) {
+  let points = 0, errors = 0;
+  for (let i = 0; i < count; i++) {
+    const width = pick([10 * minute, hour, 6 * hour, day]);
+    const start = from + random(Math.max(1, Math.floor((to - from - width) / 1000) + 1)) * 1000;
+    const q = { ...scopes[random(8) ? 0 : 1], from: start, to: start + width, limit: pick([50, 5000]),
+      resolution: pick([minute, 5 * minute, hour]), metric: pick(["http.requests", "http.errors", "http.timeouts", "http.duration"]), downsample: "1",
+      ...(random(2) ? { service: pick([...services, ...traced]) } : {}), ...(random(4) ? {} : { instance: "pod-1" }),
+      ...(random(4) ? {} : { method: pick(["GET", "POST"]) }), ...(random(3) ? {} : { compare: "previous" }),
+      ...(random(4) ? { aggregate: pick(["1", "all", "route"]) } : {}) };
+    const expected = await readMetrics(reference, { ...q }, () => false).catch(errorCode);
+    const actual = await readMetrics(store, { ...q }, () => false).catch(errorCode);
+    assert.deepEqual(plain(actual), plain(expected), `${name} ${JSON.stringify(q)}`);
+    if (expected.error) errors++;
+    else points += expected.points.length;
+  }
+  assert(points > 100, `the comparison read ${points} points and ${errors} errors`);
+  report.checks[name] = { queries: count, points, sameErrors: errors };
+  save();
+}
 async function compare(reference, history, count, from, to, name) {
   let points = 0, errors = 0;
   for (let i = 0; i < count; i++) {
@@ -98,9 +139,6 @@ async function compare(reference, history, count, from, to, name) {
     for (const [method, query] of [["metrics", q], ["metricTotal", q], ["metricComparison", q], ["routeTotals", routed]]) {
       const expected = await (async () => reference[method](query))().catch(errorCode);
       const actual = await history[method](query).catch(errorCode);
-      // Floating sums depend on the order of addition in the last digits.
-      const plain = value => JSON.parse(JSON.stringify(value ?? null, (_, v) =>
-        typeof v === "number" && !Number.isInteger(v) ? Number(v.toPrecision(12)) : v));
       assert.deepEqual(plain(actual), plain(expected), `${name} ${method} ${JSON.stringify(query)}`);
       if (expected?.error) errors++;
       else points += Array.isArray(expected) ? expected.length : Number(!!expected);
@@ -167,6 +205,10 @@ try {
   Date.now = () => simulated;
   try {
     ingest([store, reference], tokens, now, through, 5 * minute, sequence, at => { simulated = at; store.cleanup(at); });
+    for (const part of [hour, 4 * hour]) {
+      simulated = now + part + hour;
+      ingest([store, reference], tokens, now + part, simulated, 5 * minute, sequence + part / minute, undefined, ["sometimes"]);
+    }
     simulated = through;
   } finally { Date.now = real; }
   for (let i = 0; store.one("SELECT 1 FROM history_pending"); i++) {
@@ -177,6 +219,9 @@ try {
   Date.now = () => through;
   try {
     await compare(reference, new MetricHistory(store), 150, began, through, "afterMoreTraffic");
+    await compareRequests(reference, store, 100, now, through, "requestsWithoutSpans");
+    await trace(reference, now, through);
+    await compareRequests(reference, store, 400, now, through, "requestsWithSpans");
     for (const scope of scopes) {
       const q = { ...scope, from: began, to: through };
       const events = await historyEvents(store, q, 100000);

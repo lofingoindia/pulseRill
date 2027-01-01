@@ -267,10 +267,12 @@ export class Store {
   readonly demand: TraceDemand;
   diskStatus: "normal" | "low_disk" | "disk_full" = "normal";
   clickhouseUnavailable = false;
+  /** False until ClickHouse has the tables: reads may work, traces are refused. */
+  tracesReady = true;
   /** When traces were last missing: ClickHouse was down or refused writes. */
   tracesLostAt = -Infinity;
   get clickhouseStatus() {
-    return this.clickhouseUnavailable ? "unavailable" as const : this.diskStatus;
+    return this.clickhouseUnavailable || !this.tracesReady ? "unavailable" as const : this.diskStatus;
   }
   recordTraces(results: TraceResult[], now = Date.now()) {
     this.transaction(() => {

@@ -43,10 +43,10 @@ export async function traceRuntime(store: Store) {
     } catch (error) {
       if (!(error instanceof ClickHouseError)) throw error;
       if (!ready) store.warn({ reason: error.reason }, "clickhouse_unavailable");
-    } finally { provisioning = false; }
+    } finally { provisioning = false; store.tracesReady = ready; }
   }
   await provision();
-  if (!ready) store.clickhouseUnavailable = true;
+  store.clickhouseUnavailable = !ready;
   // An outage may have ended just before this start: an open trace incident
   // resolves only on a full window of evidence.
   store.tracesLostAt = Date.now();

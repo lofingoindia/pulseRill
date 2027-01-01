@@ -699,4 +699,9 @@ test("one snapshot covers all services, rejects invalid results and alerts the o
   assert.equal(store.clickhouseStatus, "normal");
   assert.equal(evidence().signals.requests, 10);
   assert.equal(queries.length, 5);
+  // Reads work, but every trace is refused until ClickHouse has its tables.
+  store.tracesReady = false;
+  await refreshTraceHealth(store, now + 1000);
+  assert.equal(store.clickhouseStatus, "unavailable");
+  assert.equal(store.tracesLostAt, now + 1000);
 });

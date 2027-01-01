@@ -15,7 +15,7 @@ Contains SDK version 1.1.1.
 - `./pulserill.sh backup --clickhouse` and `restore --clickhouse` include traces, metrics and events, on the local disk or in S3.
 - A limit on trace requests per credential, `HM_TRACE_REQUESTS_PER_MINUTE` (6,000).
 - `GET /v1/capacity` and the Console say how many accepted packets wait for ClickHouse, in `delivery`.
-- The Console says on every page when ClickHouse is not reachable or its disk is almost full. Each event of `GET /v1/stream` carries this state as `clickhouse`.
+- The Console says on every page when ClickHouse does not answer or its disk is almost full. Each event of `GET /v1/stream` carries this state as `clickhouse`.
 - Experimental: separate HTTPS ingest gateways with replicated shards and Keeper, and older spans on S3.
 - SDK 1.1.1 preserves trace packets on timeout. Lists and details check completeness on read. Trace admission uses a per-app span rate.
 - Two guides, [Node.js monitoring](docs/nodejs-monitoring.md) and an [OpenTelemetry tracing walkthrough](docs/opentelemetry-tracing.md), and an [index of all documentation](docs/README.md).

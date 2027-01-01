@@ -61,7 +61,7 @@ export async function refreshTraceHealth(store: Store, now = Date.now()) {
     snapshots.set(store, next);
     store.clickhouseUnavailable = false;
     failedOnce.delete(store);
-    if (store.diskStatus === "disk_full") store.tracesLostAt = now;
+    if (store.diskStatus === "disk_full" || !store.tracesReady) store.tracesLostAt = now;
   } catch (error) {
     // One slow or failed query is no outage: the last snapshot serves once more.
     if (snapshots.has(store) && !failedOnce.has(store)) {

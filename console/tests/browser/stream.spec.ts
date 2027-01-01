@@ -16,7 +16,7 @@ test("an outage of ClickHouse is named, and no service reads as never connected"
   try {
     store.clickhouseUnavailable = true;
     await open();
-    await expect(page.getByText("ClickHouse is not reachable.")).toBeVisible();
+    await expect(page.getByText("ClickHouse is not answering.")).toBeVisible();
     await expect(row).toContainText("ClickHouse unavailable");
     await expect(row).not.toContainText("Awaiting");
     store.clickhouseUnavailable = false;

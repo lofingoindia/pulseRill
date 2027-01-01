@@ -4,6 +4,9 @@
 # Callers set RC (image) before sourcing; RESULTS may be overridden.
 set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# Below 15% free PulseRill rightly accepts no traces, and the run needs about 4 GB.
+df --output=avail,size "$(docker info -f '{{.DockerRootDir}}')" | awk 'NR == 2 { exit $1 < $2 * 0.15 + 4194304 }' ||
+  { echo "Docker's disk needs 15% + 4 GB of free space" >&2; exit 2; }
 ID="pq$(date +%s)"
 WORK="$(mktemp -d)"
 DEPLOY="$WORK/deploy" STATE="$WORK/state" Q="$REPO/scripts/docker-qualification"

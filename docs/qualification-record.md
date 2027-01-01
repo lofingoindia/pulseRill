@@ -39,7 +39,7 @@ What was run on which commit, with what result, and what was not run. The comman
 | OTLP decode, throughput and memory | `npm run measure:otlp` | 6,900 spans/s from two clients; [details](testing-and-performance.md#otlp-interoperability-and-measurements) |
 | Size of metric rows in SQLite, SDK smoke benchmark and the tests of the benchmark | `npm run measure:storage`, `npm run benchmark`, `npm run test:bench` | pass |
 | ClickHouse alone in 4 GB with 100 million small generated spans of one day | `HM_BENCH_SPANS=100000000 HM_BENCH_CONCURRENCY=64 npm run bench:traces` | 92,000 spans/s, none missing or double (script of commit `4fb02bf`). Slowest of ten reads of 50 traces after the load, one at a time: newest 138 ms, of a service 121 ms, failed ones of a service 985 ms, slow ones of a route 1,762 ms, by attribute 1,470 ms. One trace 54 ms, chart of the day 297 ms |
-| One hour in real time | `npm run qualify:soak` | 3,600 orders and bookings through RabbitMQ and BullMQ, with an outage of 11 s and a backup: no error, and every one in the history. Chart reads p99 26 ms, orders done after p99 29 ms; PulseRill used at most 198 MiB and 2.4% of one CPU |
+| One hour in real time | `npm run qualify:soak` | 3,600 orders and bookings through RabbitMQ and BullMQ, with an outage of 11 s and a backup: no error, and every one in the history. Chart reads p99 26 ms, orders done after p99 29 ms; PulseRill without ClickHouse used at most 198 MiB and 2.4% of one CPU |
 
 ### Sent, acknowledged and stored
 
@@ -78,7 +78,7 @@ Attempts on the commit above and on earlier commits of this release, with their 
 | Loss of power, a dying disk | Killing a process does not simulate them. [What can be lost](clickhouse.md#writes-limits-and-outages) |
 | arm64, other Linux distributions, a network disk | Only the machine above was used |
 | Alert delivery to the real Slack and Discord | Tested against local receivers |
-| [The CPU budget of the SDK](../bench/overhead/README.md) | The release gate is not met: 1.75 µs of CPU per operation with metrics against a budget of 1.5, with traces within the budget. The same as before this release, and level with the metrics SDK of OpenTelemetry |
+| [The CPU budget of the SDK](../bench/overhead/README.md) | The release gate is not met: 1.72 to 1.97 µs of CPU per operation with metrics against a budget of 1.5; with traces within their budget of 3. The comparison with OpenTelemetry and the latency with real I/O are undecided; writes got 0.8 ms slower at p95. A direct comparison with the SDK before this release showed no difference in CPU |
 
 Known and left as it is:
 

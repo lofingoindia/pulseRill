@@ -8,11 +8,16 @@ metrics cases still FAIL (95 % lower bounds 1.57-2.05 µs per operation against
 a 1.5 µs budget) and their tracing cases PASS (upper bounds 1.92-2.84 µs
 against 3.0 µs). Those runs predate later SDK optimizations.
 
-Counted run 6, the first under v5 and with the optimized SDK, was stopped by
-the deadline before the real-I/O and stress cases: `metrics-healthy` 1.86,
-`metrics-down` 2.11 and `metrics-unresponsive` 2.56 µs per operation, the traces
-1.96 to 2.53. Counted run 7 (commit
-`dc42821`, January 2027) is the first with every case. It ended in FAIL:
+Counted run 6, the first under v5 and with the optimized SDK, ended
+INCONCLUSIVE with two gates in FAIL. The A/A check needed its retry, so the run
+hit the 1200 s deadline before the real-I/O and stress cases. Its metrics cases
+in µs per operation: `metrics-healthy` 1.86 [1.49, 2.22] INCONCLUSIVE,
+`metrics-down` 2.11 [1.88, 2.35] FAIL, `metrics-unresponsive` 2.56 [2.16, 2.96]
+FAIL.
+
+Counted run 7 (commit `dc42821`, January 2027) is the first with every case. Its
+collector stores traces and metrics in ClickHouse, those of the runs before it in
+SQLite. It ended in FAIL:
 
 | Case                   | Verdict      | Added CPU µs per operation (95 % CI) | Budget |
 | ---------------------- | ------------ | ------------------------------------ | ------ |
@@ -23,11 +28,24 @@ the deadline before the real-I/O and stress cases: `metrics-healthy` 1.86,
 | `tracing-down`         | PASS         | 1.48 [1.27, 1.69]                    | 3.0    |
 | `tracing-unresponsive` | PASS         | 1.92 [1.71, 2.13]                    | 3.0    |
 
-The real-I/O cases and `tracing-stress` are INCONCLUSIVE: the machine could not
-resolve 0.25 ms on most routes, and the collector's quotas made the SDK drop
-spans in the stress case, every one of them counted in `stats()`. `bench:abba`
-saw no difference between this SDK and the one before the move to ClickHouse
-(`5b03317`) in any of its cases.
+The latency with real I/O is INCONCLUSIVE by its gate, because the A/A check
+resolved 0.25 ms on one of six routes only, but four routes got slower by more
+than their interval:
+
+| Case    | Route    | Added p95 ms (95 % CI) |
+| ------- | -------- | ---------------------- |
+| `io-10` | read     | 0.18 [0.04, 0.33]      |
+| `io-10` | write    | 0.83 [0.52, 1.14]      |
+| `io-10` | outbound | 0.20 [0.05, 0.35]      |
+| `io-50` | write    | 2.10 [0.75, 3.45]      |
+
+Comparing the baseline with itself gave ±3.1 ms for the writes of `io-50`, so that
+row says little. The [GO reading](#how-a-verdict-is-reached) would fail on `io-10`
+even without the CPU gates. `tracing-stress` is INCONCLUSIVE: the collector's quotas
+made the SDK drop spans, every one of them counted in `stats()`.
+
+`bench:abba` saw no difference in CPU between this SDK and the one before the move
+to ClickHouse (`5b03317`) in any of its cases.
 
 **Do not read the rows as the cost of an outage.** The cases differ only in
 the answer to one export per process pair. Measured on its own, an export takes
@@ -116,7 +134,8 @@ use) and the outbound call with `span()`, with runtime metrics on. That is
 the route's queries + 1 span on the outbound route, weighted by the mix;
 `operationsPerRequest()` computes it from `preregistration.json`). The arms
 are pinned to one CPU each; the load generator, the collector and its ClickHouse
-are pinned to the other CPUs. Nothing reserves those two CPUs, so the kernel and other
+are pinned to the other CPUs. Docker's own port proxy is not pinned, which can add
+a little noise to both arms. Nothing reserves those two CPUs, so the kernel and other
 tenants can still run there. Running both at once means such host noise
 (other tenants, frequency changes) hits both arms alike, which is the point of
 the method (Bulej et al., *Duet Benchmarking*, ICPE 2020).

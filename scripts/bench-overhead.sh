@@ -13,6 +13,7 @@
 # existing build; such a run is never counted.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+[[ -n "${PULSERILL_TEST_DB_CONTAINER:-}" ]] || { echo "run this with: npm run bench:overhead" >&2; exit 2; }
 # run.mjs counts a run only if this stamp names the commit under test and the
 # token this invocation passes it, so a later build or a direct run.mjs
 # launch cannot reuse it.
@@ -43,7 +44,7 @@ if (( ${#allowed[@]} >= 4 )); then
   export BENCH_LOAD_CORES
   BENCH_LOAD_CORES=$(IFS=,; echo "${allowed[*]:2}")
   # The collector's ClickHouse is a container, which does not inherit taskset.
-  docker update --cpuset-cpus "$BENCH_LOAD_CORES" "${PULSERILL_TEST_DB_CONTAINER:?run this through scripts/with-test-clickhouse.sh}" >/dev/null || exit 2
+  docker update --cpuset-cpus "$BENCH_LOAD_CORES" "$PULSERILL_TEST_DB_CONTAINER" >/dev/null || exit 2
   exec "${deadline[@]}" taskset -c "$BENCH_LOAD_CORES" node bench/overhead/run.mjs "$@"
 fi
 echo "warning: taskset or 4 allowed CPUs unavailable; running unpinned (never counted)" >&2

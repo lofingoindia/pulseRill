@@ -241,8 +241,10 @@ export function mountAuth(app: FastifyInstance, identity: Identity) {
     const { user } = identity.read(request);
     return {
       sessions: store.all(
-        "SELECT created,touched,expires FROM console_sessions WHERE user_id=? ORDER BY created DESC LIMIT 10",
+        "SELECT created,touched,expires FROM console_sessions WHERE user_id=? AND verified=1 AND expires>? AND touched>? ORDER BY created DESC LIMIT 10",
         user.id,
+        Date.now(),
+        Date.now() - 1800000,
       ),
       audit: store.all(
         "SELECT at,action,target FROM console_audit WHERE actor=? OR target=? ORDER BY id DESC LIMIT 50",

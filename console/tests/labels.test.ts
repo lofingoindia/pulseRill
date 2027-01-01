@@ -48,10 +48,7 @@ test("known enum values map to plain labels; unknown ones stay readable", () => 
   assert.equal(filterValueLabel("captureReason", "error"), "Error");
   assert.equal(filterValueLabel("captureReason", "slow"), "Slow");
   assert.equal(filterValueLabel("captureReason", "sampled"), "Sampled");
-  assert.equal(
-    filterValueLabel("captureReason", "legacy"),
-    "Not recorded (older SDK)",
-  );
+  assert.equal(filterValueLabel("captureReason", "legacy"), "Not recorded");
   assert.equal(filterValueLabel("boundary", "public"), "Public request");
   assert.equal(filterValueLabel("error", "server_error"), "Server error");
   assert.equal(filterValueLabel("kind", "worker"), "Background job");
@@ -119,14 +116,21 @@ test("traces show that a service sends data, not that its heartbeats still arriv
     freshness: number | null,
     reportingInstances: number,
     fromTraces = true,
+    reason = "",
   ) =>
     connectionState({
       freshness,
       freshnessMs: 120000,
       coverage: { reportingInstances },
       signals: { fromTraces },
+      reason,
     } as Service).label;
   assert.equal(label(null, 0, false), "Awaiting SDK");
+  // Only ClickHouse knows whether it sends traces.
+  assert.equal(
+    label(null, 0, false, "clickhouse_unavailable"),
+    "ClickHouse unavailable",
+  );
   assert.equal(label(null, 0), "Receiving traces");
   assert.equal(label(15000, 1), "Receiving");
   assert.equal(label(600000, 0), "Stale data");

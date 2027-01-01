@@ -353,7 +353,7 @@ test("ux: trace filters use plain labels and still filter", async ({
   const reason = filters.getByRole("combobox", { name: "Why it was kept" });
   await reason.press("ArrowDown");
   const container = reason.locator("..");
-  for (const label of ["Sampled", "Error", "Slow", "Not recorded (older SDK)"])
+  for (const label of ["Sampled", "Error", "Slow", "Not recorded"])
     await expect(
       container.getByRole("option", { name: label, exact: true }),
     ).toBeVisible();

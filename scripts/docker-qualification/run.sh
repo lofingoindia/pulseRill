@@ -112,7 +112,7 @@ check "the running container uses the restored volume" bash -c "docker inspect -
 check "rolled back to the RC" equals "$(running_version)" "$(docker run --rm --entrypoint node "$RC" /app/dist/src/operator.js version)"
 check "rolled-back schema is the RC schema" equals "$(schema)" "$OLD_SCHEMA"
 dc stop pulserill >/dev/null 2>&1
-check "every pre-update row is back after the rollback" digest rolledback.json old-schema.json
+check "every pre-update row is back after the rollback" digest rolledback.json old-schema.json exact
 dc up -d --wait --wait-timeout 120 >/dev/null 2>&1
 check "rolled-back data is exactly the pre-update backup" expect_console 25
 check "the migrated volume is kept" docker volume inspect "$PRE_UPDATE_VOLUME"

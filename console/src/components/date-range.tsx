@@ -97,7 +97,7 @@ export function DateTimeRange({
   };
   const choose = (key: string) => {
     if (key > todayKey) return;
-    setFocused(key);
+    move(key);
     if (end === null && key >= start) setEnd(key);
     else {
       setStart(key);

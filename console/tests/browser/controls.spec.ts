@@ -293,8 +293,12 @@ test("tabs, custom checkbox, date-time range and danger button in both themes", 
           ).toLocaleDateString(undefined, { month: "long", year: "numeric" });
         }),
       );
-      await page.keyboard.press("PageDown");
-      await page.keyboard.press("PageDown");
+      // So does one after a click on a day of the month before or after.
+      const outside = grid.locator(".outside").first();
+      while (!(await outside.count())) await page.keyboard.press("PageUp");
+      await outside.click();
+      await expect(grid.locator(":focus")).toHaveCount(1);
+      while (!(await today.count())) await page.keyboard.press("PageDown");
       await today.click();
       await expect(today).toBeFocused();
       await page.keyboard.press("ArrowLeft");

@@ -250,7 +250,7 @@ archive_clickhouse() { # archive_clickhouse NAME
   read -r total free < <(df -Pk "$ARCHIVES" | awk 'NR == 2 { print $2, $4 }')
   # Below this PulseRill warns, and a little later it removes the oldest day.
   if [ $((free - need)) -lt $((total / 4)) ]; then
-    log "ERROR: a ClickHouse backup needs $((need / 1048576 + 1)) GiB, and a quarter of the disk must stay free after it. Remove old files from $ARCHIVES, or make it a symlink to another disk"
+    log "ERROR: a ClickHouse backup needs $((need / 1048576 + 1)) GiB, and a quarter of the disk must stay free after it. Delete old archives in $ARCHIVES, or mount another disk there"
     return 1
   fi
   clickhouse_local "BACKUP DATABASE pulserill TO File('/backups/partial-$1.tar')" >/dev/null \
@@ -339,7 +339,7 @@ case "$cmd" in
     else
       [ -t 0 ] || die "creating the Owner needs an interactive terminal; run ./pulserill.sh install from one"
       log "create the Owner account (the password is never shown or stored in plain text)"
-      compose run --rm pulserill node dist-server/console/server/bootstrap/operator.js bootstrap \
+      compose run --rm --no-deps pulserill node dist-server/console/server/bootstrap/operator.js bootstrap \
         || die "Owner bootstrap failed; nothing was started"
     fi
     log "starting PulseRill (image $(image), volume $(volume))"

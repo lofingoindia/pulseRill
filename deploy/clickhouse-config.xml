@@ -4,7 +4,7 @@
   <max_server_memory_usage_to_ram_ratio>0.6</max_server_memory_usage_to_ram_ratio>
   <!-- No cache may grow past this share of the RAM. The default is half of it. -->
   <cache_size_to_ram_max_ratio>0.1</cache_size_to_ram_max_ratio>
-  <!-- ./pulserill.sh backup --clickhouse writes here. -->
+  <!-- Where pulserill.sh writes ClickHouse backups. -->
   <backups><allowed_path>/backups/</allowed_path></backups>
   <!-- The Compose log driver rotates stderr. Avoid extra on-disk copies
        and query / payload logs that can contain parameter values. -->

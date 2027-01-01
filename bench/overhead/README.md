@@ -40,8 +40,8 @@ than their interval:
 | `io-50` | write    | 2.10 [0.75, 3.45]      |
 
 Comparing the baseline with itself gave ±3.1 ms for the writes of `io-50`, so that
-row says little. The [GO reading](#how-a-verdict-is-reached) would fail on `io-10`
-even without the CPU gates. `tracing-stress` is INCONCLUSIVE: the collector's quotas
+row says little. The latency condition of the [GO reading](#how-a-verdict-is-reached)
+is not met on `io-10` either. `tracing-stress` is INCONCLUSIVE: the collector's quotas
 made the SDK drop spans, every one of them counted in `stats()`.
 
 `bench:abba` saw no difference in CPU between this SDK and the one before the move

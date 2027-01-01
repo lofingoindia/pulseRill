@@ -89,6 +89,27 @@ test(
   },
 );
 
+test("what was said during the start is in the log", { timeout: 20000 }, async () => {
+  const allocation = fixtureDirectory("startup-log-");
+  const env: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: "test", HM_PORT: String(await freePort()),
+    HM_DATA_DIR: allocation.directory, HM_DISK_HEADROOM_MB: "0", HM_ACTOR_KEY: "a".repeat(64),
+    HM_CLICKHOUSE_URL: `http://127.0.0.1:${await freePort()}` };
+  delete env.NODE_TEST_CONTEXT;
+  const child = spawn(process.execPath,
+    [fileURLToPath(new URL("../src/main.js", import.meta.url))], { env, stdio: ["ignore", "pipe", "inherit"] });
+  let stdout = "";
+  child.stdout.on("data", (chunk) => (stdout += chunk));
+  try {
+    while (!stdout.includes("pulserill_started") && child.exitCode === null)
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.match(stdout, /"reason":"[^"]+","msg":"clickhouse_unavailable"/);
+  } finally {
+    child.kill("SIGKILL");
+    await once(child, "exit");
+    allocation.cleanup();
+  }
+});
+
 test("front log lines go to stdout below error level and to stderr from error up", () => {
   const written: Array<[string, string]> = [];
   const out = process.stdout.write,

@@ -9,7 +9,7 @@ PulseRill runs the collector and Console behind Caddy. A private ClickHouse 26.8
 - An accurate clock (`timedatectl` should show `System clock synchronized: yes`). MFA codes are time-based.
 - A **local** disk for Docker volumes (SSD/NVMe or an ordinary cloud block volume). Never NFS/CIFS: SQLite WAL locking is not safe there. Disk flush latency must be p99 ≤ 30 ms; check it after installing with the command under [Troubleshooting](#troubleshooting).
 - Free disk for the storage budget (`PULSERILL_STORAGE_HARD_MB`, 6 GiB by default) plus the same again for backups.
-- At least 4 GB of RAM, and additional disk for ClickHouse data, merges and backups. See [Storage sizing](#storage-sizing).
+- At least 4 GB of RAM, and additional disk for ClickHouse data, merges and backups. Keep more than 15% of the disk free: below that PulseRill accepts no traces. See [Storage sizing](#storage-sizing).
 - Run `./pulserill.sh` as one host user that owns this directory and is in the `docker` group (or as root), including from cron. Any uid works; the container itself always runs as uid 1000.
 
 Firewall: allow inbound 22 (SSH), 80 and 443 only. For example with ufw: `ufw allow OpenSSH && ufw allow 80,443/tcp && ufw allow 443/udp && ufw enable`. Docker-published ports bypass ufw's INPUT rules, which is why only Caddy publishes any.
@@ -184,6 +184,7 @@ The same command replaces lost Console keys when no backup has them; it says wha
 | Caddy never gets a certificate | DNS does not point at the host, or ports 80/443 are blocked. `docker compose logs caddy` |
 | Metrics stop for one app | Set the SDK's `onError` to see why its packets fail: the collector cannot be reached, or it refuses them (a wrong or revoked token, a disabled service, a quota; see [error codes](../docs/error-codes.md)) |
 | `/readyz` answers 503 `unavailable`, and the log says `clickhouse_unavailable` | The `reason` in the log line says why: a network error, or `code_516` (wrong password), `code_497` (missing grant), `code_241` (not enough memory). `docker compose logs clickhouse` has the server's side. The Console, health and alerts go on, and metric and event packets wait in SQLite |
+| Traces get 503 `clickhouse_unavailable` although ClickHouse is healthy | The log says `clickhouse_disk_pressure` with `disk_full`: less than 15% of the ClickHouse disk is free, also when other programs filled it. Free some space; traces are accepted again within a minute |
 | `docker compose up -d` says `dependency failed to start` | ClickHouse is not healthy; see `docker compose logs clickhouse`. To have the Console and alerts meanwhile: `docker compose up -d --no-deps pulserill caddy` |
 | Charts are older than the last minutes | Packets are waiting for ClickHouse: see "Waiting for ClickHouse" in the Console's storage settings |
 | Slow ingestion or `storage_not_started` 503s | Disk flushes are too slow. Measure (should be p99 ≤ 30 ms): `docker compose run --rm --no-deps pulserill node -e "const fs=require('fs'),f='/data/.flush-probe';const d=fs.openSync(f,'w');const t=[];for(let i=0;i<200;i++){fs.writeSync(d,Buffer.alloc(4096));const a=performance.now();fs.fsyncSync(d);t.push(performance.now()-a)}fs.closeSync(d);fs.unlinkSync(f);t.sort((a,b)=>a-b);console.log('flush p50',t[100].toFixed(1),'ms p99',t[197].toFixed(1),'ms')"` |

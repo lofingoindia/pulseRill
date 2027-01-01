@@ -202,6 +202,9 @@ export async function createMonitor(
 ) {
   const config = options.config ?? configuration(),
     store = options.store ?? new Store(config);
+  // What is said before the log exists is logged as soon as it does.
+  const early: Parameters<Store["warn"]>[] = [];
+  store.warn = (...line) => { early.push(line); };
   const gateway = await traceRuntime(store).catch(error=>{store.close();throw error;});
   const history = store.memoryTraces ? undefined : await historyRuntime(store).catch(async error => {
     await gateway.close();
@@ -311,6 +314,7 @@ export async function createMonitor(
   // Trace quota drops (#224), already limited to one line a minute per scope
   // and reason.
   store.warn = (fields, message) => app.log.warn(fields, message);
+  for (const line of early) store.warn(...line);
   if (config.softLimited)
     app.log.warn(
       { softBytes: config.softBytes, hardBytes: config.hardBytes },

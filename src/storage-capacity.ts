@@ -388,8 +388,9 @@ export function storageCapacity(store: Store, scope: Scope, now = Date.now()) {
       "SELECT COUNT(*) AS pendingPackets,(SELECT value FROM metadata WHERE key='history_pending_bytes') AS pendingBytes,MIN(created) AS oldestPendingAt,COALESCE(SUM(retry_at>0),0) AS refusedPackets FROM history_pending",
     )!,
     gaps: {
-      evictedRows: status?.evicted_rows ?? 0,
-      lastEvictedAt: status?.last_evicted ?? null,
+      // With ClickHouse, rows leave SQLite without leaving the history.
+      evictedRows: store.memoryTraces ? (status?.evicted_rows ?? 0) : 0,
+      lastEvictedAt: store.memoryTraces ? (status?.last_evicted ?? null) : null,
       evidence: "oldest_rows_evicted_for_app_share" as const,
       cleanupPending:
         status?.cleanup_pending === null ||

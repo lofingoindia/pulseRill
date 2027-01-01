@@ -1,4 +1,5 @@
-import { importCursor, historyEvents } from "../src/history.js";
+import { ClickHouseError } from "../src/clickhouse.js";
+import { importCursor, historyEvents, knownHistoryStart } from "../src/history.js";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { MetricHistory } from "../src/metric-history.js";
@@ -15,16 +16,19 @@ function setup(t: TestContext) {
   t.after(() => f.destroy());
   // The oldest stored bucket of each resolution, which ClickHouse answers.
   const starts = new Map([minute, 5 * minute, hour].map(step => [step, yesterday - step]));
-  let startReads = 0;
+  let startReads = 0, startError: Error | undefined;
   const calls: { sql: string; params: Record<string, string | number> }[] = [];
   const answers: object[][] = [];
   const history = new MetricHistory(f.store, {
-    async query<T>(sql: string, params: Record<string, string | number> = {}) {
+    async query<T>(sql: string, params: Record<string, string | number> = {}, limitMs?: number, settings?: Record<string, string | number>) {
       assert.equal(params.app, f.scope.app);
       assert.equal(params.env, f.scope.environment);
       if (sql.startsWith("SELECT resolution, min(bucket) AS start")) {
         assert.match(sql, /WHERE app=\{app:String\} AND environment=\{env:String\} GROUP BY resolution/);
+        // It reads every row of the app, which the limit of a chart can refuse.
+        assert.deepEqual([limitMs, settings], [10000, { max_rows_to_read: 0 }]);
         startReads++;
+        if (startError) throw startError;
         return [...starts].map(([resolution, start]) => ({ resolution, start })) as T[];
       }
       assert.match(sql, /FROM metric_rollups AS r FINAL/);
@@ -40,7 +44,8 @@ function setup(t: TestContext) {
     count: 0, sum: 0, buckets: "[]", measured: now - 200, received: now - 100,
     estimated_bytes: 42,
   };
-  return { ...f, history, query, row, calls, answers, starts, startReads: () => startReads };
+  return { ...f, history, query, row, calls, answers, starts, startReads: () => startReads,
+    failStart: (error?: Error) => { startError = error; } };
 }
 
 test("history gauge charts select the last measurement of each instance in its display slot", async t => {
@@ -148,6 +153,29 @@ test("where history starts comes from ClickHouse, is kept once complete, and pic
   assert.equal(await fresh.history.retainedResolution(query, now - 6 * hour, minute), minute);
   // Nothing is kept until every resolution has rows.
   assert.equal(fresh.startReads(), 2);
+});
+
+test("finding where history starts never fails or holds up the charts of a large app", async t => {
+  const { history, query, store, scope, starts, startReads, failStart } = setup(t);
+  const edge = (days: number, step: number) => Math.ceil((Date.now() - days * 24 * hour) / step) * step;
+  // Too many rows to look: the retention decides, and the start is unknown.
+  failStart(new ClickHouseError(false, true));
+  assert.equal(await history.retainedResolution(query, edge(1, minute), minute), minute);
+  assert.equal(knownHistoryStart(store, scope, minute), null);
+  assert.equal(startReads(), 1);
+  // Charts opened together share one read; an outage is still an error.
+  const other = setup(t);
+  other.failStart(new ClickHouseError());
+  await assert.rejects(other.history.retainedResolution(query, now - hour, minute), /clickhouse_unavailable/);
+  other.failStart();
+  await Promise.all([1, 2, 3].map(() => other.history.retainedResolution(query, now - hour, minute)));
+  assert.equal(other.startReads(), 2);
+  // Ten minutes later the known start serves while the next one is read.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 660000 });
+  other.failStart(new ClickHouseError());
+  await other.history.retainedResolution(query, now - hour, minute);
+  assert.equal(other.startReads(), 3);
+  assert.equal(knownHistoryStart(other.store, scope, minute), starts.get(minute));
 });
 
 test("a SQLite-only restore recomputes completed cursors for empty ClickHouse history", async t => {

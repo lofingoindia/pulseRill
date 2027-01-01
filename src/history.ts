@@ -8,8 +8,8 @@ import type { Policy } from "./config.js";
 
 export function historyReader(): Pick<ClickHouse,"query"> {
   const group = clients("read")[0];
-  return { query: <T>(sql:string, params?:Record<string,string|number>, limitMs?:number) =>
-    onReplica(group, db => db.query<T>(sql,params,limitMs)) };
+  return { query: <T>(sql:string, params?:Record<string,string|number>, limitMs?:number, settings?:Record<string,string|number>) =>
+    onReplica(group, db => db.query<T>(sql,params,limitMs,settings)) };
 }
 
 type Snapshot = Scope & { resolution?: number; buckets?: string };
@@ -24,25 +24,39 @@ const historyRow = (policy:Policy, {buckets,...row}: Snapshot) => ({
   retention_days:retention(policy,row),
 });
 
-const starts = new WeakMap<Store, Map<string, { at: number; oldest: Map<number, number> }>>();
+type Start = { at: number; oldest: Map<number, number>; reading?: Promise<void> };
+const starts = new WeakMap<Store, Map<string, Start>>();
 /**
  * Where each resolution's history starts: at its oldest stored bucket, but not
  * before the current retention. Expiry only moves the stored start forward,
- * which the retention already covers, so a start once found holds for a while.
+ * which the retention already covers, so a start once found holds for a while
+ * and serves while the next one is read. That reads every row of the app, so it
+ * has limits of its own; past them the retention alone counts.
  */
 export async function historyStart(store: Store, scope: Scope, reader = historyReader()): Promise<HistoryStart> {
   let known = starts.get(store);
   if (!known) starts.set(store, (known = new Map()));
   const key = JSON.stringify([scope.app, scope.environment]);
-  let found = known.get(key);
+  const found: Start = known.get(key) ?? { at: 0, oldest: new Map() };
+  known.set(key, found);
   // The first rows of a new app must show at once.
-  if (!found || found.oldest.size < 3 || found.at < Date.now() - 600000) {
-    const rows = await reader.query<{ resolution: number; start: number }>(
+  const missing = found.oldest.size < 3;
+  if (missing || found.at < Date.now() - 600000) {
+    const reading = found.reading ??= reader.query<{ resolution: number; start: number }>(
       `SELECT resolution, min(bucket) AS start FROM metric_rollups
        WHERE app={app:String} AND environment={env:String} GROUP BY resolution`,
-      { app: scope.app, env: scope.environment });
-    found = { at: Date.now(), oldest: new Map(rows.map(row => [row.resolution, row.start])) };
-    known.set(key, found);
+      { app: scope.app, env: scope.environment }, 10000, { max_rows_to_read: 0 })
+      .catch((error: unknown) => {
+        if (!(error instanceof ClickHouseError && error.limit)) throw error;
+        return [60000, 300000, 3600000].map(resolution => ({ resolution, start: 0 }));
+      })
+      .then(rows => {
+        found.oldest = new Map(rows.map(row => [row.resolution, row.start]));
+        found.at = Date.now();
+      })
+      .finally(() => { found.reading = undefined; });
+    if (missing) await reading;
+    else reading.catch(() => undefined);
   }
   const { policy } = store.policy(scope), { oldest } = found, now = Date.now();
   return resolution => Math.max(oldest.get(resolution) ?? Infinity, Math.ceil((now -
@@ -71,7 +85,7 @@ export function enqueueHistory(store:Store, target:HistoryTarget, batch:Identity
 
 /** The oldest stored bucket as last read, without asking ClickHouse. */
 export const knownHistoryStart = (store: Store, scope: Scope, resolution: number) =>
-  starts.get(store)?.get(JSON.stringify([scope.app, scope.environment]))?.oldest.get(resolution);
+  starts.get(store)?.get(JSON.stringify([scope.app, scope.environment]))?.oldest.get(resolution) || null;
 
 // Every stored column but the retention, as text that both databases write
 // alike: numbers with a fraction by their bits, arrays as JSON.

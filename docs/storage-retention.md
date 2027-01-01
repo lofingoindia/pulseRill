@@ -11,7 +11,7 @@
 | Metric rows still being filled | SQLite | Until they can take no more packets: about an hour for minute rows, three hours for hourly ones |
 | Metric and event packets that ClickHouse does not have yet | SQLite | Until delivered. At most a quarter of the soft budget; a refused packet at most 7 days |
 
-Why two databases: control data is small, needs transactions and must work without anything else, which is what SQLite does well. Telemetry grows without end and is read by scanning, which SQLite did slowly and only by deleting row by row; ClickHouse drops whole days at once. Metrics and events used to be stored in both for as long as configured. SQLite now keeps only what has a use there:
+Why two databases: control data is small, needs transactions and must work without anything else, which is what SQLite does well. Telemetry grows without end and is read by scanning, which SQLite did slowly and only by deleting row by row; ClickHouse reads only the columns it needs, drops traces a whole day at a time and removes expired metrics and events while it merges. Metrics and events used to be stored in both for as long as configured. SQLite now keeps only what has a use there:
 
 - **Recent metric rows.** A packet adds to the rows of its minute, five minutes and hour. Adding needs the value so far in the same transaction as the duplicate check. Health checks read the last minutes from here, so they are fast and work during a ClickHouse outage.
 - **Waiting packets.** They make an acknowledged packet survive a ClickHouse outage.

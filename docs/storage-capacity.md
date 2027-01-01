@@ -37,7 +37,7 @@ See [ClickHouse](clickhouse.md) for disk guard and TTL.
 | `projection.projectedBuiltinRetainedBytes`                                            | Recent growth extrapolated over the three configured retention targets, in SQLite's row size. ClickHouse needs far less. |
 | `projection.estimatedCoverageFraction`                                                | One with ClickHouse, when growth was observed. Otherwise null.                                               |
 | `projection.guarantee`                                                                | Always false. Estimates do not promise complete source reporting or future retention.                        |
-| `gaps.evictedRows`, `lastEvictedAt`                                                   | Always 0 and null with ClickHouse, which keeps metrics for the configured days. |
+| `gaps.evictedRows`, `lastEvictedAt`                                                   | 0 and null with ClickHouse, which keeps metrics for the configured days. |
 | `delivery.pendingPackets`, `pendingBytes`, `oldestPendingAt` | Accepted metric and event packets of all apps that ClickHouse does not hold yet: their number, their size and the time of the oldest. |
 | `delivery.refusedPackets` | How many of them ClickHouse refused. They are tried again for seven days. |
 | `traces.configuredDays`, `traces.spansPerSecond`, `traces.disk` | New span retention, quota and shared disk state |

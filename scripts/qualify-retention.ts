@@ -174,6 +174,7 @@ async function startApi() {
             if (data)
               assert.deepEqual(Object.keys(JSON.parse(data.slice(6))).sort(), [
                 "at",
+                "clickhouse",
                 "sequence",
               ]);
           }
@@ -191,10 +192,14 @@ async function startApi() {
 }
 async function stopApi() {
   for (const stream of streams) stream.controller.abort();
-  await Promise.all(streams.map((stream) => stream.completion));
-  streams.length = 0;
-  await monitor?.close();
-  monitor = undefined;
+  try {
+    await Promise.all(streams.map((stream) => stream.completion));
+  } finally {
+    // A failed check must end the run, not leave it waiting for its deadline.
+    streams.length = 0;
+    await monitor?.close();
+    monitor = undefined;
+  }
 }
 async function pollViewers(now: number) {
   await Promise.all(

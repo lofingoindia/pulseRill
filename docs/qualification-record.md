@@ -38,7 +38,7 @@ What was run on which commit, with what result, and what was not run. The comman
 | Three minutes of applications with 20 people who look at charts, with an outage of 10 s | `npm run qualify:http-storage` | read p95 170 ms (limit 250), p99 222 ms (limit 500); ingest p95 7 ms; peak 207 MiB |
 | OTLP decode, throughput and memory | `npm run measure:otlp` | 6,900 spans/s from two clients; [details](testing-and-performance.md#otlp-interoperability-and-measurements) |
 | Size of metric rows in SQLite, SDK smoke benchmark and the tests of the benchmark | `npm run measure:storage`, `npm run benchmark`, `npm run test:bench` | pass |
-| ClickHouse alone with 4 million spans | `HM_BENCH_SPANS=4000000 npm run bench:traces` | 93,000 spans/s; p95 of ten reads each: trace list 89 ms, one trace 14 ms, chart 268 ms, slow traces of a route 428 ms, failed traces of a service 607 ms |
+| ClickHouse alone in 4 GB with 100 million small generated spans of one day | `HM_BENCH_SPANS=100000000 HM_BENCH_CONCURRENCY=64 npm run bench:traces` | 92,000 spans/s, none missing or double. Slowest of ten reads of 50 traces: newest 138 ms, of a service 121 ms, failed ones of a service 985 ms, slow ones of a route 1,762 ms, by attribute 1,470 ms. One trace 54 ms, chart of the day 297 ms |
 | One hour in real time | `npm run qualify:soak` | not finished when this was written |
 
 ### Sent, acknowledged and stored
@@ -58,6 +58,7 @@ Attempts on the commit above and on earlier commits of this release, with their 
 - `qualify:retention` stopped at its restart step: it compared the fields of the live stream, which carries the state of ClickHouse now. The check was corrected and repeated.
 - `upgrade-from.sh` ended with 7 failures: the script sent OpenTelemetry spans before the SDK's own request count, which the code before this release counted twice. The new release counts them once in either order. The script sends them afterwards now, and was repeated.
 - `qualify:clickhouse-retention` and `qualify:clickhouse-services` could not start: the test account was missing in the disposable ClickHouse. Repeated with it.
+- `bench:traces` with 100 million spans took up to 9.9 s for a list of traces. Those were queries of the benchmark that read the whole day at once, and not the server's. It times the server's queries now, and was repeated. The soak had started and was stopped after 25 s for that.
 - On earlier commits:
   - Three browser tests failed. One found a defect, a key that was lost when the calendar changed its month; it is fixed. Two were faults of the tests, which read the layout too early and added a style that the page's own security policy refuses.
   - `upgrade-from.sh` missed rows after the upgrade, because it looked for metrics and events in SQLite only. It compares both databases now.

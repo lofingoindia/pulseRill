@@ -47,9 +47,6 @@ export async function traceRuntime(store: Store) {
   }
   await provision();
   store.clickhouseUnavailable = !ready;
-  // An outage may have ended just before this start: an open trace incident
-  // resolves only on a full window of evidence.
-  store.tracesLostAt = Date.now();
   let polling = false;
   async function diskCheck() {
     if (polling || !ready) return;

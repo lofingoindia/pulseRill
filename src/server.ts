@@ -211,6 +211,10 @@ export async function createMonitor(
     store.close();
     throw error;
   });
+  // An outage may have ended just before this start, and the first copy of the
+  // history can take long: an open trace incident resolves only on a full
+  // window of evidence.
+  if (history) store.tracesLostAt = Date.now();
   const app = Fastify<Server>({
     ...(options.transport
       ? {

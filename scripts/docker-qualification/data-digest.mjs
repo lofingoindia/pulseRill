@@ -3,6 +3,8 @@
 //   node data-digest.mjs OUT.json              write the digest
 //   node data-digest.mjs OUT.json BEFORE.json  digest the same columns as BEFORE
 //     and check every row of BEFORE is still present unchanged (exit 1 if not)
+// Metrics and events move to ClickHouse once it holds them, so their rows are
+// those of both databases; SQLite has the newer version of a metric row.
 // Runs inside the PulseRill image with the collector stopped; opens read-only.
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -27,6 +29,20 @@ const live = {
 // Per-minute ingest and trace rate-limit windows, deleted two minutes after
 // their minute, and packet receipts, deleted after ten (src/store.ts maintenance).
 const expiring = new Set(["receipts", "ingest_quota", "source_ingest_quota", "trace_quota"]);
+// As text, which both databases write alike for these columns.
+const history = {
+  rollups: { table: "metric_rollups", keys: ["app", "environment", "service", "instance", "metric", "labels", "resolution", "bucket"], columns: ["value", "count", "sum", "buckets", "measured", "received"] },
+  events: { table: "events", keys: ["app", "environment", "service", "id"], columns: ["code", "severity", "duration", "measured", "received"] },
+};
+const clickhouse = process.env.HM_CLICKHOUSE_URL ? (await import("/app/dist/src/clickhouse.js")).clickHouse("read") : undefined;
+async function historyRows(name) {
+  const { table, keys, columns } = history[name], all = [...keys, ...columns], rows = new Map();
+  const add = (row) => rows.set(JSON.stringify(row.slice(0, keys.length)), row);
+  const text = (column) => column === "buckets" ? "toJSONString(buckets)" : `ifNull(toString(${column}), 'null')`;
+  for (const { row } of (await clickhouse?.query(`SELECT [${all.map(text)}] AS row FROM ${table} FINAL`)) ?? []) add(row);
+  for (const row of db.prepare(`SELECT ${all} FROM ${name}`).raw().all()) add(row.map(String));
+  return [...rows.values()];
+}
 const before = beforeFile ? JSON.parse(readFileSync(beforeFile, "utf8")) : null;
 
 const tables = {};
@@ -41,7 +57,8 @@ for (const name of names) {
     db.prepare(`SELECT name FROM pragma_table_info(?)`).pluck().all(name);
   const spec = live[name];
   const compared = spec ? [...spec.keys, ...spec.counters] : columns;
-  const rows = db.prepare(`SELECT ${compared.map(quote).join(", ")} FROM ${quote(name)}`).raw().all();
+  const rows = history[name] ? await historyRows(name)
+    : db.prepare(`SELECT ${compared.map(quote).join(", ")} FROM ${quote(name)}`).raw().all();
   const hashes = rows
     .map((row) => createHash("sha256").update(JSON.stringify(row.slice(0, spec?.keys.length).map(value))).digest("hex"))
     .sort();

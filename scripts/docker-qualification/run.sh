@@ -60,7 +60,7 @@ check "a 5 MB body is stopped at Caddy (413 without the collector's JSON)" bash 
 # --- Backup, then a real schema-migrating update ---
 dc stop pulserill >/dev/null 2>&1
 check "digest of every table at the RC schema ($OLD_SCHEMA)" digest old-schema.json
-check "SQLite retains metrics and events" has_rows old-schema.json rollups events
+check "the digest has the metrics and events" has_rows old-schema.json rollups events
 check "ClickHouse stores the traces" test "$(dc exec -T clickhouse clickhouse-client --query 'SELECT count() FROM pulserill.spans')" -gt 0
 cp -p "$DEPLOY/.env" "$WORK/env.plain"
 # Every form of a line Compose accepts names the same image and volume.
@@ -72,9 +72,10 @@ for form in 's/^(PULSERILL_(IMAGE|DATA_VOLUME)=.*)/\1 # pinned/' 's/^(PULSERILL_
   check "status reads .env like Compose after $form" grep -q "image $RC (.*, volume $ID-data\$" <<<"$out"
 done
 sed -E 's/^(PULSERILL_(IMAGE|DATA_VOLUME))=/export \1 = /' "$WORK/env.plain" > "$DEPLOY/.env"
-check "backup (stop, copy, start, verify) with such a .env" ops backup
+check "backup (stop, copy, start, verify) with such a .env" ops backup --clickhouse
 cp -p "$WORK/env.plain" "$DEPLOY/.env"
 BK1="$(ls -d "$DEPLOY"/backups/pulserill-backup-* | tail -1)"
+check "and an archive of ClickHouse beside it" test -s "$DEPLOY/clickhouse-backups/$(basename "$BK1").tar"
 check "backup holds database, keys and manifest" bash -c "docker run --rm -v '$DEPLOY/backups:/b:ro' --user 1000 --entrypoint sh '$RC' -c 'ls -la /b/$(basename "$BK1") /b/$(basename "$BK1")/.console-private && test -f /b/$(basename "$BK1")/manifest.json && test -f /b/$(basename "$BK1")/.console-private/secrets.json'"
 check "backups/ belongs to uid 1000, listable only by the operator's group" bash -c "stat -c '%u %g %a' '$DEPLOY/backups' | grep -qx \"1000 \$(stat -c %g '$DEPLOY') 750\""
 check "backup is readable by no other host user" bash -c "stat -c '%a' '$BK1' | grep -qx 700"
@@ -105,16 +106,8 @@ check "old release refuses the newer schema" grep -q "Database schema is newer t
 dc up -d --wait --wait-timeout 120 >/dev/null 2>&1
 check "migrated volume still at the new schema after the refusal" equals "$(schema)" "$NEW_SCHEMA"
 
-# Exercise SQLite-only recovery against an empty history store, not newer
-# versions of the same SDK rollups. Preserve both old volumes.
-fresh_history() {
-  sed -i '/^PULSERILL_CLICKHOUSE_VOLUME=/d' "$DEPLOY/.env"
-  printf '\nPULSERILL_CLICKHOUSE_VOLUME=%s-%s\n' "$ID" "$1" >> "$DEPLOY/.env"
-}
-dc stop pulserill >/dev/null 2>&1
-fresh_history rollback
 # --- Rollback: the pre-update backup with the old release, in a new volume ---
-check "rollback restore of the pre-update backup with the RC, with leftover shell variables" leftover restore "$BK1" "$RC"
+check "rollback restore of the pre-update backup with the RC, with leftover shell variables" leftover restore "$BK1" "$RC" --clickhouse
 check "the running container uses the restored volume" bash -c "docker inspect -f '{{range .Mounts}}{{.Name}} {{end}}' \"\$1\" | grep -q -- '-data-restored-'" _ "$(dc ps -q pulserill)"
 check "rolled back to the RC" equals "$(running_version)" "$(docker run --rm --entrypoint node "$RC" /app/dist/src/operator.js version)"
 check "rolled-back schema is the RC schema" equals "$(schema)" "$OLD_SCHEMA"
@@ -131,7 +124,7 @@ sed -i "s|^PULSERILL_IMAGE=.*|PULSERILL_IMAGE=$NEXT|" "$DEPLOY/.env"
 check "a hand-changed image migrates" dc up -d --wait --wait-timeout 120
 check "and keeps a copy of the database in the volume" kept_copy
 cp -p "$WORK/env.plain" "$DEPLOY/.env"
-check "back to the RC from the backup" ops restore "$BK1" "$RC"
+check "back to the RC from the backup" ops restore "$BK1" "$RC" --clickhouse
 
 # --- A broken release: the update rolls back by itself ---
 check "ingest before the broken update" ingest 3
@@ -187,19 +180,21 @@ check "and leaves the earlier volume and its content" docker run --rm -v "$KEPT:
 # backup is copied in by another user (root-owned, private), restore without install.
 docker run --rm -v "$DEPLOY/backups:/b" --user 0 --entrypoint sh "$RC" -c \
   "cp -a '/b/$(basename "$BK1")' /b/copied-in && chown -R 0:0 /b/copied-in && chmod -R go-rwx /b/copied-in"
+docker run --rm -v "$DEPLOY/clickhouse-backups:/b" --user 0 --entrypoint sh "$RC" -c \
+  "cp '/b/$(basename "$BK1").tar' /b/copied-in.tar && chown 0:0 /b/copied-in.tar && chmod 600 /b/copied-in.tar"
 # "New host": the stack is down, .env names a volume that does not exist here,
 # backups/ is a symlink to another disk and the script runs through a symlink.
 dc down --timeout 20 >/dev/null 2>&1
 mkdir -p "$WORK/other-disk" && mv "$DEPLOY/backups" "$WORK/other-disk/backups" && ln -s "$WORK/other-disk/backups" "$DEPLOY/backups"
 ln -s "$DEPLOY" "$WORK/deploy-link"
-fresh_history newhost
-sed -i "s/^PULSERILL_DATA_VOLUME=.*/PULSERILL_DATA_VOLUME=$ID-newhost/" "$DEPLOY/.env"
+sed -i "s/^PULSERILL_DATA_VOLUME=.*/PULSERILL_DATA_VOLUME=$ID-newhost/; /^PULSERILL_CLICKHOUSE_VOLUME=/d" "$DEPLOY/.env"
+printf '\nPULSERILL_CLICKHOUSE_VOLUME=%s-newhost-clickhouse\n' "$ID" >> "$DEPLOY/.env"
 out="$(cd "$WORK/deploy-link" && ./pulserill.sh restore backups/copied-in "$BROKEN" 2>&1)"; code=$?
 echo "$out" >> "$RESULTS"
 check "on a new host an unhealthy restore stops instead of starting an empty installation" bash -c "[ $code -ne 0 ] && grep -q 'PulseRill is stopped' <<<\"\$1\"" _ "$out"
 check "and creates no empty volume" bash -c "! docker volume inspect '$ID-newhost' >/dev/null 2>&1"
 # From another directory: a relative backup path is the caller's, not the script's.
-out="$(cd "$WORK" && ./deploy-link/pulserill.sh restore deploy/backups/copied-in 2>&1)"; code=$?
+out="$(cd "$WORK" && ./deploy-link/pulserill.sh restore deploy/backups/copied-in --clickhouse 2>&1)"; code=$?
 echo "$out" >> "$RESULTS"
 check "a backup copied in as root restores on the new host, by a path relative to the caller" test "$code" -eq 0
 check "and no kept volume is claimed where there was none" bash -c "! grep -q 'is kept' <<<\"\$1\"" _ "$out"
@@ -231,7 +226,8 @@ if [ "$(id -u)" = 0 ]; then
   echo "$out" >> "$RESULTS"
   check "backup to a full disk fails" test "$code" -ne 0
   check "a failed backup leaves no partial backup" bash -c "! ls -A '$DEPLOY/backups' | grep -q ."
-  check "installation is healthy after the failed backup" expect_console $total
+  check "a failed backup starts PulseRill again" within 60 healthy
+  check "installation works after the failed backup" expect_console $total
   umount "$DEPLOY/backups"; rmdir "$DEPLOY/backups"; mv "$DEPLOY/backups.full" "$DEPLOY/backups"
 else say "SKIP out-of-space backup (needs root for a tmpfs mount)"; fi
 

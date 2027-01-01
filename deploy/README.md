@@ -27,7 +27,7 @@ No release is tagged yet, so this installs the current `main` branch. Once [Rele
 
 Then open `https://<PULSERILL_DOMAIN>`, sign in as the Owner and enroll MFA. Store the recovery codes offline. Review the storage sizing below in `.env` and run `./pulserill.sh install` again after changing it.
 
-Finally, point an uptime check that runs on another host at `https://<PULSERILL_DOMAIN>/readyz` and let it notify you when the answer is not 200. PulseRill cannot report that its own host is down; this one check covers the host, the proxy, storage and health evaluation.
+Finally, point an uptime check that runs on another host at `https://<PULSERILL_DOMAIN>/readyz` and let it notify you when the answer is not 200. PulseRill cannot report that its own host is down; this one check covers the host, the proxy, storage and health evaluation. It stays 200 while only ClickHouse is away, because heartbeats, metrics and events are still accepted: that comes as an [alert](#alerts) instead.
 
 To use another image, data volume or Compose project name, set `PULSERILL_IMAGE`, `PULSERILL_DATA_VOLUME` or `COMPOSE_PROJECT_NAME` in the environment for the first `install`; they are written to `.env`. If you were given an image archive (`scripts/package-release.sh` makes one), load it with `sha256sum -c pulserill-<version>-linux-amd64.tar.gz.sha256 && docker load -i pulserill-<version>-linux-amd64.tar.gz`.
 

@@ -3,9 +3,10 @@
 # project using deploy/ as shipped:
 #   install OLD with ./pulserill.sh install (fresh .env) -> seed data -> digest
 #   every table -> ./pulserill.sh update NEW -> every pre-upgrade row is still
-#   present and unchanged -> ./pulserill.sh rollback -> OLD runs exactly the
-#   pre-upgrade rows again -> quick_check ok. (data-digest.mjs: the collector's
-#   live counters must keep their keys and never go down.) Seeds metrics,
+#   present and unchanged, metrics and events in SQLite or ClickHouse ->
+#   ./pulserill.sh rollback -> OLD runs exactly the pre-upgrade rows again ->
+#   quick_check ok. (data-digest.mjs: the collector's live counters must keep
+#   their keys and never go down.) Seeds metrics,
 #   events and traces; the image ID of the running container is checked, since
 #   two releases can share a version label.
 #

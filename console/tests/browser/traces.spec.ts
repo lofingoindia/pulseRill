@@ -37,11 +37,14 @@ async function shot(page: Page, name: string, fullPage = false) {
   await page.screenshot({ path: join(directory, name + ".png"), fullPage });
 }
 async function noHorizontalOverflow(page: Page) {
-  expect(
-    await page.evaluate(
-      () => document.documentElement.scrollWidth <= window.innerWidth,
-    ),
-  ).toBe(true);
+  // Charts take the new width a moment after the window.
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      ),
+    )
+    .toBe(true);
 }
 type V2Span = Record<string, unknown> & { traceId: string; spanId: string };
 async function v2(

@@ -38,7 +38,7 @@ What was run on which commit, with what result, and what was not run. The comman
 | Three minutes of applications with 20 people who look at charts, with an outage of 10 s | `npm run qualify:http-storage` | read p95 170 ms (limit 250), p99 222 ms (limit 500); ingest p95 7 ms; peak 207 MiB |
 | OTLP decode, throughput and memory | `npm run measure:otlp` | 6,900 spans/s from two clients; [details](testing-and-performance.md#otlp-interoperability-and-measurements) |
 | Size of metric rows in SQLite, SDK smoke benchmark and the tests of the benchmark | `npm run measure:storage`, `npm run benchmark`, `npm run test:bench` | pass |
-| ClickHouse alone in 4 GB with 100 million small generated spans of one day | `HM_BENCH_SPANS=100000000 HM_BENCH_CONCURRENCY=64 npm run bench:traces` | 92,000 spans/s, none missing or double. Slowest of ten reads of 50 traces: newest 138 ms, of a service 121 ms, failed ones of a service 985 ms, slow ones of a route 1,762 ms, by attribute 1,470 ms. One trace 54 ms, chart of the day 297 ms |
+| ClickHouse alone in 4 GB with 100 million small generated spans of one day | `HM_BENCH_SPANS=100000000 HM_BENCH_CONCURRENCY=64 npm run bench:traces` | 92,000 spans/s, none missing or double (script of commit `4fb02bf`). Slowest of ten reads of 50 traces after the load, one at a time: newest 138 ms, of a service 121 ms, failed ones of a service 985 ms, slow ones of a route 1,762 ms, by attribute 1,470 ms. One trace 54 ms, chart of the day 297 ms |
 | One hour in real time | `npm run qualify:soak` | not finished when this was written |
 
 ### Sent, acknowledged and stored

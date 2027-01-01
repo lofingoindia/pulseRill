@@ -1,6 +1,7 @@
 import { MetricHistory } from "./metric-history.js";
 import { buckets } from "../sdk/metrics.js";
 import type { Labels } from "../sdk/types.js";
+import { ClickHouseError } from "./clickhouse.js";
 import { canonicalLabels, labelKeys, MonitorError, percentile } from "./protocol.js";
 import type { Query, Store } from "./store.js";
 import { traceReader, traceTable } from "./trace-read.js";
@@ -49,28 +50,42 @@ function matches(metric: string, outcome: string) {
   return true;
 }
 
-// Most apps send no server spans, and working out which periods the SDK covers
-// costs more than the chart itself. An app that has them keeps them for long.
-const traced = new WeakMap<Store, Set<string>>();
-async function hasRequestSpans(store: Store, { app, environment }: Query) {
-  if (store.memoryTraces) return true;
-  let known = traced.get(store);
-  if (!known) traced.set(store, (known = new Set()));
+// The first minute with a request span, if the app ever sent one. Most send
+// none, and working out which periods the SDK covers costs more than the chart
+// itself. Once found it stays: the table keeps far more than a chart shows.
+const firstSpans = new WeakMap<Store, Map<string, number>>();
+async function firstRequestSpan(store: Store, { app, environment }: Query) {
+  if (store.memoryTraces) return store.memoryTraces.rows.filter(row =>
+    row.request_outcome && row.app === app && row.environment === environment)
+    .map(memoryMinute).sort((a, b) => a - b)[0];
+  let known = firstSpans.get(store);
+  if (!known) firstSpans.set(store, (known = new Map()));
   const key = JSON.stringify([app, environment]);
-  if (!known.has(key) && (await traceReader().query(
-    `SELECT 1 FROM ${traceTable("service_minute")} WHERE app={app:String} AND environment={env:String} LIMIT 1`,
-    { app, env: environment })).length) known.add(key);
-  return known.has(key);
+  let first = known.get(key);
+  if (first === undefined) {
+    const [row] = await traceReader().query<{ first: number | null }>(
+      `SELECT toInt64(toUnixTimestamp(minOrNull(minute))) * 1000 AS first FROM ${traceTable("service_minute")}
+       WHERE app={app:String} AND environment={env:String}`, { app, env: environment }, 10000, { max_rows_to_read: 0 })
+      .catch((error: unknown) => {
+        if (!(error instanceof ClickHouseError && error.limit)) throw error;
+        return [{ first: 0 }];
+      });
+    first = row?.first ?? undefined;
+    if (first !== undefined) known.set(key, first);
+  }
+  return first;
 }
+
+// A query parameter has room for 128 KiB, URL-encoded: 38 bytes a period.
+export const mostPeriods = 3000;
 
 // An SDK request counter takes precedence for the service's reported
 // minutes and an hour after receipt, independently of method, outcome and
 // instance filters. Compact overlapping intervals before sending them.
 async function ownRequests(store: Store, q: Query, from: number, to: number, sdk: Store | MetricHistory) {
-  // As query parameters 3,900 periods fit into the 128 KiB that ClickHouse takes.
   const rows = sdk instanceof MetricHistory
-    ? await sdk.ownRequests(q, from, to, 3901) : memoryOwnRequests(store, q, from, to);
-  if (rows.length > 3900) throw new MonitorError(413, "query_series_too_large");
+    ? await sdk.ownRequests(q, from, to, mostPeriods + 1) : memoryOwnRequests(store, q, from, to);
+  if (rows.length > mostPeriods) throw new MonitorError(413, "query_series_too_large");
   const owned = new Map<string, [number, number][]>();
   for (const { service, start, stop } of rows) {
     const periods = owned.get(service) ?? [];
@@ -98,7 +113,7 @@ function memoryOwnRequests(store: Store, q: Query, from: number, to: number) {
         (PARTITION BY service ORDER BY bucket) AS run FROM coverage
     )
     SELECT service, MIN(bucket) AS start, MAX(stop) AS stop
-    FROM contiguous GROUP BY service, run LIMIT 3901`,
+    FROM contiguous GROUP BY service, run LIMIT ${mostPeriods + 1}`,
     step, q.app, q.environment, step, floor(from - hour - 300000, step), to,
     ...(q.service ? [q.service] : []),
   );
@@ -220,24 +235,25 @@ function traceWindows(q: Compared, periods: ReturnType<Store["comparedPeriods"]>
 
 async function withTraces(
   store: Store, q: Compared, answer: Answer, sdk: Store | MetricHistory,
-  windows: NonNullable<ReturnType<typeof traceWindows>>, owned: Awaited<ReturnType<typeof ownRequests>>,
+  windows: NonNullable<ReturnType<typeof traceWindows>>, owned: Awaited<ReturnType<typeof ownRequests>>, first: number,
 ) {
   const { route, from, to, chartFrom, chartTo, begin, mid, end, comparing, edges } = windows;
   const rows = await samples(store, q, edges, owned);
   if (!rows.length) return answer;
 
-  const sums = (start: number, stop: number, base?: Total) => {
+  const sums = (start: number, stop: number, base?: Total, since = start) => {
     let total = base;
     for (const row of rows) {
       if (row.stamp < start || row.stamp >= stop || !matches(q.metric!, row.outcome)) continue;
-      total ??= { from: start, to: stop, value: 0, count: 0, sum: 0, buckets: emptyBuckets() };
-      total.from = Math.min(total.from, start);
+      total ??= { from: since, to: stop, value: 0, count: 0, sum: 0, buckets: emptyBuckets() };
+      total.from = Math.min(total.from, since, row.stamp);
       total.to = Math.max(total.to, stop);
       add(total, row, q.metric!);
     }
     return total;
   };
-  if (!route && q.metric) answer.total = sums(from, to, answer.total);
+  // Like a total of SDK metrics, it covers the range from where history starts.
+  if (!route && q.metric) answer.total = sums(from, to, answer.total, Math.max(from, first));
   if (comparing) {
     // Either period can be entirely trace-backed while the other includes
     // SDK data. In that case the SDK-only comparison has no pair to return.
@@ -315,9 +331,10 @@ export async function readMetrics(
   while (true) {
     try {
       const windows = traceWindows(q, periods);
-      const [answer, owned] = await Promise.all([read(), windows && hasRequestSpans(store, q).then(found => found ?
-        ownRequests(store, q, Math.min(...windows.edges), Math.max(...windows.edges), sdk) : undefined)]);
-      return windows && owned ? await withTraces(store, q, answer, sdk, windows, owned) : answer;
+      const [answer, spans] = await Promise.all([read(), windows && firstRequestSpan(store, q).then(async first =>
+        first === undefined ? undefined : { first, owned:
+          await ownRequests(store, q, Math.min(...windows.edges), Math.max(...windows.edges), sdk) })]);
+      return windows && spans ? await withTraces(store, q, answer, sdk, windows, spans.owned, spans.first) : answer;
     } catch (error) {
       if (!(error instanceof MonitorError && error.code === "query_series_too_large" &&
           q.aggregate !== "route" && coarsen())) throw error;

@@ -11,7 +11,7 @@ import { configuration } from "../dist/src/config.js";
 import { copyHistory, historyEvents, historyRuntime, raiseVersion } from "../dist/src/history.js";
 import { MetricHistory } from "../dist/src/metric-history.js";
 import { Store } from "../dist/src/store.js";
-import { readMetrics } from "../dist/src/trace-metrics.js";
+import { mostPeriods, readMetrics } from "../dist/src/trace-metrics.js";
 import { traceRow } from "../dist/src/trace-row.js";
 import { qualificationDirectory, qualificationReport } from "./qualification-directory.mjs";
 
@@ -87,11 +87,11 @@ function ingest(stores, tokens, from, to, step, sequence = 1, each, senders = se
   }
   return sequence;
 }
-/** Ten thousand spans of every service, at random times. */
-async function trace(reference, from, to) {
+/** Ten thousand spans of these services, at random times. */
+async function trace(reference, from, to, names = [...services, ...traced], scope = scopes[0]) {
   const rows = Array.from({ length: 10000 }, () => {
-    const scope = scopes[0], end = from + random(to - from), ms = pick([3, 30, 700, 40000]);
-    return traceRow({ ...scope, service: pick([...services, ...traced]), instance: pick(["pod-1", "pod-2"]) }, {
+    const end = from + random(to - from), ms = pick([3, 30, 700, 40000]);
+    return traceRow({ ...scope, service: pick(names), instance: pick(["pod-1", "pod-2"]) }, {
       name: "orders", traceId: randomBytes(16).toString("hex"), spanId: randomBytes(8).toString("hex"), kind: "server", start: end - ms, durationMs: ms,
       attributes: { "http.request.method": pick(["GET", "POST"]), "http.response.status_code": pick([200, 200, 404, 500, 504]) },
     }, { attributes: {} }, end + 10, 7, true);
@@ -222,6 +222,32 @@ try {
     await compareRequests(reference, store, 100, now, through, "requestsWithoutSpans");
     await trace(reference, now, through);
     await compareRequests(reference, store, 400, now, through, "requestsWithSpans");
+    // Services that count their requests in every second minute: as many
+    // periods as a chart takes, then one more.
+    const scope = { app: "shop", environment: "many" }, many = ["a", "b", "c"], each = mostPeriods / many.length;
+    const end = now, first = end - each * 2 * minute;
+    const all = { ...scope, metric: "http.requests", resolution: hour, from: first, to: end, limit: 5000, downsample: "1" };
+    await trace(reference, first, end, many, scope);
+    const like = "service='api' AND metric='http.requests' AND resolution=60000 LIMIT 1";
+    const counted = async (service, begin, periods) => {
+      reference.run(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i+1<?)
+        INSERT INTO rollups(app,environment,service,instance,metric,labels,resolution,bucket,value,count,sum,buckets,measured,received,estimated_bytes)
+        SELECT app,?,?,instance,metric,labels,resolution,?+i*120000,1,count,sum,buckets,?+i*120000,?+i*120000,estimated_bytes
+        FROM (SELECT * FROM rollups WHERE ${like}) CROSS JOIN n`, periods, scope.environment, service, begin, begin - hour, begin - hour);
+      await admin.command(`INSERT INTO metric_rollups SELECT r.* REPLACE({env:String} AS environment, {service:String} AS service,
+          {begin:Int64}+number*120000 AS bucket, 1 AS value,
+          {begin:Int64}+number*120000-3600000 AS measured, {begin:Int64}+number*120000-3600000 AS received)
+        FROM (SELECT * FROM metric_rollups WHERE ${like}) AS r CROSS JOIN numbers({periods:UInt64}) AS n`,
+        { env: scope.environment, service, begin, periods });
+    };
+    for (const service of many) await counted(service, first, each);
+    const most = await readMetrics(store, { ...all }, () => false), same = await readMetrics(reference, { ...all }, () => false);
+    assert.deepEqual(plain(most), plain(same));
+    assert(most.total.value > mostPeriods + 1000 && most.total.value < mostPeriods + 9000, "the periods were not left out");
+    await counted("d", first, 1);
+    for (const target of [store, reference])
+      assert.deepEqual(await readMetrics(target, { ...all }, () => false).catch(errorCode), { error: "query_series_too_large" });
+    report.checks.mostPeriods = { periods: mostPeriods, requests: most.total.value };
     for (const scope of scopes) {
       const q = { ...scope, from: began, to: through };
       const events = await historyEvents(store, q, 100000);

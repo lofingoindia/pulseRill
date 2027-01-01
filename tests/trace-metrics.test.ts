@@ -54,6 +54,9 @@ test("trace metrics use end minutes, match HTTP labels, and keep comparison peri
   assert.equal(data.total?.value, 3);
   assert.equal(data.comparison?.previous.value, 2);
   assert.equal(data.comparison?.current.value, 3);
+  // A rate divides by what the total covers: from the first request of the app.
+  assert.equal(data.total?.from, now - 10 * minute);
+  assert.equal((await query({ from: String(now - 60 * minute) })).total?.from, now - 20 * minute);
   assert.equal((await query({ outcome: "timeout" })).total?.value, 1);
   assert.equal((await query({ method: "POST" })).total?.value, 1);
   assert.equal((await query({ metric: "http.errors" })).total?.value, 2);

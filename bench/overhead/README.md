@@ -8,29 +8,37 @@ metrics cases still FAIL (95 % lower bounds 1.57-2.05 µs per operation against
 a 1.5 µs budget) and their tracing cases PASS (upper bounds 1.92-2.84 µs
 against 3.0 µs). Those runs predate later SDK optimizations.
 
-Counted run 6, the first under v5 and with the optimized SDK, ended
-INCONCLUSIVE with two gates in FAIL. The A/A check needed its retry, so the run
-hit the 1200 s deadline before the real-I/O and stress cases:
+Counted run 6, the first under v5 and with the optimized SDK, was stopped by
+the deadline before the real-I/O and stress cases: `metrics-healthy` 1.86,
+`metrics-down` 2.11 and `metrics-unresponsive` 2.56 µs per operation, the traces
+1.96 to 2.53. Counted run 7 (commit
+`dc42821`, January 2027) is the first with every case. It ended in FAIL:
 
 | Case                   | Verdict      | Added CPU µs per operation (95 % CI) | Budget |
 | ---------------------- | ------------ | ------------------------------------ | ------ |
-| `metrics-healthy`      | INCONCLUSIVE | 1.86 [1.49, 2.22]                    | 1.5    |
-| `metrics-down`         | FAIL         | 2.11 [1.88, 2.35]                    | 1.5    |
-| `metrics-unresponsive` | FAIL         | 2.56 [2.16, 2.96]                    | 1.5    |
-| `tracing-healthy`      | PASS         | 2.12 [1.95, 2.30]                    | 3.0    |
-| `tracing-down`         | PASS         | 1.96 [1.64, 2.28]                    | 3.0    |
-| `tracing-unresponsive` | INCONCLUSIVE | 2.53 [2.08, 2.97]                    | 3.0    |
+| `metrics-healthy`      | FAIL         | 1.75 [1.60, 1.90]                    | 1.5    |
+| `metrics-down`         | FAIL         | 1.97 [1.79, 2.14]                    | 1.5    |
+| `metrics-unresponsive` | INCONCLUSIVE | 1.72 [1.48, 1.95]                    | 1.5    |
+| `tracing-healthy`      | PASS         | 2.52 [2.29, 2.75]                    | 3.0    |
+| `tracing-down`         | PASS         | 1.48 [1.27, 1.69]                    | 3.0    |
+| `tracing-unresponsive` | PASS         | 1.92 [1.71, 2.13]                    | 3.0    |
+
+The real-I/O cases and `tracing-stress` are INCONCLUSIVE: the machine could not
+resolve 0.25 ms on most routes, and the collector's quotas made the SDK drop
+spans in the stress case, every one of them counted in `stats()`. `bench:abba`
+saw no difference between this SDK and the one before the move to ClickHouse
+(`5b03317`) in any of its cases.
 
 **Do not read the rows as the cost of an outage.** The cases differ only in
 the answer to one export per process pair. Measured on its own, an export takes
 1 to 5 ms of CPU in all three (14 to 16 ms for the first of a process): at most
-about 0.03 µs per operation when spread over a pair. Only
-`metrics-unresponsive` is higher than `healthy` by more than the interval of
-their difference (0.70 against about 0.54 µs), which is most likely noise
-between cases, but no run has shown that.
+about 0.03 µs per operation when spread over a pair. `metrics-unresponsive` was
+0.70 µs above `metrics-healthy` in run 6 and 0.03 µs below it in run 7, so that
+was noise. `metrics-down` was 0.2 µs above it in both, within their intervals.
 
 Against OpenTelemetry's metrics SDK (`pulserill-vs-otel`) the CPU ratio was
-+0.37 % [-2.22, 3.03]: INCONCLUSIVE, level within noise.
++0.37 % [-2.22, 3.03] in run 6 and +0.67 % [-1.52, 2.91] in run 7: INCONCLUSIVE,
+level within noise.
 
 ```bash
 npm run bench:overhead                                  # full, counted run (~17-18 min on 4 vCPUs, close to the 20 min deadline; the A/A-retry path exceeds it)

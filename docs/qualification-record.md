@@ -39,7 +39,7 @@ What was run on which commit, with what result, and what was not run. The comman
 | OTLP decode, throughput and memory | `npm run measure:otlp` | 6,900 spans/s from two clients; [details](testing-and-performance.md#otlp-interoperability-and-measurements) |
 | Size of metric rows in SQLite, SDK smoke benchmark and the tests of the benchmark | `npm run measure:storage`, `npm run benchmark`, `npm run test:bench` | pass |
 | ClickHouse alone in 4 GB with 100 million small generated spans of one day | `HM_BENCH_SPANS=100000000 HM_BENCH_CONCURRENCY=64 npm run bench:traces` | 92,000 spans/s, none missing or double (script of commit `4fb02bf`). Slowest of ten reads of 50 traces after the load, one at a time: newest 138 ms, of a service 121 ms, failed ones of a service 985 ms, slow ones of a route 1,762 ms, by attribute 1,470 ms. One trace 54 ms, chart of the day 297 ms |
-| One hour in real time | `npm run qualify:soak` | not finished when this was written |
+| One hour in real time | `npm run qualify:soak` | 3,600 orders and bookings through RabbitMQ and BullMQ, with an outage of 11 s and a backup: no error, and every one in the history. Chart reads p99 26 ms, orders done after p99 29 ms; PulseRill used at most 198 MiB and 2.4% of one CPU |
 
 ### Sent, acknowledged and stored
 
@@ -59,6 +59,7 @@ Attempts on the commit above and on earlier commits of this release, with their 
 - `upgrade-from.sh` ended with 7 failures: the script sent OpenTelemetry spans before the SDK's own request count, which the code before this release counted twice. The new release counts them once in either order. The script sends them afterwards now, and was repeated.
 - `qualify:clickhouse-retention` and `qualify:clickhouse-services` could not start: the test account was missing in the disposable ClickHouse. Repeated with it.
 - `bench:traces` with 100 million spans took up to 9.9 s for a list of traces. Those were queries of the benchmark that read the whole day at once, and not the server's. It times the server's queries now, and was repeated. The soak had started and was stopped after 25 s for that.
+- `bench:overhead` stopped before its first case, because its collector had no ClickHouse. It gets one now. The run after that is the one under [open](#open).
 - On earlier commits:
   - Three browser tests failed. One found a defect, a key that was lost when the calendar changed its month; it is fixed. Two were faults of the tests, which read the layout too early and added a style that the page's own security policy refuses.
   - `upgrade-from.sh` missed rows after the upgrade, because it looked for metrics and events in SQLite only. It compares both databases now.
@@ -77,7 +78,7 @@ Attempts on the commit above and on earlier commits of this release, with their 
 | Loss of power, a dying disk | Killing a process does not simulate them. [What can be lost](clickhouse.md#writes-limits-and-outages) |
 | arm64, other Linux distributions, a network disk | Only the machine above was used |
 | Alert delivery to the real Slack and Discord | Tested against local receivers |
-| [The CPU budget of the SDK](../bench/overhead/README.md) | The gate was not met before this release, and it was not measured again yet |
+| [The CPU budget of the SDK](../bench/overhead/README.md) | The release gate is not met: 1.75 µs of CPU per operation with metrics against a budget of 1.5, with traces within the budget. The same as before this release, and level with the metrics SDK of OpenTelemetry |
 
 Known and left as it is:
 

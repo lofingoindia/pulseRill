@@ -8,7 +8,7 @@ DROP TABLE IF EXISTS gateway_exclusions;
 DROP TABLE IF EXISTS gateway_operations;
 DROP TABLE IF EXISTS gateway_sampling;
 DROP TABLE IF EXISTS history_pending;
-DELETE FROM metadata WHERE key IN ('history_rollups_cursor','history_events_cursor');
+DELETE FROM metadata WHERE key LIKE 'history\\_%' ESCAPE '\\';
 PRAGMA user_version = 19;
 `;
 

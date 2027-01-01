@@ -5,7 +5,7 @@ import { historySchema } from "../src/clickhouse-schema.js";
 import { HistoryDelivery, type Delivery } from "../src/history-delivery.js";
 
 const item: Delivery = {
-  packet:"test",version:123,target:"metric_rollups",invalid:0,payload:'[{"value":10}]',
+  packet:"test",version:123,target:"metric_rollups",created:0,payload:'[{"value":10}]',
 };
 
 test("durable snapshots wait for acknowledgement, retry identically and coalesce concurrent replay", async () => {
@@ -30,14 +30,15 @@ test("durable snapshots wait for acknowledgement, retry identically and coalesce
   await delivery.close();
 });
 
-test("a permanent event error is terminal even on a receipt replay", async () => {
-  let sent=0;
-  const row: Delivery = {...item,target:"events"};
-  const queue = new HistoryDelivery(async () => { sent++; throw new ClickHouseError(true); },
-    (_,invalid) => { row.invalid = Number(invalid); });
-  await assert.rejects(queue.send(row),/invalid_row/);
-  await assert.rejects(queue.send(row),/invalid_row/);
-  assert.equal(sent,1);
+test("a refused packet is reported as refused, not as delivered, and can be sent again", async () => {
+  let fails = true;
+  const finished: boolean[] = [];
+  const queue = new HistoryDelivery(async () => { if (fails) throw new ClickHouseError(true); },
+    (_,refused) => { finished.push(refused); });
+  await assert.rejects(queue.send(item),/invalid_row/);
+  fails = false;
+  await queue.send(item);
+  assert.deepEqual(finished,[true,false]);
 });
 
 test("metric and event snapshots use replacement versions and durable replicated storage", () => {

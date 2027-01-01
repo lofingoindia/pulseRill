@@ -1,4 +1,4 @@
-import { historyEvents, historyRuntime } from "./history.js";
+import { historyEvents, historyRuntime, historyStart } from "./history.js";
 import type { Identity as HistoryIdentity } from "./protocol.js";
 import { registerGatewayControl } from "./gateway-control.js";
 import { readMetrics } from "./trace-metrics.js";
@@ -1227,21 +1227,29 @@ export async function createMonitor(
       return result(trace);
     },
   );
-  route("GET", "/v1/settings", "read", { querystring: queryJson }, (request) =>
-    result({
-      ...store.settings(query(request)),
+  // The capacity report says where the history starts, if ClickHouse answers.
+  const findHistoryStart = async (scope: Scope) => {
+    if (history && !store.clickhouseUnavailable)
+      await historyStart(store, scope).catch(() => undefined);
+  };
+  route("GET", "/v1/settings", "read", { querystring: queryJson }, async (request) => {
+    const q = query(request);
+    await findHistoryStart(q);
+    return result({
+      ...store.settings(q),
       externalAlertsConfigured: !!config.alertUrl,
-    }),
-  );
+    });
+  });
   const capacityQuery = z.object({ app: code, environment: code }).strict();
   route(
     "GET",
     "/v1/capacity",
     "read",
     { querystring: z.toJSONSchema(capacityQuery, { target: "draft-7" }) },
-    (request) => {
+    async (request) => {
       const scope = capacityQuery.parse(request.query);
       store.authorized(auth(request, "read"), scope);
+      await findHistoryStart(scope);
       return result(storageCapacity(store, scope));
     },
   );

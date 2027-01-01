@@ -3,7 +3,7 @@ import { ClickHouseError } from "./clickhouse.js";
 import type { Identity } from "./protocol.js";
 
 export type HistoryTarget = "metric_rollups" | "events";
-export type Delivery = { version: number; packet: string; target: HistoryTarget; payload: string; invalid: number };
+export type Delivery = { version: number; packet: string; target: HistoryTarget; payload: string; created: number };
 export type Deliver = (target: HistoryTarget, rows: object[], token: string) => Promise<void>;
 
 const hash = (s:string) => createHash("sha256").update(s).digest("hex");
@@ -16,7 +16,7 @@ export function packetKey(kind: string, b: Identity) {
 // not network completion order, to pick the final value.
 export class HistoryDelivery {
   private inflight = new Map<number, Promise<void>>();
-  constructor(private deliver: Deliver, private finish: (item: Delivery, invalid: boolean) => void) {}
+  constructor(private deliver: Deliver, private finish: (item: Delivery, refused: boolean) => void) {}
   send(item: Delivery) {
     const old = this.inflight.get(item.version);
     if (old) return old;
@@ -25,7 +25,6 @@ export class HistoryDelivery {
     return task;
   }
   private async write(item: Delivery) {
-    if (item.invalid) throw new ClickHouseError(true);
     const rows = (JSON.parse(item.payload) as object[]).map(row => ({...row, version:item.version}));
     const token = hash(JSON.stringify([item.target,item.packet,item.version,hash(item.payload)]));
     try {

@@ -96,6 +96,17 @@ const capacity = scopeSchema.extend({
           "Trace data the collector dropped in the last 24 hourly buckets, the current one included.",
       }),
   }),
+  delivery: z
+    .object({
+      pendingPackets: integer,
+      pendingBytes: integer,
+      oldestPendingAt: nullable,
+      refusedPackets: integer,
+    })
+    .meta({
+      description:
+        "Accepted metric and event packets of all apps that ClickHouse does not hold yet; refusedPackets of them were refused and are tried again for 7 days.",
+    }),
   gaps: z.object({
     evictedRows: integer,
     lastEvictedAt: nullable,

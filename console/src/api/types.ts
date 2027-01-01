@@ -400,6 +400,13 @@ export type Capacity = Scope & {
     /** Spans and traces the collector refused (#224). Older collectors leave it out. */
     dropped?: TraceDrops;
   };
+  /** Accepted metric and event packets ClickHouse does not hold yet, all apps. */
+  delivery: {
+    pendingPackets: number;
+    pendingBytes: number;
+    oldestPendingAt: number | null;
+    refusedPackets: number;
+  };
   gaps: {
     evictedRows: number;
     lastEvictedAt: number | null;

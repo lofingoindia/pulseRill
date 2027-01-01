@@ -396,10 +396,10 @@ test("schema 13 migrates a database that is over its storage budget and refuses 
   }
 });
 
-test("schema 19 keeps the failed traces that an existing schema 18 database holds", () => {
+test("schema 19 keeps the failed traces that an existing schema 18 database holds, for 7 days", () => {
   const f = fixture(env());
   try {
-    const now = Date.now(), at = now - 100 * 86400000;
+    const now = Date.now(), at = now - 6 * 86400000;
     f.store.close();
     const old = new Database(f.store.filename);
     try {
@@ -421,6 +421,11 @@ test("schema 19 keeps the failed traces that an existing schema 18 database hold
         errors: 2, kept: 0,
       });
       assert.deepEqual(memoryDetail(store, f.scope, tid(0)).spans, []);
+      // Nothing reads them: they go together with the copy made before the upgrade.
+      const later = now + 2 * 86400000;
+      for (let pass = 0; pass < 50; pass++) store.cleanup(later + pass * 100);
+      for (const table of ["spans", "trace_summaries", "span_resources"])
+        assert.deepEqual(store.one("SELECT COUNT(*) AS n FROM " + table), { n: 0 });
     } finally {
       store.close();
     }

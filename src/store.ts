@@ -259,6 +259,11 @@ export function storageUse(config: Configuration) {
 }
 export class Store {
   readonly memoryTraces?: MemoryTraces;
+  /**
+   * ClickHouse was seen to hold every metric and event of this database, so
+   * only the recent rows must stay here (see history.ts).
+   */
+  historyCopied = false;
   readonly demand = new TraceDemand();
   diskStatus: "normal" | "low_disk" | "disk_full" = "normal";
   clickhouseUnavailable = false;
@@ -302,8 +307,6 @@ export class Store {
     string,
     { at: number; spans: number; traces: number }
   >();
-  /** When countRequests last warned, by service. */
-  private readonly uncountedWarnings = new Map<string, number>();
   /** Receives the rate-limited quota drop warning (the server's logger). */
   warn: (fields: object, message: string) => void = () => {};
   private maintenanceCursor = 0;
@@ -1603,7 +1606,7 @@ export class Store {
         return { duplicate: true, sequence: this.sequence(), ...rejected };
       this.ensureStorage();
       const seen = new Set<string>();
-      const snapshots: Rollup[] = [];
+      const snapshots: Omit<Rollup, "estimated_bytes">[] = [];
       const storageChanges = new Map<string, MetricStorageDelta>();
       const pageBytes = this.pageBytes;
       // A packet can dirty substantially more than the fixed metadata reserve,
@@ -1907,7 +1910,7 @@ export class Store {
         app:batch.app,environment:batch.environment,service:batch.service,instance:batch.instance,
         metric:metric.name,labels,resolution,bucket,value,
         count:values[1] as number,sum:values[2] as number,buckets:values[3] as string,
-        measured:values[4] as number,received:now,estimated_bytes:values[6] as number,
+        measured:values[4] as number,received:now,
       },
       bytes: charged,
       rows: charged ? 1 : 0,
@@ -2015,24 +2018,29 @@ export class Store {
         throw new MonitorError(422, "diagnostic_not_registered");
       if (!receipt.duplicate) {
         this.ensureStorage(false, 65536);
-        const events = [];
-        for (const event of batch.events) {
-          const inserted = this.run(
-            "INSERT INTO events(app,environment,service,received,measured,code,severity,duration) VALUES(?,?,?,?,?,?,?,?)",
-            batch.app,
-            batch.environment,
-            batch.service,
-            now,
-            batch.end,
-            event.code,
-            event.severity,
-            event.durationMs ?? null,
-          );
-          events.push({id:Number(inserted.lastInsertRowid),app:batch.app,environment:batch.environment,
-            service:batch.service,received:now,measured:batch.end,code:event.code,
-            severity:event.severity,duration:event.durationMs ?? null});
-        }
-        enqueueHistory(this,"events",batch,events,now);
+        // Only the id comes from SQLite: it goes on from the imported events.
+        const last = this.one<{ seq: number }>(
+          "UPDATE sqlite_sequence SET seq=seq+? WHERE name='events' RETURNING seq",
+          batch.events.length,
+        )!.seq;
+        const events = batch.events.map((event, i) => ({
+          id: last - batch.events.length + 1 + i,
+          app: batch.app,
+          environment: batch.environment,
+          service: batch.service,
+          received: now,
+          measured: batch.end,
+          code: event.code,
+          severity: event.severity,
+          duration: event.durationMs ?? null,
+        }));
+        enqueueHistory(this, "events", batch, events, now);
+        if (this.memoryTraces)
+          for (const event of events)
+            this.run(
+              `INSERT INTO events(${Object.keys(event).join(",")}) VALUES(?,?,?,?,?,?,?,?,?)`,
+              ...Object.values(event),
+            );
         this.bump();
       }
       return {
@@ -2086,7 +2094,7 @@ export class Store {
   }
   /** The rollups a query selects, whatever their time and resolution. */
   private rollupFilter(query: Query) {
-    const where = ["app=?", "environment=?", "instance<>''"];
+    const where = ["app=?", "environment=?"];
     const params: Param[] = [query.app, query.environment];
     for (const key of ["service", "instance", "metric"] as const)
       if (query[key]) {
@@ -2469,6 +2477,25 @@ export class Store {
       }),
     };
   }
+  /**
+   * How long metric rows stay here once ClickHouse has them. Packets still add
+   * to a row until five minutes after its slot ends. Health reads the minutes
+   * of the freshness limit, and an hour back whether a service counts its own
+   * requests.
+   */
+  private recentMetricMs(scope: Scope, resolution: number, staleSeconds: number) {
+    const recent = evictionFloorMs + 2 * resolution;
+    if (resolution !== 60000) return recent;
+    const cadence = this.one<{ seconds: number | null }>(
+      "SELECT MAX(json_extract(config,'$.expectedCadenceSeconds')) AS seconds FROM services WHERE app=? AND environment=?",
+      scope.app,
+      scope.environment,
+    )!.seconds;
+    return Math.max(
+      recent,
+      Math.max(staleSeconds, 2 * (cadence ?? 0)) * 1000 + 600000,
+    );
+  }
   async backup(name = `backup-${Date.now()}.sqlite`) {
     if (!/^backup-[0-9]+\.sqlite$/.test(name))
       throw new MonitorError(422, "invalid_backup_name");
@@ -2511,7 +2538,8 @@ export class Store {
     try {
       if (due(this.nextCopyCheckAt, 3600000)) {
         this.nextCopyCheckAt = now + 3600000;
-        expirePreMigrationCopy(this.config.dataDir, now);
+        if (this.memoryTraces || this.historyCopied)
+          expirePreMigrationCopy(this.config.dataDir, now);
       }
       const pressure = (report.pressure =
         this.storage().pressure !== "normal");
@@ -2521,8 +2549,8 @@ export class Store {
       );
       const scopedSteps = 11;
       // Traces from before ClickHouse: nothing reads or writes them any more.
-      // They must not fill the storage limit that metrics and events need.
-      const legacyTraces = now - (pressure ? 7 : this.config.maxRetentionDays) * 86400000;
+      // They go with the copy made before the upgrade, which also has them.
+      const legacyTraces = now - 7 * 86400000;
       const legacySpans = this.one("SELECT 1 FROM spans LIMIT 1");
       const global: [string, string, number][] = [
         ["receipts", "received", now - 600000],
@@ -2605,12 +2633,18 @@ export class Store {
               policy.hourlyDays,
             ];
             const resolutions = [60000, 300000, 3600000];
+            // Until ClickHouse is known to hold the history, all of it stays.
+            const recent = !this.memoryTraces && this.historyCopied;
+            const metricMs = (i: number) =>
+              recent
+                ? this.recentMetricMs(scope, resolutions[i], policy.staleSeconds)
+                : durations[i] * 86400000;
             if (step < 3) {
               deleted = releaseMetricStorage(
                 this,
                 scope,
                 resolutions[step],
-                now - durations[step] * 86400000,
+                now - metricMs(step),
                 remaining,
               );
               const pending = resolutions.some(
@@ -2620,7 +2654,7 @@ export class Store {
                     scope.app,
                     scope.environment,
                     resolution,
-                    now - durations[i] * 86400000,
+                    now - metricMs(i),
                   ),
               );
               this.run(
@@ -2643,6 +2677,7 @@ export class Store {
                 remaining,
               ).changes;
             } else if (step === 9) {
+              if (!this.memoryTraces && !this.historyCopied) continue;
               // Size-based retention for the whole app (#190).
               const evicted = evictMetricStorage(
                 this,
@@ -2656,7 +2691,7 @@ export class Store {
               deleted = this.releaseSeries(scope, now, remaining);
             } else {
               const spec = [
-                ["events", "received", policy.eventDays * 86400000],
+                ["events", "received", recent ? 0 : policy.eventDays * 86400000],
                 ["observations", "received", policy.minuteDays * 86400000],
                 ["incidents", "resolved", policy.incidentDays * 86400000],
               ] as const;

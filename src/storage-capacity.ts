@@ -1,5 +1,6 @@
 import type { Store, Rollup } from "./store.js";
 import type { Scope } from "./protocol.js";
+import { knownHistoryStart } from "./history.js";
 
 const day = 86400000;
 /**
@@ -111,8 +112,15 @@ export function metricStorageBudget(store: Store, app: string) {
     committed: charged.builtin + charged.custom,
   };
 }
-/** Metric rows received within this window are never evicted for size. */
+/** Metric rows of this window are never evicted from the only copy. */
 export const evictionFloorMs = 3600000;
+/**
+ * The newest bucket that may be evicted. A row still takes packets until five
+ * minutes after its slot ends; one evicted before that would start again at
+ * zero and replace the whole slot in ClickHouse. Health reads five minutes.
+ */
+const evictable = (store: Store, resolution: number, now: number) =>
+  now - resolution - (store.memoryTraces ? evictionFloorMs : 600000);
 const resolutions = [60000, 300000, 3600000] as const;
 /**
  * Size-based metric retention (#190). While an app's retained metric rows,
@@ -120,8 +128,10 @@ const resolutions = [60000, 300000, 3600000] as const;
  * `limit`. Each batch comes from the environment and resolution whose oldest
  * row is furthest into its configured retention, so every resolution of every
  * environment keeps about the same fraction of its configured days, and the
- * newest data always wins. Rows from the last hour are never evicted. Returns
- * the rows deleted and whether more could be evicted now.
+ * newest data always wins. Rows from the last hour are never evicted. With
+ * ClickHouse this only bounds the recent rows kept for delivery and health;
+ * the history itself is not affected. Returns the rows deleted and whether
+ * more could be evicted now.
  */
 export function evictMetricStorage(
   store: Store,
@@ -150,7 +160,7 @@ export function evictMetricStorage(
           scope.environment,
           resolution,
         )?.bucket;
-        if (oldest === undefined || oldest >= now - evictionFloorMs) return;
+        if (oldest === undefined || oldest >= evictable(store, resolution, now)) return;
         const ratio = (now - oldest) / (days[i] * day);
         if (!target || ratio > target.ratio) target = { scope, resolution, ratio };
       });
@@ -167,10 +177,10 @@ export function evictMetricStorage(
       store,
       target.scope,
       target.resolution,
-      now - evictionFloorMs,
+      evictable(store, target.resolution, now),
       batch,
     );
-    store.run(
+    if (store.memoryTraces) store.run(
       "INSERT INTO metric_storage_status(app,environment,evicted_rows,last_evicted) VALUES(?,?,?,?) ON CONFLICT(app,environment) DO UPDATE SET evicted_rows=evicted_rows+excluded.evicted_rows,last_evicted=excluded.last_evicted",
       target.scope.app,
       target.scope.environment,
@@ -283,12 +293,14 @@ export function storageCapacity(store: Store, scope: Scope, now = Date.now()) {
       (row) => row.resolution === resolution && row.kind === "builtin",
     );
     const oldest =
-      store.one<{ bucket: number }>(
-        "SELECT bucket FROM rollups WHERE app=? AND environment=? AND resolution=? ORDER BY bucket LIMIT 1",
-        scope.app,
-        scope.environment,
-        resolution,
-      )?.bucket ?? null;
+      (store.memoryTraces
+        ? store.one<{ bucket: number }>(
+            "SELECT bucket FROM rollups WHERE app=? AND environment=? AND resolution=? ORDER BY bucket LIMIT 1",
+            scope.app,
+            scope.environment,
+            resolution,
+          )?.bucket
+        : knownHistoryStart(store, scope, resolution)) ?? null;
     return {
       resolution,
       configuredDays,
@@ -325,7 +337,10 @@ export function storageCapacity(store: Store, scope: Scope, now = Date.now()) {
     : null;
   const fraction =
     state === "observed" && projected !== null && projected > 0
-      ? Math.min(1, scopeBudget / projected)
+      ? // ClickHouse keeps metrics for their time, whatever their size.
+        store.memoryTraces
+        ? Math.min(1, scopeBudget / projected)
+        : 1
       : null;
   return {
     ...scope,
@@ -363,6 +378,15 @@ export function storageCapacity(store: Store, scope: Scope, now = Date.now()) {
       physicalBytesIncluded: false as const,
     },
     traces: traceCapacity(store, scope, now),
+    // Accepted metric and event packets on their way to ClickHouse, all apps.
+    delivery: store.one<{
+      pendingPackets: number;
+      pendingBytes: number;
+      oldestPendingAt: number | null;
+      refusedPackets: number;
+    }>(
+      "SELECT COUNT(*) AS pendingPackets,(SELECT value FROM metadata WHERE key='history_pending_bytes') AS pendingBytes,MIN(created) AS oldestPendingAt,COALESCE(SUM(retry_at>0),0) AS refusedPackets FROM history_pending",
+    )!,
     gaps: {
       evictedRows: status?.evicted_rows ?? 0,
       lastEvictedAt: status?.last_evicted ?? null,

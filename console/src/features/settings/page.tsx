@@ -602,9 +602,7 @@ function CapacityView({ data }: { data: Settings }) {
   // "is the collector keeping up?", not "is my app healthy?".
   const collector = useResource<Overview>("overview").value?.data.collector;
   const budget = capacity.budget;
-  const coverage = capacity.projection.estimatedCoverageFraction;
-  const shortfall = coverage != null && coverage < 1;
-  const traces = capacity.traces;
+  const { delivery, traces } = capacity;
   return (
     <>
       <div className="capacity-cards">
@@ -629,31 +627,31 @@ function CapacityView({ data }: { data: Settings }) {
           </small>
         </section>
         <section className="capacity-card">
-          <span>Metric budget committed</span>
+          <span>Recent metrics in the control database</span>
           <strong>{bytes(budget.committedMetricBytes)}</strong>
           <Meter
-            label="Metric budget committed"
+            label="Recent metrics in the control database"
             value={budget.committedMetricBytes}
             max={budget.metricBytesPerApp}
           />
           <small>
-            of {bytes(budget.metricBytesPerApp)} per application ·{" "}
-            {bytes(budget.remainingMetricBytes)} left
+            of {bytes(budget.metricBytesPerApp)} per application. ClickHouse
+            keeps the history.
           </small>
         </section>
-        <section className={`capacity-card ${shortfall ? "attention" : ""}`}>
-          <span>Retention that fits the budget</span>
-          <strong className={shortfall ? "warning-text" : ""}>
-            {coverage == null
-              ? capacity.projection.state
-              : num(Math.min(coverage, 1) * 100, "%")}
+        <section
+          className={`capacity-card ${delivery.refusedPackets ? "attention" : ""}`}
+        >
+          <span>Waiting for ClickHouse</span>
+          <strong className={delivery.refusedPackets ? "warning-text" : ""}>
+            {bytes(delivery.pendingBytes)}
           </strong>
           <small>
-            {coverage == null
-              ? "Not enough data yet for a forecast"
-              : shortfall
-                ? "At current growth, data will be removed before its configured retention ends. Lower retention or reduce metric volume."
-                : "Configured retention fits at current growth (an estimate, not a guarantee)."}
+            {delivery.refusedPackets
+              ? `ClickHouse refused ${num(delivery.refusedPackets)} metric or event packets. They are tried again for 7 days.`
+              : delivery.oldestPendingAt
+                ? `${num(delivery.pendingPackets)} metric and event packets of all applications, oldest ${date(delivery.oldestPendingAt)}`
+                : "Every accepted metric and event is stored"}
           </small>
         </section>
         {collector && (
@@ -672,17 +670,6 @@ function CapacityView({ data }: { data: Settings }) {
           <span>Trace retention</span>
           <strong>{num(traces.configuredDays)} days</strong>
           <small>{num(traces.spansPerSecond)} spans/s per app · ClickHouse {traces.disk.replaceAll("_", " ")}</small>
-        </section>
-        <section className="capacity-card">
-          <span>Rows removed early for space</span>
-          <strong className={capacity.gaps.evictedRows ? "warning-text" : ""}>
-            {num(capacity.gaps.evictedRows)}
-          </strong>
-          <small>
-            {capacity.gaps.lastEvictedAt
-              ? `Oldest history removed, last ${date(capacity.gaps.lastEvictedAt)}`
-              : "None: history is kept for the configured retention"}
-          </small>
         </section>
       </div>
       {capacity.custom.some((row) => !row.fits) && (
@@ -723,25 +710,6 @@ function CapacityView({ data }: { data: Settings }) {
             {
               title: "Kept now",
               render: (value) => num(value.effectiveDays, " days"),
-            },
-            {
-              title: "Expected to fit",
-              render: (value) =>
-                value.estimatedDays == null ? (
-                  <span className="muted">Not yet measured</span>
-                ) : (
-                  <span className="coverage-cell">
-                    <Meter
-                      label={`${resolutionName(value.resolution)} coverage`}
-                      value={Math.min(
-                        value.estimatedDays,
-                        value.configuredDays,
-                      )}
-                      max={value.configuredDays}
-                    />
-                    <span>{num(value.estimatedDays, " days")}</span>
-                  </span>
-                ),
             },
             {
               title: "Growth",

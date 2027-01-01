@@ -70,7 +70,7 @@ export class MetricHistory {
       `WITH reported AS (
         SELECT service, bucket, greatest(bucket + {step:Int64}, intDiv(max(received), 60000) * 60000 + 3600000) AS until
         FROM metric_rollups WHERE app={app:String} AND environment={env:String} AND resolution={step:Int64}
-          AND metric='http.requests' AND bucket>={from:Int64} AND bucket<{to:Int64}
+          AND metric='http.requests' AND instance!='' AND bucket>={from:Int64} AND bucket<{to:Int64}
           ${query.service ? "AND service={service:String}" : ""}
         GROUP BY service, bucket
       ), coverage AS (
@@ -129,7 +129,7 @@ export class MetricHistory {
     const latest = query.resolution > hour;
     const rows = await this.reader.query<Rollup>(
       `SELECT ${dimensions}, r.service, r.instance, r.labels, {step:Int64} AS resolution,
-          ${slot} AS bucket, r.value, r.count, r.sum, toJSONString(r.buckets) AS buckets, r.measured, r.received, r.estimated_bytes
+          ${slot} AS bucket, r.value, r.count, r.sum, toJSONString(r.buckets) AS buckets, r.measured, r.received, 0 AS estimated_bytes
        FROM ${table} WHERE ${where}
        ORDER BY ${slot}, service, metric, labels, instance, measured DESC, received DESC, r.bucket DESC
        ${latest ? `LIMIT 1 BY ${slot}, service, metric, labels, instance` : ""} LIMIT {cap:UInt32}`, params,

@@ -180,7 +180,7 @@ export function historySchema(env = process.env) {
   return [
     `CREATE TABLE IF NOT EXISTS metric_rollups (
       ${common}, instance String, metric LowCardinality(String), labels String, resolution UInt32,
-      bucket Int64, value Float64, count UInt64, sum Float64, buckets Array(UInt64), estimated_bytes UInt64
+      bucket Int64, value Float64, count UInt64, sum Float64, buckets Array(UInt64)
     ) ENGINE = ${engine("metric_rollups")}
     PARTITION BY toYYYYMM(fromUnixTimestamp64Milli(bucket))
     ORDER BY (app,environment,resolution,metric,bucket,service,instance,labels) ${ttl}`,

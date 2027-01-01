@@ -152,9 +152,9 @@ test("where history starts comes from ClickHouse, is kept once complete, and pic
 
 test("a SQLite-only restore recomputes completed cursors for empty ClickHouse history", async t => {
   const { store } = setup(t);
-  for (const target of ["metric_rollups","events"] as const) {
+  for (const source of ["rollups","events"] as const) {
     store.run("UPDATE metadata SET value=-1 WHERE key IN ('history_rollups_cursor','history_events_cursor')");
-    assert.equal(await importCursor(store,target,{async query<T>() { return [{}] as T[]; }}),-1);
-    assert.equal(await importCursor(store,target,{async query() { return []; }}),0);
+    assert.equal(await importCursor(store,source,{async query<T>() { return [{}] as T[]; }}),-1);
+    assert.equal(await importCursor(store,source,{async query() { return []; }}),0);
   }
 });
